@@ -15562,6 +15562,8 @@ export async function main(options = {}) {
       tail: truncateTextTail(String(plainContent ?? textContent), 200),
       quoteTargetIsSelf: !!quoteTargetIsSelf,
       quotedMessageId: quotedId || null,
+      ...(key.startsWith('private:') || quoteTargetIsSelf || relationContext?.directed === true ? { addressedTo: 'self' } : {}),
+      atSelf: relationContext?.isAt === true,
       ...(quoted ? { quoted } : {}),
       isOwner: !!isOwner,
       ownerLabel: isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
