@@ -1857,7 +1857,7 @@ if (ttsCfg().enabled === true) {
       mood: z.enum(['happy', 'sad', 'angry', 'shy', 'sleepy', 'proud', 'playful']).optional().describe('这句话的语气：开心/低落/生气/害羞/困倦/得意/活泼；按内容选，不传就保持默认软萌'),
       label: z.string().optional().describe('可选：写进会话记录的说明，如「小声说了句晚安」')
     },
-    async ({ key, token, text, style, mood, label }) => {
+    async ({ key, token, text, style, mood, label }, request) => {
       const t = ttsCfg();
       let stage = '校验参数';
       try {
@@ -1873,10 +1873,22 @@ if (ttsCfg().enabled === true) {
         if (t.breeze?.enabled === false || !String(t.breeze?.baseUrl || '').trim()) {
           throw new Error('中文声源未启用：检查 config.json 的 tts.breeze.enabled / baseUrl');
         }
+        const progressToken = request._meta?.progressToken;
+        async function reportProgress(progress, message) {
+          if (progressToken === undefined || request.signal.aborted) return;
+          await request.sendNotification({
+            method: 'notifications/progress',
+            params: {progressToken, progress, total: 2, message}
+          }).catch(() => {});
+        }
+        await reportProgress(0, '开始合成语音');
+        if (request.signal.aborted) return {content: [], isError: true};
         stage = '合成语音（BreezeTTS2）';
         const breeze = await synthesizeBreeze({ text: clean, explicitStyle: style, mood: mood || '', t });
         const voiceStyle = breeze.style;
         const voiceProvider = breeze.format === 'ogg' ? 'breeze-opus' : 'breeze';
+        await reportProgress(1, '合成完成，准备发送');
+        if (request.signal.aborted) return {content: [], isError: true};
 
         stage = '发送语音';
         const data = await agentApi('/api/simulation/send-voice', {

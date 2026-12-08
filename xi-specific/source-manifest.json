@@ -816,8 +816,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/mcp/qq-actions.js",
-      "bytes": 147909,
-      "sha256": "318dc579882d78105f64df9d651f116bd64ebea06bd764a63682134e6c5a71df"
+      "bytes": 148573,
+      "sha256": "1251d11e2c6346ae911267a4a5f2c30fcadf4a3fce65d8bd6f48741411b7f0dd"
     },
     {
       "path": "migration/xi-a3/upstream/mcp/web-search.js",
