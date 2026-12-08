@@ -16361,7 +16361,9 @@ export async function main(options = {}) {
       ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 12)}\n\n`
       : '';
     const expressionMustLine = xiLayers?.expressionMust !== undefined ? xiLayers.expressionMust : buildExpressionMustLine(st);
-    const stickerCadenceLine = buildStickerCadenceLine(st, stickerCfg);
+    const stickerCadenceLine = xiLayers && stickerLine
+      ? '接梗、撒娇时遇到贴切的收藏表情，可以顺手回一张；短句已经说到位，就自然收尾。\n\n'
+      : buildStickerCadenceLine(st, stickerCfg);
     const imageCfg = cfg.simulation?.imageLibrary ?? {};
     // 测试夹具会 eval 这段函数但不加载 image-lib；运行时才需要这些依赖。
     const imageEnabledHere = typeof imageEnabled === 'function' && imageEnabled();

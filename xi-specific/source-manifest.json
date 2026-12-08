@@ -731,8 +731,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1068357,
-      "sha256": "8d59e6c3deeb92deefa07f8f0f01bfbd964a778808a249d25a1ce841153b5c86"
+      "bytes": 1068518,
+      "sha256": "f8e12e14abbff14657f849b466638ee66b6b6923de18cb292cb577d30ff3e4b2"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1316,8 +1316,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/person-dossier.js",
-      "bytes": 35846,
-      "sha256": "ec23e6cc288f2997b2f877c81c56be75e0051bfa90280f536705e4deb2c79ab5"
+      "bytes": 36203,
+      "sha256": "1b445149ba6ed8b28af5f6d07c340a1704d28f82420909b9e9b6ee06a359a7bb"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/reviewed-topics.js",

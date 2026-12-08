@@ -286,13 +286,18 @@ export class PersonDossier {
   }
 
   _aliasRows(personId, viewer) {
+    const owner = isOwner(viewer);
+    const session = sessionKeyOf(viewer);
+    if (!owner && !session) return [];
+    const scopeFilter = owner ? '' : ' AND source_key = ?';
+    const params = owner ? [personId] : [personId, session];
     let rows = [];
     try {
       rows = this.db.all(
         `SELECT alias, source_key, kind, first_seen, last_seen, seen_count
-         FROM person_alias_history WHERE person_id = ?
-         ORDER BY last_seen DESC LIMIT ?`,
-        personId, DOSSIER_LIMITS.aliasRows
+         FROM person_alias_history WHERE person_id = ?${scopeFilter}
+         ORDER BY last_seen DESC, alias, source_key, kind LIMIT ?`,
+        ...params, DOSSIER_LIMITS.aliasRows
       );
     } catch {
       rows = [];
@@ -839,6 +844,7 @@ export class PersonDossier {
         `INSERT INTO person_alias_history(person_id, alias, source_key, kind, first_seen, last_seen, seen_count)
          VALUES (?, ?, ?, ?, ?, ?, 1)
          ON CONFLICT(person_id, alias, source_key, kind) DO UPDATE SET
+           first_seen = MIN(person_alias_history.first_seen, excluded.first_seen),
            last_seen = MAX(person_alias_history.last_seen, excluded.last_seen),
            seen_count = person_alias_history.seen_count + 1`,
         id, name, source, type, when, when
