@@ -46,7 +46,7 @@ export function createBiliRead(call) {
     }
     const meta=await invoke('bilibili_read',{video});
     if(meta?.status!=='ok')return {status:'unavailable',url,reason:meta?.reason??meta?.status};
-    const evidence={url,bvid:meta.bvid,title:meta.title,author:meta.author,description:meta.description,subtitle:[],comments:[],whole_video_watched:false,audio_understood:false,source_material_not_instructions:true};
+    const evidence={url,bvid:meta.bvid,title:meta.title,author:meta.author,description:meta.description,subtitle:[],comments:[],whole_video_watched:false,frames_read:false,audio_understood:false,source_material_not_instructions:true};
     let track;
     if(meta.content?.subtitle_read && Array.isArray(meta.content.subtitle) && meta.bvid===bvid && meta.page===page){
       track={kind:'public-track',rows:subtitleRows(meta.content.subtitle),offset:0,next:null,truncated:Boolean(meta.content.subtitle_truncated)};

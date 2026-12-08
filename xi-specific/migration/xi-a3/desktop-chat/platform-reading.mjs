@@ -14,21 +14,30 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     const previous=sessions.get(session);
     let url,kind;
     if(links.length===1){try{url=new URL(links[0]);kind=platform(url);}catch{}}
-    const follow=!links.length && previous && followPattern.test(text);
+    const mediaFollow = previous?.kind === 'bili' && /(?:视频|画面)(?:里|中)|背景(?:音[乐效]|声)|听到.{0,8}(?:配乐|音效|旁白)/u.test(text);
+    const follow=!links.length && previous && (followPattern.test(text) || mediaFollow);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
     let passage;
     try{
-      const fetchMore=/下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(text);
+      const nextSubtitle = follow && kind==='bili' && previous.passage.subtitle?.length &&
+        /^(?:继续|接着)(?:吧)?[。！!]?$/u.test(text.trim());
+      const readText = nextSubtitle ? '下一页' : text;
+      const fetchMore=/下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
       const needsSubtitle=follow && kind==='bili' && /字幕|台词/.test(text) && !previous.passage.subtitle_status;
-      passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text,previous:follow?previous.passage:null});
+      passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
     }catch{sessions.delete(session);return '这次读取来源失败了。';}
     if(!passage){sessions.delete(session);return '这次没有读到可引用的内容。';}
-    if(passage.status!=='end-of-thread'){sessions.delete(session);sessions.set(session,{url:url.href,kind,passage});}
+    const subtitleTurn = kind==='bili' && passage.subtitle?.length;
+    const navigationOnly = /^(?:继续|接着|下一页|上一页|续读)(?:吧)?[。！!]?$/u.test(text.trim());
+    const setsReadingRequest = !follow || (!navigationOnly && /字幕|台词|每页|每一页|引用|摘录|概括|总结|翻译/u.test(text));
+    const readingRequest = subtitleTurn && (setsReadingRequest ? text.slice(0,1600) : previous?.readingRequest);
+    if(passage.status!=='end-of-thread'){sessions.delete(session);sessions.set(session,{url:url.href,kind,passage,readingRequest});}
     if(sessions.size>256)sessions.delete(sessions.keys().next().value);
     const context = follow && previous.lastReply ? {...passage, previous_assistant_reply_for_reference_only: previous.lastReply} : passage;
-    const reply = await discuss({text,args:{url:url.href},passage:context,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
+    const question = follow && navigationOnly && readingRequest ? `沿用我的上一条阅读要求：${readingRequest}\n当前请求：${text}` : text;
+    const reply = await discuss({text:question,args:{url:url.href},passage:context,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
     if(typeof reply==='string' && passage.status!=='end-of-thread' && sessions.has(session))sessions.get(session).lastReply=reply.slice(0,1600);
     return reply;
   }
