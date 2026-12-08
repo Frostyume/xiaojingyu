@@ -32,6 +32,7 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
+    const keepTiebaPage = follow && kind==='tieba' && previous.passage.status==='page-read';
     let passage;
     try{
       const nextSubtitle = follow && kind==='bili' && previous.passage.subtitle?.length &&
@@ -40,8 +41,13 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
       const fetchMore=tiebaPage || /下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
       const needsSubtitle=follow && kind==='bili' && /字幕|台词/.test(text) && !previous.passage.subtitle_status;
       passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
-    }catch{sessions.delete(session);return '这次读取来源失败了。';}
-    if(!passage){sessions.delete(session);return '这次没有读到可引用的内容。';}
+    }catch{if(!keepTiebaPage)sessions.delete(session);return '这次读取来源失败了。';}
+    if(!passage){if(!keepTiebaPage)sessions.delete(session);return '这次没有读到可引用的内容。';}
+    if(kind==='tieba' && passage.status!=='page-read' && passage.status!=='end-of-thread'){
+      if(!keepTiebaPage)sessions.delete(session);
+      return '这次没读到请求的贴吧页。';
+    }
+    if(kind==='tieba' && !follow)sessions.delete(session);
     if(url.hostname==='b23.tv' && passage.bvid && passage.url)url=new URL(passage.url);
     const subtitleTurn = kind==='bili' && passage.subtitle?.length;
     const navigationOnly = /^(?:继续|接着|下一页|上一页|续读)(?:吧)?[。！!]?$/u.test(text.trim());

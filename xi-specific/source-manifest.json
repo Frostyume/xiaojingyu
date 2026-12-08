@@ -561,8 +561,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 5982,
-      "sha256": "c0f9fc24eb3a55796f5390c5cd303a49967adc83ca8db22340887a1feb72aa1a"
+      "bytes": 6371,
+      "sha256": "2a413c8a0e4f3800121a46a7e087b797eec60213e27ac96c1d98b813e50a83ef"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
@@ -1076,8 +1076,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 11440,
-      "sha256": "850baf3acd0c65a10e4c3ed260d74ecec06dbe96440e50b32d3f5a4261f37eaf"
+      "bytes": 11444,
+      "sha256": "e7cd2825b32f59a37acde57aa5ce9c863db18a822298fd2186eac340299f9526"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/shared-reading-source.mjs",
