@@ -6,6 +6,16 @@ function platform(url) {
   if(url.hostname==='tieba.baidu.com' && /^\/p\/\d+\/?$/.test(url.pathname))return 'tieba';
   return null;
 }
+// Only bypass discussion for a standalone literal-excerpt request.
+function subtitleExcerpt(request, rows) {
+  if (!rows?.length || !request) return null;
+  const instruction = request.replace(linkPattern, '').trim();
+  const match = /^(?:请?(?:看|读)(?:一下|看)?字幕[，,。\s]*)?(?:这页和后续每一页都|每一?页(?:都)?|本页|这页)?(?:请)?只(?:引用|摘录|输出)(?:本页|这页)?(?:最前面|开头|前)([1-9]\d?|[一二两三四五六七八九十])行(?:字幕)?(?:原文)?[。！!\s]*$/u.exec(instruction);
+  if (!match) return null;
+  const numeral = match[1].replace('两','二');
+  const count = Number(numeral) || '一二三四五六七八九十'.indexOf(numeral)+1;
+  return rows.slice(0,count).map(row=>row.text).join('\n');
+}
 export function createPlatformReading({readBili,readTieba,discuss,persona}) {
   const sessions=new Map();
   const controller=new AbortController();
@@ -37,7 +47,8 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     if(sessions.size>256)sessions.delete(sessions.keys().next().value);
     const context = follow && previous.lastReply ? {...passage, previous_assistant_reply_for_reference_only: previous.lastReply} : passage;
     const question = follow && navigationOnly && readingRequest ? `沿用我的上一条阅读要求：${readingRequest}\n当前请求：${text}` : text;
-    const reply = await discuss({text:question,args:{url:url.href},passage:context,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
+    const excerpt = kind==='bili' ? subtitleExcerpt(navigationOnly ? readingRequest : text, passage.subtitle) : null;
+    const reply = excerpt ?? await discuss({text:question,args:{url:url.href},passage:context,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
     if(typeof reply==='string' && passage.status!=='end-of-thread' && sessions.has(session))sessions.get(session).lastReply=reply.slice(0,1600);
     return reply;
   }
