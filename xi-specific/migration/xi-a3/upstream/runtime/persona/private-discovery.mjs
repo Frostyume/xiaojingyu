@@ -62,9 +62,11 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   const questions = [];
   const declined = new Set();
   const topics = new Map();
-  for (const m of (state.recentMessages || []).slice(-60).sort((a,b) => (Number(a?.time)||0) - (Number(b?.time)||0))) {
-    if (m?.isSelf !== false || String(m.userId) !== key.slice(8) || m.quoted || m.hasForward ||
-        m.kind === 'poke' || !(m.time > 0 && now >= m.time && now - m.time <= 7*24*HOUR)) continue;
+  const senderMessages = (state.recentMessages || []).filter(m =>
+    m?.isSelf === false && String(m.userId) === key.slice(8) && !m.quoted && !m.hasForward &&
+    m.kind !== 'poke' && m.time > 0 && now >= m.time && now - m.time <= 7*24*HOUR);
+  senderMessages.sort((a,b) => Number(a.time) - Number(b.time));
+  for (const m of senderMessages.slice(-60)) {
     const text=String(m.plain || m.text || '');
     if (/[“”「」『』"\r\n]|(?:他说|她说|别人说|比如|假如|转述)/u.test(text)) continue;
     if (now - m.time <= 24*HOUR &&
