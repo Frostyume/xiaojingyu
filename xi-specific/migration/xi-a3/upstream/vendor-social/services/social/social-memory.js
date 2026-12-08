@@ -77,6 +77,29 @@ function usablePersonName(value) {
   return name;
 }
 
+// Only an explicit first-person request in the current group changes its address.
+export function requestedGroupAddress(event, historicalReplay) {
+  if (historicalReplay || event?.message_type !== 'group' || !Array.isArray(event.message)) return null;
+  const parts = [...event.message];
+  if (parts[0]?.type === 'at' && event.self_id != null && String(parts[0].data?.qq) === String(event.self_id)) parts.shift();
+  if (parts.length !== 1 || parts[0]?.type !== 'text') return null;
+  const text = String(parts[0].data?.text ?? '').trim().replace(/[。！!]$/u, '');
+  if (/^(?:以后|在这个群里)?(?:还是)?(?:叫我群名片上的名字|用我的群名片称呼我)$/u.test(text)) return '';
+  const withdrawal = /^(?:以后)?(?:别再|不要再|别|不要)(?:叫我|喊我|称呼我)(?:「([\p{L}\p{N}·_-]{1,16})」了?|“([\p{L}\p{N}·_-]{1,16})”了?|([\p{L}\p{N}·_-]{1,17}))$/u.exec(text);
+  if (withdrawal) {
+    const literal = withdrawal[1] ?? withdrawal[2];
+    if (literal !== undefined) return {withdraw:literal};
+    const raw = withdrawal[3];
+    return {withdraw:raw, withoutParticle:raw.endsWith('了') ? raw.slice(0,-1) : null};
+  }
+  const match = /^(?:以后|今后|在这个群里|在本群|请)(?:就)?(?:叫我|喊我|称呼我)(?:「([^「」]+)」|“([^“”]+)”|([\p{L}\p{N}·_-]+?))(?:吧)?$/u.exec(text);
+  if (!match) return null;
+  const name = (match[1] ?? match[2] ?? match[3]).trim();
+  if (!/^[\p{L}\p{N}·_-]{1,16}$/u.test(name)) return null;
+  if (match[3] && /起床|做什么|干什么|帮忙|去|过来|回来|起来|一下|一声|的时候|吃饭|开会|干活|提醒|不要|别叫|[吗么]$/u.test(name)) return null;
+  return name;
+}
+
 export class SocialMemory {
   constructor({
     db,
@@ -441,7 +464,7 @@ export class SocialMemory {
    * 入站消息：确保身份、补称呼；只有明确关系事件才写 episode。
    * relationResult 是 RelationshipStore.observe() 的返回值。
    */
-  handleIncoming({ key, userId, sender = '', messageId = null, relationResult = null, recentMessages = [] } = {}) {
+  handleIncoming({ key, userId, sender = '', messageId = null, relationResult = null, recentMessages = [], requestedAddress = null } = {}) {
     const settings = this.settings();
     if (!settings.enabled || !this._ready()) return null;
     if (!isSessionKey(key) || !isQq(userId)) return null;
@@ -455,6 +478,18 @@ export class SocialMemory {
           alias: sender,
           sourceKey: String(key),
           at: this.now()
+        });
+      }
+      if (settings.graph.enabled && String(key).startsWith('group:') && typeof requestedAddress?.withdraw === 'string') {
+        this.db.run("DELETE FROM person_alias_history WHERE person_id=? AND source_key=? AND kind='requested_address' AND alias IN (?,?)",
+          personId, String(key), requestedAddress.withdraw, requestedAddress.withoutParticle ?? null);
+      }
+      if (settings.graph.enabled && String(key).startsWith('group:') && typeof requestedAddress === 'string' &&
+          /^(?:[\p{L}\p{N}·_-]{1,16})?$/u.test(requestedAddress)) {
+        this.db.transaction(() => {
+          this.db.run("DELETE FROM person_alias_history WHERE person_id=? AND source_key=? AND kind='requested_address'", personId, String(key));
+          if (requestedAddress && !this.dossier.recordAlias({personId,sourceKey:String(key),alias:requestedAddress,kind:'requested_address',at:this.now()}))
+            throw new Error('Failed to save group address');
         });
       }
       let episode = null;

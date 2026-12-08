@@ -356,7 +356,7 @@ export class SocialGraph {
     if (viewer && !viewer.isOwnerSession) {
       const key = viewer.sessionKey ?? viewer.chatKey;
       if (!key) return '';
-      return this.db.get('SELECT alias FROM person_alias_history WHERE person_id=? AND source_key=? ORDER BY last_seen DESC, alias LIMIT 1',personId,key)?.alias ?? '';
+      return this.db.get("SELECT alias FROM person_alias_history WHERE person_id=? AND source_key=? ORDER BY (kind='requested_address') DESC,last_seen DESC,alias LIMIT 1",personId,key)?.alias ?? '';
     }
     const id = personIdOf(personId);
     if (!id) return '';

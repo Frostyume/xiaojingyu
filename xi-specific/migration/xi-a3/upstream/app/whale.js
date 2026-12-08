@@ -86,7 +86,7 @@ import { resolveModelRoutes, routeSignature } from '../runtime/kernel/model-rout
 import { MemoryStore } from '../runtime/kernel/memory.js';
 import { SessionMapStore } from '../runtime/kernel/session-map.js';
 import { RelationshipStore, resolveRelationshipPresentation } from '../runtime/persona/relationships.js';
-import { SocialMemory } from '../vendor-social/services/social/social-memory.js';
+import { SocialMemory, requestedGroupAddress } from '../vendor-social/services/social/social-memory.js';
 import { stageLabel as relationshipStageLabel, axisWords as relationshipAxisWords, computeBond as relationshipBond } from '../runtime/persona/relationship-model.js';
 import { formatRichSegment } from '../runtime/persona/rich-card.js';
 import { loadPersonaPack, renderPersonaPack, savePersonaPack, validatePersonaPack, personaPackPath } from '../runtime/persona/persona-pack.js';
@@ -15542,6 +15542,7 @@ export async function main(options = {}) {
           key,
           userId,
           sender: key.startsWith('private:') ? (relationContext.scopedPrivateName || '') : sender,
+          requestedAddress: relationContext.requestedAddress,
           messageId: msg.messageId,
           relationResult: socialRelation,
           recentMessages: st.recentMessages
@@ -17383,6 +17384,7 @@ export async function main(options = {}) {
         && Date.now() - Number(m.time || 0) < 10 * 60 * 1000);
       const atSelf = Array.isArray(event.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event.self_id));
       const relationContext = {
+        requestedAddress: requestedGroupAddress(event, historicalReplay),
         text: plainContent,
         isAt: atSelf,
         isQuoteSelf: quoteTargetIsSelf,

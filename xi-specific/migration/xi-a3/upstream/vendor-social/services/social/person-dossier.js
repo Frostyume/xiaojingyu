@@ -27,7 +27,7 @@ export const DOSSIER_LIMITS = Object.freeze({
   inferredTtlMs: 14 * 24 * 3600 * 1000
 });
 
-export const ALIAS_KINDS = Object.freeze(['nickname', 'group_card', 'private_remark', 'alias']);
+export const ALIAS_KINDS = Object.freeze(['nickname', 'group_card', 'private_remark', 'alias', 'requested_address']);
 const VISIBILITIES = new Set(['public', 'group', 'owner']);
 const PROVENANCE_RANK = Object.freeze({ inferred: 0, observed: 1, owner: 2 });
 
@@ -296,7 +296,7 @@ export class PersonDossier {
       rows = this.db.all(
         `SELECT alias, source_key, kind, first_seen, last_seen, seen_count
          FROM person_alias_history WHERE person_id = ?${scopeFilter}
-         ORDER BY last_seen DESC, alias, source_key, kind LIMIT ?`,
+         ORDER BY ${owner ? '' : "(kind='requested_address') DESC,"} last_seen DESC, alias, source_key, kind LIMIT ?`,
         ...params, DOSSIER_LIMITS.aliasRows
       );
     } catch {

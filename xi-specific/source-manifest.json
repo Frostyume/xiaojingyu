@@ -741,8 +741,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1068566,
-      "sha256": "1e6144c59fb7d9b4b65cba88471bbe274afa85f0e8a52740b61e6a065efb33ca"
+      "bytes": 1068725,
+      "sha256": "8e47a4f283d183b91a3dc04225a9acbebfabca730d916a8eaab75f4af53aef5a"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1331,8 +1331,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/person-dossier.js",
-      "bytes": 36203,
-      "sha256": "1b445149ba6ed8b28af5f6d07c340a1704d28f82420909b9e9b6ee06a359a7bb"
+      "bytes": 36285,
+      "sha256": "221a5e42e8410174479a83198a7c7f6a41b7a49dd6be799b2a3534dc64c33880"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/reviewed-topics.js",
@@ -1346,13 +1346,13 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-graph.js",
-      "bytes": 39831,
-      "sha256": "debd36a923816ccfe2646cfe7c777034f9a7c6ca3bbb04524ab3bb1a9ff99dda"
+      "bytes": 39870,
+      "sha256": "c33cc8ab3f875f297716b8339969d8f858e11119e11e2c02f7098ef2490c88e1"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-memory.js",
-      "bytes": 42949,
-      "sha256": "7ab2f52921533260040f348733c6ca2ecc3bb60dc774da99f2ee987a6cf94a8e"
+      "bytes": 45671,
+      "sha256": "1769b217f3cb47f442c6958cea382cc36df75db7b1cd55e9f186698be603457e"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-schema.js",
