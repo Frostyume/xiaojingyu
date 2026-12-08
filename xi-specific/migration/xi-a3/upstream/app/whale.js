@@ -85,6 +85,7 @@ import { resolveModelRoutes, routeSignature } from '../runtime/kernel/model-rout
 import { MemoryStore } from '../runtime/kernel/memory.js';
 import { SessionMapStore } from '../runtime/kernel/session-map.js';
 import { RelationshipStore, resolveRelationshipPresentation } from '../runtime/persona/relationships.js';
+import { SocialMemory } from '../vendor-social/services/social/social-memory.js';
 import { stageLabel as relationshipStageLabel, axisWords as relationshipAxisWords, computeBond as relationshipBond } from '../runtime/persona/relationship-model.js';
 import { formatRichSegment } from '../runtime/persona/rich-card.js';
 import { loadPersonaPack, renderPersonaPack, savePersonaPack, validatePersonaPack, personaPackPath } from '../runtime/persona/persona-pack.js';
@@ -1464,6 +1465,7 @@ let sessionMapStore = null;
 let memoryStore = null;
 let relationshipStore = null;
 let relationshipsEnabledForKey = () => false;
+let socialMemory = null;
 let budgetStore = null;
 // Feature host（日报/卡片解析等）在 main() 里异步加载；消息转文本会用到。
 let featureHost = null;
@@ -1933,6 +1935,7 @@ export async function main(options = {}) {
     scope.defer('module-state', () => {
       reliabilityDb = null; sessionMapStore = null; memoryStore = null;
       closeSharedExperienceReader();
+      socialMemory = null;
       relationshipStore = null; budgetStore = null; featureHost = null;
       jsonLogSink = null; liveLogSink = null;
       stateWritable = true; activeLabRun = null; activeOwnedHttpOrigin = null;
@@ -2063,6 +2066,20 @@ export async function main(options = {}) {
         logger: (message) => log(`[relation] ${message}`)
       });
       budgetStore = new BudgetStore({ db, logger: (message) => log(`[budget] ${message}`) });
+      socialMemory = cfg.simulation?.socialMemory?.enabled === true
+        ? new SocialMemory({
+            db,
+            cfg,
+            logger: (message) => log(`[social] ${message}`),
+            ownerQQ: cfg.ownerQQ ?? '',
+            relationshipStore,
+            stageLabel: relationshipStageLabel
+          })
+        : null;
+      if (socialMemory) {
+        try { socialMemory.bootstrap({}); }
+        catch (error) { log(`[social] 启动补图失败（忽略）：${error?.message ?? error}`); }
+      }
       // 群友关系只对群聊生效；家人群默认排除，可按群显式覆盖。
       relationshipsEnabledForKey = (key) => {
         const rc = cfg.simulation?.relationships ?? {};
@@ -15478,6 +15495,7 @@ export async function main(options = {}) {
     }
     resetClingy(key, st);
     // 关系模型：熟悉度小步上升；主人固定。失败不影响消息处理。
+    let socialRelation = null;
     if (relationshipStore && userId != null && relationshipsEnabledForKey(key)) {
       try {
         const result = relationshipStore.observe({
@@ -15487,6 +15505,7 @@ export async function main(options = {}) {
           displayName: sender,
           context: { ...relationContext, isPrivate: key.startsWith('private:') }
         });
+        socialRelation = result;
         st.lastIncomingUserId = String(userId);
         st.lastIncomingSenderName = String(sender || '').slice(0, 40);
         if (result?.stageChanged) {
@@ -15511,6 +15530,23 @@ export async function main(options = {}) {
         }
       } catch (error) {
         log(`[relation] 观察失败（忽略）：${error?.message ?? error}`);
+      }
+    }
+    if (socialMemory?.enabled === true && userId != null) {
+      try {
+        const observed = socialMemory.handleIncoming({
+          key,
+          userId,
+          sender: key.startsWith('private:') ? (relationContext.scopedPrivateName || '') : sender,
+          messageId: msg.messageId,
+          relationResult: socialRelation,
+          recentMessages: st.recentMessages
+        });
+        if (observed?.personId && relationContext.explicitRoomPreference && key.startsWith('group:')) {
+          socialMemory.graph.addPreference(observed.personId,{text:relationContext.explicitRoomPreference, visibility:'group',sourceKey:key,provenance:'observed'});
+        }
+      } catch (error) {
+        log(`[social] 入站写入失败（忽略）：${error?.message ?? error}`);
       }
     }
     saveSimulationState();
@@ -16286,6 +16322,15 @@ export async function main(options = {}) {
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
     // 关系模型：群聊按群启用；Xi 的可信关系呈现只覆盖称呼/语气，不改 owner 权限或评分。
+    let socialContextText = '';
+    if (opts.preview !== true && socialMemory?.enabled === true) {
+      try {
+        socialContextText = socialMemory.buildContextLine(key, st, { triggerUserId: String(st?.lastIncomingUserId || '') });
+      } catch (error) {
+        log(`[social] 上下文生成失败（忽略）：${error?.message ?? error}`);
+      }
+    }
+    const socialContextLine = socialContextText || '';
     let relationshipLine = '';
     if (relationshipStore) {
       const ownerKey = cfg.ownerQQ ? `private:${cfg.ownerQQ}` : '';
@@ -16425,6 +16470,7 @@ export async function main(options = {}) {
       { id: 'digest', text: digestLine, priority: 99, trim: true },
       { id: 'longTerm', text: longTermLine, priority: 75, trim: true },
       { id: 'sharedExperience', text: sharedExperienceLine, priority: 74, trim: true },
+      { id: 'socialContext', text: socialContextLine, priority: 73, trim: true },
       { id: 'relationships', text: relationshipLine, priority: 70, trim: true },
       { id: 'esports', text: esportsLine, priority: 15, trim: true },
       { id: 'schedule', text: `${scheduleLine}${scheduleAnswerLine}`, priority: 90, trim: true },
