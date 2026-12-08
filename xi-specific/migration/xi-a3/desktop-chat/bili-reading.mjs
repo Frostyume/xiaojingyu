@@ -81,8 +81,13 @@ export function createBiliRead(call) {
       evidence.subtitle_status=track?.kind ?? (detail?.reason || 'subtitle-unavailable');
     }
     const thread=await invoke('bilibili_comments',{video});
-    evidence.comments_status=thread.status;
-    for(const row of (thread.comments??[]).slice(0,24)) {
+    const rootPage = thread?.read_scope;
+    const matched = thread?.status === 'ok' && thread.bvid === bvid &&
+      rootPage?.kind === 'root-comments' && rootPage.page === 1 &&
+      rootPage.root_id == null && Array.isArray(thread.comments);
+    evidence.comments_status = matched ? 'ok' :
+      (thread?.status === 'ok' ? 'comment-source-mismatch' : thread?.status ?? 'unavailable');
+    for(const row of (matched ? thread.comments : []).slice(0,24)) {
       evidence.comments.push({id:row.id,parent_id:row.parent_id,root_id:row.root_id,author:row.author?.name,text:row.text?.slice(0,300)});
     }
     const byId = new Map(evidence.comments.map(comment => [comment.id, comment]));
