@@ -1076,8 +1076,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 9364,
-      "sha256": "4e0496eab00bf205aa81cc831faa01b3c77e7eb1e333f809539a289fed72c9ff"
+      "bytes": 9448,
+      "sha256": "aff207456b677673c5e0c006442ef9891fa4ff00859d48f2f646bd19d981184b"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/shared-reading-source.mjs",
