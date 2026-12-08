@@ -2844,14 +2844,20 @@ ${othersLine}拟回复：${reply}
       let evidence = typeof note?.evidence === 'string' ? note.evidence.trim() : '';
       if (article) {
         evidence = '';
-        for (const passage of [title, summary]) {
-          for (const anchor of chosen?.anchors ?? []) {
-            // Discovery anchors contain only words. Preserve the source spelling.
-            const match = new RegExp(anchor, 'iu').exec(passage);
-            if (!match) continue;
-            evidence = match[0];
+        const segmenter = new Intl.Segmenter('zh', {granularity:'word'});
+        for (const [source, passage] of [['title', title], ...summary.split(/[。！？!?；;]/u).map(text => ['summary', text])]) {
+          const excerptItem = {...item, title:source === 'title' ? passage : '…', summary:source === 'summary' ? passage : ''};
+          const match = chosen && privateDiscoveryMatch(excerptItem, chosen.topic);
+          if (!match) continue;
+          for (const anchor of match.anchors) {
+            const word = Array.from(segmenter.segment(passage)).find(part => part.segment.toLowerCase() === anchor);
+            // Compact Han names may match literally when ICU splits each character.
+            const literal = anchor === chosen.topic && /^[\p{Script=Han}]{2,4}$/u.test(anchor) &&
+              Array.from(segmenter.segment(anchor)).every(part => part.segment.length === 1);
+            const at = word?.index ?? (literal ? passage.indexOf(anchor) : -1);
+            if (at < 0) continue;
+            evidence = word?.segment ?? anchor;
             if (evidence.length === 1) {
-              const at = match.index;
               const before = Array.from(passage.slice(0, at)).slice(-16).join('');
               const after = Array.from(passage.slice(at + 1)).slice(0, 16).join('');
               evidence = (before + evidence + after).trim();
@@ -2861,7 +2867,8 @@ ${othersLine}拟回复：${reply}
           if (evidence.length >= 2) break;
         }
       }
-      if (!chosen || evidence.length<2 || evidence.length>80 || !(title.includes(evidence) || summary.includes(evidence)) ||
+      const minimumEvidence = article && chosen?.fromQuery && /^\p{Script=Han}$/u.test(chosen.topic) ? 1 : 2;
+      if (!chosen || evidence.length<minimumEvidence || evidence.length>80 || !(title.includes(evidence) || summary.includes(evidence)) ||
         !chosen.anchors.some(word=>evidence.toLowerCase().includes(word))) return skipDecision();
       let articleReceipt;
       if (article) {
