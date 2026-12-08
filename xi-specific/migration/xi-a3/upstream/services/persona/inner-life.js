@@ -2738,7 +2738,23 @@ ${othersLine}拟回复：${reply}
     let text = source.excerpt.slice(0,1800);
     if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0,-1);
     if (!text) return null;
-    return {revision:page.revision,start,end:start+text.length,length:page.text_length,text};
+    // Offer verbatim pieces of each nonblank line so wrapping or translation by
+    // the model cannot change the bytes later attributed to the author.
+    const quotes=[];
+    for (const match of text.matchAll(/[^\r\n]+/gu)) {
+      const line=match[0].trim();
+      if (line.length<2) continue;
+      let pos=0;
+      while (pos<line.length) {
+        let end=Math.min(line.length,pos+72);
+        if (end<line.length && /[\uD800-\uDBFF]/.test(line[end-1])) end--;
+        const chunk=line.slice(pos,end);
+        const excerpt=chunk.trim();
+        if (excerpt.length>=2 && !SENSITIVE_RE.test(excerpt)) quotes.push({text:excerpt, offset:match.index+match[0].indexOf(line)+pos+chunk.indexOf(excerpt)});
+        pos=end;
+      }
+    }
+    return {revision:page.revision,start,end:start+text.length,length:page.text_length,text,quotes};
   }
 
   async function keepDiscoveryForSelf(il, cs, interests, epoch) {
@@ -2794,8 +2810,8 @@ ${othersLine}拟回复：${reply}
         }
         if(epoch.aborted || isPaused()) return {status:'skip'};
         coverage = article ? 'public-article-passage' : detail ? (detail.platform==='bilibili'?'public-comment-sample':'public-floor-sample') : summary ? 'title-and-snippet' : 'title-only';
-        const required = {topicIndex:'从 0 开始的整数',evidence:'从标题或摘要逐字摘出的 2–80 字，含匹配的兴趣词',
-          ...(article?{articleQuote:'从本段网页正文连续引用 2–80 字，再写一句针对这段话的感受'}:{}),
+        const required = {topicIndex:'从 0 开始的整数',...(article?{}:{evidence:'从标题或摘要逐字摘出的 2–80 字，含匹配的兴趣词'}),
+          ...(article?{articleQuoteId:'从 quoted.articleQuotes 选一个 Q 编号，写在此字段。reaction 写你对所选原话的感受。没有合适的就回 SKIP'}:{}),
           ...(detail?{ownerOffer:'keep 或 consider-owner。默认 keep。仅当你自己特别想把这条具体见闻聊给家人听，才选 consider-owner；这只是以后合适时再考虑，不会立即发送。',sourceRow:'摘录中的 R1–R4',quote:'对应行的连续原话 2–36 字'}:{}),
           event:[...privateEvents].map(([k,v])=>k+'='+v).join('；'),feeling:[...privateFeelings].map(([k,v])=>k+'='+v).join('；'),
           reaction:'一句 90 字以内的个人中文感受'};
@@ -2805,7 +2821,7 @@ ${othersLine}拟回复：${reply}
           (detail?'有评论时，对一位作者的具体说法写感想，别声称自己看过视频；作者和引语由程序标注。':'')+
           '如要保留，只输出一个 JSON 对象，下列所有字段均必填，缺一条即作废：'+JSON.stringify(required)+
           '。event 和 feeling 取等号左侧一个英文值。不要 Markdown。\n'+JSON.stringify({interests:labels,quoted:{title,summary,
-            ...(article?{articleText:article.text}:{}),...(detail?{discussion:{...detail,rows:detail.rows.map((r,i)=>({...r,row:'R'+(i+1)}))}}:{})}});
+            ...(article?{articleText:article.text,articleQuotes:article.quotes.map(({text},i)=>({id:'Q'+(i+1),text}))}:{}),...(detail?{discussion:{...detail,rows:detail.rows.map((r,i)=>({...r,row:'R'+(i+1)}))}}:{})}});
         try { response = await deps.reflectPrivateDiscovery(prompt,{signal:epoch}); }
         catch { return {status:'skip'}; }
         if (epoch.aborted || isPaused() || typeof response !== 'string' || !response.trim()) return {status:'skip'};
@@ -2825,13 +2841,34 @@ ${othersLine}拟回复：${reply}
       if (!note || typeof note !== 'object') return {status:'skip'};
       const idx = note?.topicIndex;
       const chosen = (Number.isInteger(idx) || (typeof idx === 'string' && /^[0-2]$/.test(idx))) ? matches[idx] : null;
-      const evidence = typeof note?.evidence === 'string' ? note.evidence.trim() : '';
+      let evidence = typeof note?.evidence === 'string' ? note.evidence.trim() : '';
+      if (article) {
+        evidence = '';
+        for (const passage of [title, summary]) {
+          for (const anchor of chosen?.anchors ?? []) {
+            // Discovery anchors contain only words. Preserve the source spelling.
+            const match = new RegExp(anchor, 'iu').exec(passage);
+            if (!match) continue;
+            evidence = match[0];
+            if (evidence.length === 1) {
+              const at = match.index;
+              const before = Array.from(passage.slice(0, at)).slice(-16).join('');
+              const after = Array.from(passage.slice(at + 1)).slice(0, 16).join('');
+              evidence = (before + evidence + after).trim();
+            }
+            if (evidence.length >= 2) break;
+          }
+          if (evidence.length >= 2) break;
+        }
+      }
       if (!chosen || evidence.length<2 || evidence.length>80 || !(title.includes(evidence) || summary.includes(evidence)) ||
         !chosen.anchors.some(word=>evidence.toLowerCase().includes(word))) return skipDecision();
       let articleReceipt;
       if (article) {
-        const quote = typeof note.articleQuote === 'string' ? note.articleQuote.trim() : '';
-        const index = article.text.indexOf(quote);
+        const slot=typeof note.articleQuoteId==='string' && /^Q[1-9]\d{0,3}$/.test(note.articleQuoteId)
+          ? article.quotes[Number(note.articleQuoteId.slice(1))-1] : null;
+        const quote = note.articleQuoteId!==undefined ? slot?.text ?? '' : typeof note.articleQuote==='string' ? note.articleQuote.trim() : '';
+        const index = slot?.offset ?? article.text.indexOf(quote);
         if (quote.length<2 || quote.length>80 || index<0 || SENSITIVE_RE.test(quote)) return {status:'skip'};
         const {revision,start,end,length}=article;
         articleReceipt={revision,start,end,length,quote,quoteStart:start+index};
