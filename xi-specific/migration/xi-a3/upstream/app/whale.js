@@ -18851,6 +18851,8 @@ export async function main(options = {}) {
     syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
   }
   innerLife = createInnerLife({
+    readPrivateArticle: OWNED_MODE && options.owned?.webCatalog
+      ? args => options.owned.webCatalog.tools.find(tool=>tool.name==='public_fetch')?.handler(args) : undefined,
     readPrivateDiscussion: OWNED_MODE ? options.owned?.webCatalog?.privateDiscussion : undefined,
     reflectPrivateDiscovery: OWNED_MODE ? labDsh?.reflectPrivateDiscovery : undefined,
     cfg,

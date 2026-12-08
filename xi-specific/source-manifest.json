@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1079562,
-      "sha256": "1028118f3f8f6acc43e4e84349899fba6496c5080bf3970e86aa2771202cb1a4"
+      "bytes": 1079740,
+      "sha256": "40cf6e120d09d2ffec4e4623052755a81aa28c7e6fcc6e276e680bb23ed4212c"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1216,8 +1216,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 231451,
-      "sha256": "3a759ffa7cd811427f582850ff2531b17615815006d1aadb5f9a084fb0c1dd35"
+      "bytes": 234496,
+      "sha256": "8a992ec20e78b9f652a3e7e6c81396cde3fda48dfa3006264dd2889ae6fabb5f"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
