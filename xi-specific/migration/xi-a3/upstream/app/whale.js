@@ -14783,6 +14783,15 @@ export async function main(options = {}) {
             proactiveEvidence = [{type:'public-discovery', id:item.id, url:item.url, topic:item.topic}];
             const material = {title:item.title,url:item.url,topic:item.topic,basis:item.basis};
             if (item.readingNote) material.readingNote = item.readingNote;
+            const article = item.readingNote?.article;
+            if (article) {
+              material.articleScope = {
+                excerptUnits: article.end - article.start,
+                remainingUnits: article.length - article.end,
+                unit: 'UTF-16',
+                guidance: 'quote 是所选原句，reaction 是自己的感受。谈原文只用已有证据，不补对象数量、行为或因果细节。通常用自然短句说读到哪里；问及长度时区分本段、全文和剩余。'
+              };
+            }
             const basisHint = {
               "self-chosen": "这是你自己读到后想和家人聊的。用自己的感受开头，不要说对方点过题、问过或喜欢。此刻仍可以不发。",
               "shared-source": "对方之前分享过这个来源。能回忆的是对方发过这个链接。只有分享记录时，若被问起当时聊了什么，就坦白没有对话细节；不要补写共同讨论、一起看过或对方的评价。",
