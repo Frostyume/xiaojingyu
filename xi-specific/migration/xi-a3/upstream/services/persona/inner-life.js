@@ -2778,16 +2778,19 @@ ${othersLine}拟回复：${reply}
         candidates.push({...note, searchTopics});
       }
     }
+    let decidedCount = 0, busyCount = 0, unmatchedCount = 0;
     for (const item of candidates) {
       const key = candidateUrlKey(item);
-      if (!key || !item.source || typeof item.title !== 'string' || previous.has(key) || activePrivateReads.has(key)) continue;
+      if (!key || !item.source || typeof item.title !== 'string') continue;
+      if (previous.has(key)) { decidedCount++; continue; }
+      if (activePrivateReads.has(key)) { busyCount++; continue; }
       const url = new URL(key);
       if (url.username || url.password || key.length > 1024) continue;
       const title = item.title.trim().slice(0,200);
       const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0,300) : '';
       const matches = (interests || []).filter(i=>i?.weight>0)
         .map(i=>privateDiscoveryMatch(item,i.topic)).filter(Boolean).slice(0,3);
-      if (!matches.length) continue;
+      if (!matches.length) { unmatchedCount++; continue; }
       const labels = matches.map(match=>match.topic);
       let response;
       let detail=null, article=null;
@@ -2899,6 +2902,8 @@ ${othersLine}拟回复：${reply}
       writeJson(files.privateJournal,decided);
       return {status:'kept-private'};
     }
+    const invalidCount = candidates.length - decidedCount - busyCount - unmatchedCount;
+    log(`[inner] private-reading pool=${candidates.length} decided=${decidedCount} busy=${busyCount} unmatched=${unmatchedCount} invalid=${invalidCount}`);
     return {status:'no-matching-audience'};
   }
 
@@ -2915,7 +2920,13 @@ ${othersLine}拟回复：${reply}
     let target = matchAudience ? '' : pickShareTarget(il, state);
     if (!matchAudience && !target) return { status: 'not-sent' };
     const cs = await refreshCandidates(il, { force: preferS16 || force || (!matchAudience && state.counts.curiosity === 0) });
-    if (!cs.candidates.length) return { status: 'no-candidates' };
+    if (!cs.candidates.length) {
+      if (matchAudience) {
+        const continuation = await keepDiscoveryForSelf(il, cs, loadPersona().interests, epoch);
+        if (continuation.status !== 'no-matching-audience') return continuation;
+      }
+      return {status:'no-candidates'};
+    }
     // 最近 6 条分享都没有 S16 时，这一轮只从 S16 候选里挑，保证赛事资讯不会被娱乐内容长期挤掉。
     let s16Only = null;
     if (preferS16) {
