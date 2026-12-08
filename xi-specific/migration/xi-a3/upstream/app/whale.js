@@ -13959,6 +13959,8 @@ export async function main(options = {}) {
             lastReadThroughSeq: Number.isSafeInteger(val.lastReadThroughSeq) && val.lastReadThroughSeq >= 0
               ? Math.min(val.lastReadThroughSeq, Number(val.lastUnreadSeq) || 0) : 0,
             modelSeenSeqs: new Set(),
+            ownerCheckDueAt: OWNED_MODE && key === `private:${cfg.ownerQQ}` && !simulation.paused &&
+              cfg.simulation?.proactive?.enabled !== false && Number.isSafeInteger(val.ownerCheckDueAt) ? val.ownerCheckDueAt : 0,
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],
             memberImpressions: (() => {
@@ -14067,6 +14069,7 @@ export async function main(options = {}) {
           preSleepWaitAccumMs: st.preSleepWaitAccumMs || 0,
           lastUnreadSeq: st.lastUnreadSeq || 0,
           lastReadThroughSeq: st.lastReadThroughSeq || 0,
+          ...(st.ownerCheckDueAt > 0 ? {ownerCheckDueAt: st.ownerCheckDueAt} : {}),
           activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-50) : [],
           pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.slice(-50) : [],
           memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {},
@@ -17042,9 +17045,20 @@ export async function main(options = {}) {
     const p = cfg.simulation?.proactive ?? {};
     const min = Math.max(60 * 1000, Number(p.checkIntervalMinMs) || 30 * 60 * 1000);
     const max = Math.max(min, Number(p.checkIntervalMaxMs) || 90 * 60 * 1000);
-    const delay = Math.floor(min + Math.random() * (max - min));
+    const ownerSchedule = OWNED_MODE && key === `private:${cfg.ownerQQ}`;
+    const now = Date.now();
+    const due = ownerSchedule ? st.ownerCheckDueAt : 0;
+    // Resume one ordinary opportunity after a graceful restart, never a backlog.
+    const delay = Number.isSafeInteger(due) && due > 0 && due <= now + max
+      ? Math.max(1000, due - now)
+      : Math.floor(min + Math.random() * (max - min));
+    if (ownerSchedule) st.ownerCheckDueAt = now + delay;
     st.proactiveTimer = setTimeout(() => {
       st.proactiveTimer = null;
+      if (ownerSchedule) st.ownerCheckDueAt = 0;
+      if (simulation.paused || currentMode !== 'simulation' || cfg.simulation?.proactive?.enabled === false ||
+          (OWNED_MODE && !ownedIngressOpen) || !isSessionAllowedInCurrentMode(key) ||
+          cfg.simulation?.groupProfiles?.[key]?.proactive === false) return;
       if (isNightQuietNow()) {
         scheduleProactiveCheck(key);
         return;
@@ -17071,9 +17085,10 @@ export async function main(options = {}) {
     log(`[simulation] 已安排主动机会检查 ${key}，约 ${Math.round(delay / 60000)}min 后`);
   }
 
-  function clearSimulationTimers(key) {
+  function clearSimulationTimers(key, preserveOwnerDeadline = false) {
     const st = simulation.conversations.get(key);
     if (!st) return;
+    if (!preserveOwnerDeadline) st.ownerCheckDueAt = 0;
     if (st.pendingWakeTimer) {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
@@ -17102,8 +17117,8 @@ export async function main(options = {}) {
     if (Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons.length = 0;
   }
 
-  function clearAllSimulationTimers() {
-    for (const key of simulation.conversations.keys()) clearSimulationTimers(key);
+  function clearAllSimulationTimers(preserveOwnerDeadline = false) {
+    for (const key of simulation.conversations.keys()) clearSimulationTimers(key, preserveOwnerDeadline);
     pendingWakeKeys.clear();
     wakeConfigUpdatedKeys.clear();
     markReadCalledKeys.clear();
@@ -18675,7 +18690,7 @@ export async function main(options = {}) {
     log,
     stateDir: OWNED_MODE ? path.join(STATE_DIR, 'owned-generations', ownedGeneration.id, 'inner-life') : STATE_DIR,
     ...(OWNED_MODE && typeof options.owned.retainedLifeContext === 'function' ? { retainedLifeContext: options.owned.retainedLifeContext } : {}),
-    ...(OWNED_MODE ? { postQzone: async (_cfg, text, opts) => {
+    ...(OWNED_MODE ? { qzoneCapabilities: { images: options.owned.webCatalog?.status().qzone?.images === true && options.owned.webCatalog?.status().qzone?.autonomousGalleryImages === true }, postQzone: async (_cfg, text, opts) => {
       const sourceContext = ownedGeneration.source();
       if (!sourceContext || typeof options.owned.postQzone !== 'function') throw new Error('Owned QZone source/retained adapter is not configured');
       const visibility = ({ 1: 'public', 4: 'friends', 64: 'self' })[opts.visibility];
@@ -18824,7 +18839,7 @@ export async function main(options = {}) {
       const event = (name) => ownedShutdownEvents.push({ name, at: Date.now() });
       ownedControl = createOwnedLifecycle({
         pauseIngress: () => { ownedIngressOpen = false; ownedQQ.pauseAdmission(); event('ingress-paused'); },
-        stopSchedulers: async () => { ownedGeneration.pause(); ownedBusinessStarted = false; jobQueue?.stop(); outbox?.stop(); clearAllSimulationTimers(); innerLife?.stop(); await featureHost?.stop();
+        stopSchedulers: async () => { ownedGeneration.pause(); ownedBusinessStarted = false; jobQueue?.stop(); outbox?.stop(); clearAllSimulationTimers(true); innerLife?.stop(); await featureHost?.stop();
           ownedContinuation = ownedContinuationInventory({ db, generation: ownedGeneration, reminders: reminderStore.reminders }); atomicWriteJson(path.join(STATE_DIR, 'owned-continuation.json'), ownedContinuation); event('schedulers-paused'); },
         snapshotWork: () => {
           const busy = [...simulation.conversations].filter(([key, st]) => isConversationBusy(key, st)).map(([key]) => ({ kind: 'model-turn', key }));

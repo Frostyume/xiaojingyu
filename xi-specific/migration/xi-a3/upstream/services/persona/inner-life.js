@@ -19,6 +19,7 @@ import { defaultPersonaState, normalizePersonaState, applyReflection, applyRefle
 import { appendMoodHistory, readMoodHistory, summarizeMoodHistory } from '../../runtime/persona/mood-history.js';
 import { derivePersonaMode, renderPersonaMode } from '../../runtime/persona/persona-mode.js';
 import { collectCandidates, rankCandidates, formatCandidatesForPrompt, extractUrls, candidateUrlKey } from './curiosity.js';
+import { classifyCoverSource } from './resolve-cover.mjs';
 import { webSearch } from '../social/web-search.js';
 import { safeFetch, safeFetchBuffer } from '../social/safe-fetch.js';
 import { CONTENT_VOICE_BLOCK, CONTENT_VOICE_HINT, SHARE_VOICE_BLOCK } from '../../runtime/persona/persona-voice.js';
@@ -915,7 +916,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
     return scored[0]?.abs || '';
   }
 
-  async function buildVideoCover(item) {
+  async function buildVideoCover(item, { strict = false } = {}) {
     const url = String(item?.url || '');
     if (!url) return null;
     const bvid = extractBvid(url);
@@ -930,7 +931,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
           signal: AbortSignal.timeout(15000)
         });
         const body = await res.json().catch(() => ({}));
-        imageUrl = String(body?.data?.pic || '').trim();
+        if (!strict || body?.data?.bvid === bvid) imageUrl = String(body?.data?.pic || '').trim();
       }
       if (!imageUrl) {
         const page = await safeFetch(url, 700000);
@@ -939,7 +940,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
           const m = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(html)
             || /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(html);
           if (m) imageUrl = m[1];
-          if (!imageUrl) imageUrl = pickArticleImageUrl(html, url);
+          if (!strict && !imageUrl) imageUrl = pickArticleImageUrl(html, url);
         }
       }
       if (!imageUrl) return null;
@@ -1130,7 +1131,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
 
   function parseQzonePost(raw, images = []) {
     const cleaned = stripFence(raw).trim();
-    const imgRe = /^\s*IMG\s*[:：]\s*(\d+|NONE)\s*$/im;
+    const imgRe = /^\s*IMG\s*[:：]\s*(\d+|NONE|SOURCE)\s*$/im;
     const match = cleaned.match(imgRe);
     let image = null;
     if (match) {
@@ -1142,7 +1143,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
     }
     const body = cleaned.replace(imgRe, '').trim();
     const text = cleanPost(body, Math.max(30, Number(ilCfg().qzone.maxChars) || 150));
-    return { text, image };
+    return { text, image, wantsCover: match?.[1].toUpperCase() === 'SOURCE' };
   }
 
   function compactText(value) {
@@ -1348,7 +1349,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
     latest.pendingDraft.text = refined;
     latest.pendingDraft.createdAt = Date.now();
     latest.pendingDraft.expiresAt = Date.now() + il.approvalTimeoutMs;
-    if (dropImage) {
+    if (dropImage || (refined !== pending.text && /^分享配图：/.test(latest.pendingDraft.imageName || ''))) {
       latest.pendingDraft.imageRef = '';
       latest.pendingDraft.imageName = '';
     }
@@ -2784,20 +2785,19 @@ ${share.text}${share.item?.url ? `
     if (!cs.candidates.length) {
       try { cs = await refreshCandidates(il); } catch {}
     }
+    const supportsImages = deps.qzoneCapabilities?.images !== false;
     const extraImages = [];
-    let cover = null;
     let shot = null;
     try {
-      cover = await buildVideoCover(cs.candidates[0]);
-      if (cover) extraImages.push(cover);
-      shot = await buildChatScreenshot(targetState(il)?.st?.recentMessages || []);
+      shot = supportsImages ? await buildChatScreenshot(targetState(il)?.st?.recentMessages || []) : null;
       if (shot) extraImages.push(shot);
     } catch (error) {
       log(`[inner] 空间配图准备失败（忽略）：${error?.message ?? error}`);
     }
     const seenImageIds = new Set();
-    const images = [...extraImages, ...imageShortlist(8)]
+    const images = [...extraImages, ...(supportsImages ? imageShortlist(8) : [])]
       .filter((entry) => {
+        if (entry?.tags?.some(tag => ['分享配图','视频封面','网页配图'].includes(tag))) return false;
         if (!entry?.id || seenImageIds.has(entry.id)) return false;
         seenImageIds.add(entry.id);
         return true;
@@ -2807,16 +2807,11 @@ ${share.text}${share.item?.url ? `
       .filter((p) => p && p.text && ['posted', 'rejected', 'expired'].includes(p.status))
       .slice(0, 6);
     const style = qzoneStyleHint();
-    // 模型有时会写 IMG: NONE，哪怕正文明显来自刚抓的视频封面或群聊片段。
-    // 这里只做有依据的补图：正文与素材有 4 字以上重合才补，避免硬配。
-    const pickGroundedImage = (postText, chosen) => {
-      if (chosen || !images.length) return chosen;
-      if (cover && cs.candidates.some((item) => sharesLongSegment(postText, item.title))) return cover;
-      if (shot && postGroundedInChat(postText, targetState(il)?.st?.recentMessages || [])) return shot;
-      return chosen;
-    };
-    const output = await runTurn(qzonePrompt(cs.candidates, images, { recentPosts, style }), 180000);
-    let { text, image } = parseQzonePost(output, images);
+    const candidates = cs.candidates.slice(0, 5);
+    const draftPrompt = options => qzonePrompt(candidates, images, options) +
+      '\n读物分享只选 IMG: SOURCE 或 IMG: NONE。选 SOURCE 时正文须带唯一读物的完整标题或链接。其他题材仍可选图库编号。';
+    const output = await runTurn(draftPrompt({ recentPosts, style }), 180000);
+    let { text, image, wantsCover } = parseQzonePost(output, images);
     if (!text) {
       log('[inner] 空间说说内容为空/过长/含敏感信息，跳过');
       return { status: 'invalid' };
@@ -2828,13 +2823,14 @@ ${share.text}${share.item?.url ? `
     if (timeIssue || toneDry || toneIssue) {
       const reason = timeIssue ? `时间不一致（${timeIssue}）` : toneIssue ? `口吻偏硬（${toneIssue}）` : '语气偏干';
       log(`[inner] 说说${reason}，重写一次`);
-      const retry = await runTurn(qzonePrompt(cs.candidates, images, { recentPosts, style, strictTone: toneDry, timeFix: timeIssue, toneFix: toneIssue }), 180000);
+      const retry = await runTurn(draftPrompt({ recentPosts, style, strictTone: toneDry, timeFix: timeIssue, toneFix: toneIssue }), 180000);
       const retryParsed = parseQzonePost(retry, images);
       const retryTimeIssue = retryParsed.text ? timeConflict(retryParsed.text) : '重写结果无效';
       const retryToneIssue = retryParsed.text ? shareToneIssue(retryParsed.text, { requireFirstPerson: false }) : '';
       if (retryParsed.text && !retryTimeIssue && !retryToneIssue) {
         text = retryParsed.text;
         image = retryParsed.image;
+        wantsCover = retryParsed.wantsCover;
       } else if (timeIssue || toneIssue) {
         log(`[inner] 重写仍没解决${timeIssue ? '时间' : '口吻'}问题（${retryTimeIssue || retryToneIssue}），这次不发说说`);
         return { status: timeIssue ? 'time-conflict' : 'tone-conflict' };
@@ -2842,9 +2838,12 @@ ${share.text}${share.item?.url ? `
         log('[inner] 空间重写结果仍无效，保留第一版');
       }
     }
-    image = pickGroundedImage(text, image);
+    const source = classifyCoverSource(text, candidates, { extractUrls, candidateUrlKey });
+    if (wantsCover || source.mentioned) {
+      image = wantsCover && supportsImages && source.item ? await buildVideoCover(source.item, { strict: true }) : null;
+    }
     // 这次没被选中的封面/截图不留在图库里，避免每次说说都堆积用不上的截图。
-    for (const extra of [shot, cover]) {
+    for (const extra of [shot]) {
       if (extra?.id && image?.id !== extra.id && typeof imageLibrary?.remove === 'function') {
         try { imageLibrary.remove(extra.id); } catch (error) { log(`[inner] 清理未用配图失败（忽略）：${error?.message ?? error}`); }
       }

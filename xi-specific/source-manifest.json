@@ -716,8 +716,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1067013,
-      "sha256": "a9ec345b087b7fb0164facced2a80959f3da7b15f569561c5c0b87b3c7197208"
+      "bytes": 1068359,
+      "sha256": "2916c2df7af3acfef28cec64d9a0b80f893376a77362ae4232f6cf04d2700cd1"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1171,8 +1171,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 219202,
-      "sha256": "9b8032b55f9a65d0f560693c5de735624852ccc51acde1c4b088b030434ce986"
+      "bytes": 219568,
+      "sha256": "b3cab9d896ad361927ed68304a5cd022295aeef75f319c627ed919ed9fb4a6fe"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
@@ -1188,6 +1188,11 @@
       "path": "migration/xi-a3/upstream/services/persona/quiet-hours.js",
       "bytes": 1681,
       "sha256": "4a906e84d47b533bc93c8adfb27ae040f0184ab2b55651f8f1402431b7edc9dd"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/persona/resolve-cover.mjs",
+      "bytes": 1191,
+      "sha256": "56ba8585780020964cd66aa6804a701c361b5566bb7bc842d9b517e8ac819305"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/role-card.js",
