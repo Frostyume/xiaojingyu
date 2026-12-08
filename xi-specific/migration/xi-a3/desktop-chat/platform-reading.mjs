@@ -18,7 +18,7 @@ function subtitleExcerpt(request, rows) {
   const count = Number(numeral) || '一二三四五六七八九十'.indexOf(numeral)+1;
   return rows.slice(0,count).map(row=>row.text).join('\n');
 }
-export function createPlatformReading({readBili,readTieba,discuss,persona}) {
+export function createPlatformReading({readBili,readTieba,readFrames,discuss,persona}) {
   const sessions=new Map();
   const controller=new AbortController();
   async function route(session,id,text) {
@@ -26,9 +26,11 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     const previous=sessions.get(session);
     let url,kind;
     if(links.length===1){try{url=new URL(links[0]);kind=platform(url);}catch{}}
+    const wantsFrames = /画面(?:里|中|上|有|是|显示|出现)|(?:看看|描述|看一下|截取)(?:视频)?画面|取帧/u.test(text) &&
+      !/(?:不要|不用|别)(?:再)?(?:看|取|截|分析|描述)(?:视频)?(?:帧|画面)/u.test(text);
     const mediaFollow = previous?.kind === 'bili' && /(?:视频|画面)(?:里|中)|背景(?:音[乐效]|声)|听到.{0,8}(?:配乐|音效|旁白)/u.test(text);
     const tiebaPage=previous?.kind==='tieba' && tiebaPageRequest(text);
-    const follow=!links.length && previous && (followPattern.test(text) || mediaFollow || tiebaPage);
+    const follow=!links.length && previous && (followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
@@ -64,7 +66,14 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     const context = follow && previous.lastReply ? {...passage, previous_assistant_reply_for_reference_only: previous.lastReply} : passage;
     const question = follow && navigationOnly && readingRequest ? `沿用我的上一条阅读要求：${readingRequest}\n当前请求：${text}` : text;
     const excerpt = kind==='bili' ? subtitleExcerpt(navigationOnly ? readingRequest : text, passage.subtitle) : null;
-    const reply = excerpt ?? await discuss({text:question,args:{url:url.href},passage:context,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
+    let sample;
+    if (!excerpt && kind === 'bili' && wantsFrames && readFrames && passage.bvid) {
+      try {
+        const result = await readFrames({video:url.href,page:Number(url.searchParams.get('p') || 1)});
+        if (result?.status === 'ok') sample = result;
+      } catch { /* The text evidence is still available. */ }
+    }
+    const reply = excerpt ?? await discuss({text:question,args:{url:url.href},passage:context,sample,persona:String(persona?.()??'').slice(0,18000),platform:kind},controller.signal);
     if(typeof reply==='string' && passage.status!=='end-of-thread' && sessions.has(session))sessions.get(session).lastReply=reply.slice(0,1600);
     return reply;
   }

@@ -556,18 +556,23 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/check-subtitles.mjs",
-      "bytes": 2919,
-      "sha256": "ce2aecb2c42c19e48051e3693ad06bbe693b4cf968dfc23c064d37904a1c2029"
+      "bytes": 3002,
+      "sha256": "31623673fb2f15b0651102a1ade6ca58875b62f1297a1d18bd51b5f700b6e2f9"
+    },
+    {
+      "path": "migration/xi-a3/desktop-chat/frame-tool-result.mjs",
+      "bytes": 1752,
+      "sha256": "d921f8b22caf7ad966a8ba3f26114814290c12442baa81d03858d8c055d6f9a4"
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 6371,
-      "sha256": "2a413c8a0e4f3800121a46a7e087b797eec60213e27ac96c1d98b813e50a83ef"
+      "bytes": 7019,
+      "sha256": "4ad36f6e42f21dd74969434d5fdf9b9b264166a7b01ddc5e8b8a6c181c3173ae"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
-      "bytes": 7961,
-      "sha256": "bbc03998bd766386934928d12734708d196c2d03cbeab6add7369d9f4f2fb289"
+      "bytes": 8229,
+      "sha256": "43a0b1cf6dbd67b28b547da8f3eb119dba34465323cb964b100bdd484505bf9e"
     },
     {
       "path": "migration/xi-a3/desktop-chat/tieba-reading.mjs",
@@ -1080,11 +1085,6 @@
       "sha256": "e7cd2825b32f59a37acde57aa5ce9c863db18a822298fd2186eac340299f9526"
     },
     {
-      "path": "migration/xi-a3/upstream/runtime/persona/shared-reading-source.mjs",
-      "bytes": 3162,
-      "sha256": "fbb31480025d4b118d86698ad007a69007a638e242efe119ad5f215c09e5380a"
-    },
-    {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
       "bytes": 12834,
       "sha256": "3cc69995469c8ce841a1e49463f1fb34d54c29c36014b9a8944fb805ec5559cd"
@@ -1098,6 +1098,11 @@
       "path": "migration/xi-a3/upstream/runtime/persona/rich-card.js",
       "bytes": 6653,
       "sha256": "9867b53f8df014fe4390ffcc95adc824bb731bc544d26550768b1bb74ceb5e81"
+    },
+    {
+      "path": "migration/xi-a3/upstream/runtime/persona/shared-reading-source.mjs",
+      "bytes": 3162,
+      "sha256": "fbb31480025d4b118d86698ad007a69007a638e242efe119ad5f215c09e5380a"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/signature.js",

@@ -42,9 +42,12 @@ try {
     ['下一页', null, 0], ['上一页', 80, 20], ['上一页', 0, 80]
   ].entries()) {
     const page = await router.answer('paging', String(index), text);
-    assert.equal(page.subtitle.length, count);
-    if (count) assert.equal(page.subtitle[0].from, start);
-    else assert.equal(page.reason, 'subtitle-ended');
+    if (count) {
+      assert.equal(page.subtitle.length, count);
+      assert.equal(page.subtitle[0].from, start);
+    } else {
+      assert.equal(page, '字幕已经读完啦。');
+    }
   }
   assert.deepEqual(calls, [0, 100, 0]);
 } finally {
