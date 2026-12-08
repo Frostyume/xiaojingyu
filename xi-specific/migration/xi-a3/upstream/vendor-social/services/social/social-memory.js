@@ -525,7 +525,7 @@ export class SocialMemory {
         if (settings.graph.enabled && name) {
           this.dossier?.recordAlias({ personId, alias: name, sourceKey: String(key), at: this.now() });
         }
-        if (!name) name = this.graph.getDisplayName(personId);
+        if (!name) name = this.graph.getDisplayName(personId, this.viewerForKey(key));
       }
       const occurredAt = Number(event.receivedAt) || this.now();
       const sceneParticipants = this._sceneParticipants({

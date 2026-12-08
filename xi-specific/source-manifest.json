@@ -1346,8 +1346,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-memory.js",
-      "bytes": 42925,
-      "sha256": "c14253a4c4258458f9fabe1afe01a03d52f083873bd7f06e0585ad0aa95f51f5"
+      "bytes": 42949,
+      "sha256": "7ab2f52921533260040f348733c6ca2ecc3bb60dc774da99f2ee987a6cf94a8e"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-schema.js",
