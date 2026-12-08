@@ -1,3 +1,4 @@
+import {readingWindow,selectPrivateReading,readingFollowupKind,createPrivateReadingConversation} from './private-reading-recall.mjs';
 import {privateDiscussionSource,discussionEvidence,groundedPrivateReaction} from './private-discussion.mjs';
 // 小鲸鱼的“内心生活”：人格状态、好奇浏览、群内分享、QQ 空间说说。
 //
@@ -4258,10 +4259,29 @@ ${formatTipCaption(item)}`;
     return cleaned;
   }
 
-  async function handleOwnerCommand(text, { kind, isOwner } = {}) {
+  const privateReadingConversation = createPrivateReadingConversation();
+  function observeOwnerReadingInput(command) {
+    if (!readingFollowupKind(command)) privateReadingConversation.forget();
+  }
+  async function handleOwnerCommand(text, { kind, isOwner, historicalReplay = false } = {}) {
     if (!isOwner || kind !== 'private') return false;
     const command = String(text ?? '').trim();
     if (!command) return false;
+    const followup = readingFollowupKind(command);
+    if (followup && typeof deps.sendPrivateReading === 'function') {
+      if (historicalReplay) return true;
+      return privateReadingConversation.sendFollowup(cfg.ownerQQ, privateJournal(), followup, deps.sendPrivateReading);
+    }
+    if (!historicalReplay) privateReadingConversation.forget();
+    const window = readingWindow(command);
+    if (window && typeof deps.sendPrivateReading === 'function') {
+      if (!historicalReplay) {
+        const reading = selectPrivateReading(privateJournal(), window);
+        if (reading) await privateReadingConversation.tell(cfg.ownerQQ, reading.display, deps.sendPrivateReading, reading.origin);
+        else await sendOwner('那段时间我没找到能讲清楚的阅读私记。');
+      }
+      return true;
+    }
     const il = ilCfg();
     const state = loadInner();
     const pendingDraft = state.pendingDraft;
@@ -4733,7 +4753,7 @@ ${formatTipCaption(item)}`;
     personaBlock,
     personaInfo,
     refineText,
-    handleOwnerCommand,
+    handleOwnerCommand, observeOwnerReadingInput,
     ownerPublishQzone,
     nudgeMood,
     statusText,

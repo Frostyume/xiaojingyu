@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1080291,
-      "sha256": "cca2d3456e6dac8893acaa15cedd16e07f183d1babe943778d81cf0308b71697"
+      "bytes": 1081104,
+      "sha256": "d8246c9171df8f5280f9be96fae01daf5b5b2b670531c5a5407d9f9297676e11"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1096,8 +1096,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 12948,
-      "sha256": "9fdea965b2e54d258bd2c22226fdcdd1e678a902d535c8a39ce33fdad7a585b9"
+      "bytes": 12955,
+      "sha256": "08b6fa7eb764d719a4c828cef772e5c02d786d37be98419686b6f9a6d2381bea"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
@@ -1166,8 +1166,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/media/forward.js",
-      "bytes": 9372,
-      "sha256": "6b4fe6533125bc3057108f452e291bf63e083a0b0b13664612cf60384c97a833"
+      "bytes": 9472,
+      "sha256": "66edbec43b87213a5b5e40f1112877bda46a01694fe7b85c7a1433add87b1e76"
     },
     {
       "path": "migration/xi-a3/upstream/services/media/image-lib.js",
@@ -1216,8 +1216,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 238899,
-      "sha256": "edc8d5da8d152ef424a8268a190fd39219901bfc1710113cc9093daac794d060"
+      "bytes": 240101,
+      "sha256": "f33cdab868f1af2194091c420af3813b15c0760f73731647dd72a655670628d3"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
@@ -1233,6 +1233,11 @@
       "path": "migration/xi-a3/upstream/services/persona/private-discussion.mjs",
       "bytes": 5865,
       "sha256": "b93bf9e7afa0841c603def85255af7329f14a69cafda1de42f290a365f5326ed"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/persona/private-reading-recall.mjs",
+      "bytes": 11641,
+      "sha256": "af5df6f50c3205981e82d7e17ffe2eecc5dad0d8f5f0ec35970529769a8fd823"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/quiet-hours.js",

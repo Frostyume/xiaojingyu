@@ -1,3 +1,4 @@
+import {privateReadingPreview} from '../persona/private-reading-recall.mjs';
 // 合并转发消息（合并聊天记录）相关纯函数：
 // - 从 OneBot 消息段中提取并清洗 forward id
 // - 把 SnowLuma `get_forward_msg` 返回结果格式化为适合 AI 阅读的紧凑结构
@@ -183,7 +184,7 @@ export function formatForwardResponse(data, options = {}) {
   const truncatedByCount = total > maxMessages;
   let textTruncated = false;
   const messages = raw.slice(0, maxMessages).map((node, index) => {
-    const fullText = nodeText(node);
+    const fullText = privateReadingPreview(nodeText(node));
     // 切点落在代理对中间时必须前移一个码元（判据与 md-to-plain.js 的 splitForQQ 一致）：
     // `slice(0, max)` 是按 UTF-16 码元切的，emoji/生僻字会被切成孤立高代理，
     // 那半个字符既不是合法文本，写进提示词或日志后还会渲染成乱码或替换符。

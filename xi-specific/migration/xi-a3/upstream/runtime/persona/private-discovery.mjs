@@ -72,7 +72,7 @@ function verifiedDiscussionQuote(note) {
     row.author === pin.author && typeof row.text === 'string' && row.text.includes(pin.quote)) ? pin.quote : '';
 }
 
-function articleReadingExcerpt(note) {
+export function articleReadingExcerpt(note) {
   const page = note.article;
   if (note.coverage !== 'public-article-passage' || !page || !/^https:\/\//i.test(note.url) ||
       !/^[a-f0-9]{64}$/.test(page.revision) || typeof page.quote !== 'string' ||

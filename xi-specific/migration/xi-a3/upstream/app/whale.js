@@ -1,3 +1,4 @@
+import {privateReadingPreview,sendPrivateReadingDisplay} from '../services/persona/private-reading-recall.mjs';
 import {rememberSharedCard,resolveSharedShortCard} from "../runtime/persona/shared-reading-source.mjs";
 import {choosePrivateDiscovery, privateDiscoveryGate, privatePauseInstruction} from '../runtime/persona/private-discovery.mjs';
 import {handleFileCommand,fileEditFeedback} from '../services/media/qq-text-file-command.mjs';
@@ -1713,7 +1714,7 @@ function withTimeout(promise, ms, label) {
 async function segmentsToText(segments, options = {}) {
   const { resolveAtName, resolveReply, includeReply = true } = options ?? {};
   // 有些 OneBot 实现直接把纯文本消息放在 message 字段里（string）
-  if (typeof segments === 'string') return segments.trim();
+  if (typeof segments === 'string') return privateReadingPreview(segments.trim());
   const out = [];
   for (const seg of segments ?? []) {
     const d = seg?.data ?? {};
@@ -1780,7 +1781,7 @@ async function segmentsToText(segments, options = {}) {
       default: out.push(`[${seg?.type ?? '未知'}]`); break;
     }
   }
-  return out.join('').trim();
+  return privateReadingPreview(out.join('').trim());
 }
 
 /**
@@ -12901,7 +12902,11 @@ export async function main(options = {}) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
       const hint = res.status === 426 ? '（HTTP 426：snowluma.httpUrl 可能指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl 是否为 OneBot HTTP API 地址）' : '';
-      throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+      const privateReading = outgoingPart?.attempt?.sourceContext?.media?.kind === 'private-reading-display';
+      // Gateway wording can echo the submitted text. A private display's failure
+      // receipt may enter ordinary history, so retain the protocol code only.
+      const code = Number.isSafeInteger(body.retcode) ? body.retcode : res.status;
+      throw new Error(`OneBot ${action} 失败: ${privateReading ? code : body.wording || body.retcode || res.status}${hint}`);
     }
     return body.data;
     };
@@ -17424,6 +17429,7 @@ export async function main(options = {}) {
       return;
     }
 
+    if (!historicalReplay && isOwner && kind === 'private') innerLife?.observeOwnerReadingInput?.(plainContent.trim());
     // 签名草稿的显式命令（发签名/不发签名/改签名 …）优先处理；空间草稿的「发/不发」仍由内心生活处理。
     if (await handleSignatureOwnerCommand(plainContent, { kind, isOwner, explicitOnly: true })) {
       log(`[signature] 主人签名命令已处理：${plainContent.slice(0, 40)}`);
@@ -17436,7 +17442,7 @@ export async function main(options = {}) {
     }
     // 内心生活的主人命令（发/不发空间草稿、关说说、内心状态、手动跑一次…）。
     // 放在挂起提问/审批之后：有 DSH 待回答的问题时，优先让主人回答那个。
-    if (innerLife && await innerLife.handleOwnerCommand(plainContent, { kind, isOwner })) {
+    if (innerLife && await innerLife.handleOwnerCommand(plainContent, { kind, isOwner, historicalReplay })) {
       log(`[inner] 主人命令已处理：${plainContent.slice(0, 40)}`);
       return;
     }
@@ -18860,6 +18866,7 @@ export async function main(options = {}) {
     syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
   }
   innerLife = createInnerLife({
+    sendPrivateReading: OWNED_MODE ? display => sendPrivateReadingDisplay(cfg.ownerQQ, outgoingRecorder, onebotSend, display) : undefined,
     readPrivateArticle: OWNED_MODE && options.owned?.webCatalog
       ? args => options.owned.webCatalog.tools.find(tool=>tool.name==='public_fetch')?.handler(args) : undefined,
     readPrivateDiscussion: OWNED_MODE ? options.owned?.webCatalog?.privateDiscussion : undefined,
