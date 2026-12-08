@@ -35,9 +35,9 @@ function topicMatcher(topic) {
 function topicOpinion(raw) {
   const text = raw.trim();
   if (!text || /[“”「」『』"？?]|(?:他说|她说|别人说|比如|假如|转述)/u.test(text)) return null;
-  const direct = /^我(?:最近|一直)?(?:特别|挺|很|也)?(不再喜欢|不喜欢|喜欢|在研究|在学|迷上了)([\p{Script=Han}A-Za-z0-9· -]{2,24})$/u.exec(text);
+  const direct = /^我(?:现在|已经|最近|一直)?(?:特别|挺|很|也|又)?(不再喜欢|不喜欢|喜欢|在研究|在学|迷上了)([\p{Script=Han}A-Za-z0-9· -]{2,24}?)了?$/u.exec(text);
   if (direct) return {topic: direct[2].trim(), positive: !direct[1].startsWith('不')};
-  const interest = /^我(?:最近)?对([\p{Script=Han}A-Za-z0-9· -]{2,24}?)(特别感兴趣|很感兴趣|感兴趣|不感兴趣|没兴趣)$/u.exec(text);
+  const interest = /^我(?:现在|已经|最近)?对([\p{Script=Han}A-Za-z0-9· -]{2,24}?)(特别感兴趣|很感兴趣|不感兴趣|没兴趣|感兴趣)了?$/u.exec(text);
   if (!interest) return null;
   return {topic: interest[1].trim(), positive: !/^(?:不|没)/u.test(interest[2])};
 }
@@ -62,7 +62,7 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   const questions = [];
   const declined = new Set();
   const topics = new Map();
-  for (const m of (state.recentMessages || []).slice(-60)) {
+  for (const m of (state.recentMessages || []).slice(-60).sort((a,b) => (Number(a?.time)||0) - (Number(b?.time)||0))) {
     if (m?.isSelf !== false || String(m.userId) !== key.slice(8) || m.quoted || m.hasForward ||
         m.kind === 'poke' || !(m.time > 0 && now >= m.time && now - m.time <= 7*24*HOUR)) continue;
     const text=String(m.plain || m.text || '');
@@ -89,6 +89,7 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       const matches = topicMatcher(topic);
       return matches(item.title) || (isReading && matches(item.evidence));
     };
+    if ([...declined].some(relevant)) continue;
     let topic = [...topics.values()].find(t => t.length >= 2 && relevant(t));
     let basis='declared-interest';
     if (!topic && isReading) {
