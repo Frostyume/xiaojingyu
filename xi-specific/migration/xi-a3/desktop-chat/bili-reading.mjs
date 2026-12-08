@@ -1,5 +1,6 @@
 export function createBiliRead(call) {
   const invoke=async(name,args)=>{const value=await call(name,args);return typeof value==='string'?JSON.parse(value):value;};
+  const threadRoots = new WeakMap();
   const positions = new WeakMap();
   const subtitleRows = rows => rows.map(({from,to,text})=>({from,to,text}));
   function display(base, track, start) {
@@ -20,11 +21,35 @@ export function createBiliRead(call) {
       next:c.has_more ? c.next_subtitle_offset : null, token:c.subtitle_snapshot,
       truncated:Boolean(c.subtitle_resource_truncated || c.subtitle_row_truncated)};
   }
-  return async function readBili({url,text,previous}) {
+  return async function readBili({url,text,previous,threadIndex}) {
     let video=url;
     const parsed=new URL(url);
     let bvid=parsed.pathname.split('/')[2], page=Number(parsed.searchParams.get('p') || 1);
     const position=previous?.url===url && positions.get(previous);
+    if (threadIndex != null && previous?.url === url) {
+      const roots = threadRoots.get(previous) ?? previous.comments.filter(row=>row.parent_id==='0' && row.root_id==='0');
+      const root = roots[threadIndex-1];
+      if (!root) return {status:'thread-unavailable',reason:'root-not-found'};
+      const result = await invoke('bilibili_comments',{video,root_id:root.id,page:1});
+      const scope = result?.read_scope;
+      if (result?.status!=='ok' || result.bvid!==bvid || scope?.kind!=='root-replies' ||
+          scope.root_id!==root.id || scope.page!==1 || !Array.isArray(result.comments) ||
+          !result.comments.every(row=>row.context_only ? row.id===root.id : row.root_id===root.id))
+        return {status:'thread-unavailable',reason:'invalid-thread-response'};
+      const comments=result.comments.map(row=>({id:row.id,parent_id:row.parent_id,root_id:row.root_id,
+        author:row.author?.name,text:row.text?.slice(0,300),context_only:!!row.context_only}));
+      const scoped={...previous,selected_root:root,comments,reply_pairs:[],
+        comments_scope:'当前顶层评论的第一页回复，context_only 仅为原评论。未读后续页。'};
+      const byId=new Map(comments.map(row=>[row.id,row]));
+      for(const child of comments){
+        const parent=byId.get(child.parent_id);
+        if(parent && parent!==child)scoped.reply_pairs.push({reply_author:child.author,reply_text:child.text,
+          responds_to_author:parent.author,responds_to_text:parent.text});
+      }
+      threadRoots.set(scoped,roots);
+      if(position)positions.set(scoped,position);
+      return scoped;
+    }
     if(position && /下一页|续读|接着读|继续读|上一页/.test(text)){
       const {track,start}=position;
       async function adjacent(offset) {

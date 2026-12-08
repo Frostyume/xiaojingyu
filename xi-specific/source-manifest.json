@@ -551,8 +551,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/bili-reading.mjs",
-      "bytes": 6685,
-      "sha256": "64b2f63b5e8a3a93e4502cafb2a05374452fdb84d2158880035cca3bf5aa79c3"
+      "bytes": 8358,
+      "sha256": "ab9b41d9d8df6f8567ee731e696af397f681ea25bb95c17e364fc67e1d3c956f"
     },
     {
       "path": "migration/xi-a3/desktop-chat/check-subtitles.mjs",
@@ -571,8 +571,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 8318,
-      "sha256": "11a34643cadbdf163587392d97b8dad27dbf1439abc6e03f27de984638059245"
+      "bytes": 8937,
+      "sha256": "37b07ee718cd4c13b1b56ce24697c25bed1ce291e80f0e7f57497129c70dbc89"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",

@@ -45,7 +45,10 @@ export function createPlatformReading({readBili,readTieba,readFrames,discuss,per
     const mediaFollow = previous?.kind === 'bili' && /(?:视频|画面)(?:里|中)|背景(?:音[乐效]|声)|听到.{0,8}(?:配乐|音效|旁白)/u.test(text);
     const tiebaPage=previous?.kind==='tieba' && tiebaPageRequest(text);
     const episodeFollow=previous?.kind==='bili' && /(?:这|那)(?:一)?(?:集|个分\s*[Pp])(?:的?(?:标题|名称|名字|内容|分集名)|叫(?:什么|啥))|(?:这是|刚才是)第几(?:集|\s*[Pp])/u.test(text);
-    const follow=episode===null && !links.length && previous && (followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage || episodeFollow);
+    const requestedThread = !links.length && previous?.kind==='bili' &&
+      /^(?:请)?(?:帮我)?(?:展开|打开|读一下|看看|看一下|读|看)?第\s*([\d一二两三四五六七八九十]+)\s*条(?:顶层)?评论(?:下(?:面)?)?的?(?:回复|楼中楼)/u.exec(text.trim());
+    const threadIndex = requestedThread ? readingPageNumber(requestedThread[1]) : null;
+    const follow=episode===null && !links.length && previous && (requestedThread || followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage || episodeFollow);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
@@ -55,10 +58,11 @@ export function createPlatformReading({readBili,readTieba,readFrames,discuss,per
       const nextSubtitle = follow && kind==='bili' && previous.passage.subtitle?.length &&
         /^(?:继续|接着)(?:吧)?[。！!]?$/u.test(text.trim());
       const readText = nextSubtitle ? '下一页' : text;
-      const fetchMore=tiebaPage || /下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
+      const fetchMore=requestedThread || tiebaPage || /下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
       const needsSubtitle=follow && kind==='bili' && /字幕|台词/.test(text) && !previous.passage.subtitle_status;
-      passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
+      passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,threadIndex,previous:follow?previous.passage:null});
     }catch{if(!keepTiebaPage && episode===null)sessions.delete(session);return '这次读取来源失败了。';}
+    if(requestedThread && passage?.status==='thread-unavailable')return passage.reason==='root-not-found' ? '这页没读到那条顶层评论。' : '这次没能读取这条评论下的回复。';
     if(episode!==null && (!passage || passage.page!==episode || passage.bvid!==previous.passage.bvid))return '这次没读到第'+episode+'集。';
     if(!passage){if(!keepTiebaPage)sessions.delete(session);return '这次没有读到可引用的内容。';}
     if(kind==='tieba' && passage.status!=='page-read' && passage.status!=='end-of-thread'){
