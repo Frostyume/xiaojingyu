@@ -550,9 +550,24 @@
       "sha256": "8d92983b897a1b5606de2f43c027685a68c1d32912746fc3fee2e24b9e4fa275"
     },
     {
+      "path": "migration/xi-a3/desktop-chat/bili-reading.mjs",
+      "bytes": 4933,
+      "sha256": "26411894d249756df001ca1a4effe29c828c8734f895d8fd4be782b48bd93157"
+    },
+    {
+      "path": "migration/xi-a3/desktop-chat/check-subtitles.mjs",
+      "bytes": 2919,
+      "sha256": "ce2aecb2c42c19e48051e3693ad06bbe693b4cf968dfc23c064d37904a1c2029"
+    },
+    {
+      "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
+      "bytes": 3320,
+      "sha256": "ef1a57b2094466b21a60fcd399881ead23c4465cb5136c9da22af89716adb222"
+    },
+    {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
-      "bytes": 7132,
-      "sha256": "8f0e2d4e343dac66c9d4be0e59f73c90490b31510bd9249df7d819ba03bca529"
+      "bytes": 7675,
+      "sha256": "da5290735a14a5171ee567394a8a749abc682a51b38d22e8af01ab2a7cc31041"
     },
     {
       "path": "migration/xi-a3/dsh/bridge-client.mjs",

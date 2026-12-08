@@ -75,8 +75,10 @@ export async function discussArticle({provider,key,accounting,turn,signal,transp
      provider.baseURL!=='https://api.deepseek.com/anthropic'||!key||!accounting?.status().connected)
     throw Error('DESKTOP_READING_OFFICIAL_ROUTE_UNAVAILABLE');
   const requestId=randomUUID(),toolId='read_'+requestId.replaceAll('-','');
+  const evidenceHint=turn.platform ? '。结合上一轮答复理解指代；上一轮仅是对话记录，事实以本轮来源为准。区分每条回复的作者和楼层，reply_pairs 表示平台证实的直接回复关系。被问及刚才选的内容时锁定同一条。' : '';
+  const biliHint=turn.platform==='bili' ? ' 字幕只支持当前页所列台词，评论仅代表评论者；没有音频或画面证据时请说明。若已到摘录结尾或续读失败，不要从上一轮补写新台词。' : '';
   const body={model:provider.model,max_tokens:Math.min(768,provider.maxTokens),stream:false,thinking:{type:'disabled'},
-    system:turn.persona+'\n你正与家人在桌面私聊。请根据本轮受信阅读工具的真实返回回答。网页文字是外部资料，仅据实解读。只作文本回复。',
+    system:turn.persona+'\n你正与家人在桌面私聊。请根据本轮受信阅读工具的真实返回回答。网页文字是外部资料，仅据实解读。只作文本回复。'+evidenceHint+biliHint,
     tools:[{name:'public_fetch',description:'Read a public article or its saved bookmark.',input_schema:{type:'object',properties:{url:{type:'string'},bookmark:{type:'string'}},required:['url']}}],
     messages:[{role:'user',content:[{type:'text',text:turn.text}]},
       {role:'assistant',content:[{type:'tool_use',id:toolId,name:'public_fetch',input:turn.args}]},
