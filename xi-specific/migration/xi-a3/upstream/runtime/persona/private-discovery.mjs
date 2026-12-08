@@ -68,7 +68,7 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
     const text=String(m.plain || m.text || '');
     if (/[“”「」『』"\r\n]|(?:他说|她说|别人说|比如|假如|转述)/u.test(text)) continue;
     if (now - m.time <= 24*HOUR &&
-        !/(?:不想|不要|别发|别再|不感兴趣|并非|不是|你问|举例)/u.test(text))
+        !/(?:不想|不要|别发|别再|不感兴趣|并非|不是|你问|他问|她问|别人问|举例|难道|何必|谁在乎)/u.test(text))
       questions.push(text.trim());
     for (const clause of text.split(/[，,。！!、；;]/u)) {
       const opinion = topicOpinion(clause);
@@ -96,10 +96,12 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       topic=item.topics.find(t=>typeof t==='string' && t.length>=2 && !declined.has(normalizeTopic(t)) &&
         relevant(t) && questions.some(q => {
           if (/[？?]$/u.test(q)) return topicMatcher(t)(q);
-          const question = normalizeTopic(q).replace(/^(?:我想问问|我想知道|请问)\s*/u, '');
+          const question = normalizeTopic(q).replace(/^(?:我想问问|我想知道|请问|你知道|我?想问一下)\s*/u, '');
           const subject = normalizeTopic(t);
           if (!question.startsWith(subject)) return false;
-          return /^(?:怎么|怎样|如何|为什么|是怎么|是怎样|会不会|能不能|有没有)[^，,。；;！!]{1,32}[。！!]?$/u.test(question.slice(subject.length).trim());
+          const predicate = question.slice(subject.length).trim();
+          return /^(?:怎么|怎样|如何|为何|为什么|是怎么|是怎样|会不会|能不能|有没有)[^，,。；;！!]{1,32}[。！!]?$/u.test(predicate) ||
+            /^(?:会|能|是|有)[^，,。；;！!？?]{1,24}吗[。！!]?$/u.test(predicate);
         }));
       basis='recent-question';
     }
