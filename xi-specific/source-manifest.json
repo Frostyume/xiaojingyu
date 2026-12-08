@@ -371,13 +371,13 @@
     },
     {
       "path": "migration/xi-a2/package-lock.json",
-      "bytes": 69521,
-      "sha256": "906d07fd041cf80a8b1a0c184b4659bc749c83a94ed1c9421bdfa88dc6ef9931"
+      "bytes": 69553,
+      "sha256": "824b7666c97f58fe244b4aa1d99c4f024babbbf54c38ba4ec374a732478672e5"
     },
     {
       "path": "migration/xi-a2/package.json",
-      "bytes": 649,
-      "sha256": "a40b87cb3e1ce98f38f626ffbc0a6b0f26eeb1a5602b487ead071820d0c05ee1"
+      "bytes": 677,
+      "sha256": "22ed05a5bce29e58450a963f4ba3dcc2b2c4a23649ea4bbcdb524de7ae7dacf5"
     },
     {
       "path": "migration/xi-a2/tools/patch-snowluma-sdk.mjs",
@@ -716,8 +716,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1065703,
-      "sha256": "3f3fe38bb0e9edb94796fb8a847c485420651f2c232f9f00041cfc2496a6b0b0"
+      "bytes": 1067013,
+      "sha256": "a9ec345b087b7fb0164facced2a80959f3da7b15f569561c5c0b87b3c7197208"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1133,6 +1133,16 @@
       "path": "migration/xi-a3/upstream/services/media/md-to-plain.js",
       "bytes": 5856,
       "sha256": "1ab840390f7a5d666fdec6ef7475598becfe33e24bef9b252dfc55760a888c6e"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/media/qq-text-file-command.mjs",
+      "bytes": 6978,
+      "sha256": "3f01623a24761a9291baa9d69c88aae144bbe8a130f02e1c0d170108e512368a"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/media/qq-text-workroom.mjs",
+      "bytes": 3464,
+      "sha256": "eb792aba275d4860b88a34f79b3166d095adaad491b57758b84107d3f74b6c70"
     },
     {
       "path": "migration/xi-a3/upstream/services/media/send-voice-lib.js",

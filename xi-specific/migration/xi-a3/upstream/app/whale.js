@@ -1,3 +1,4 @@
+import {handleFileCommand,fileEditFeedback} from '../services/media/qq-text-file-command.mjs';
 import { selectPersonaLayers } from '../runtime/persona/xi-identity.mjs';
 import { openXiReader } from '../../../xi-a1/xi-reader.mjs';
 import { buildSharedExperienceSection } from '../../../memory-continuity/implementation.mjs';
@@ -17159,6 +17160,30 @@ export async function main(options = {}) {
         // Do not put a rejected peer into unread/recent/wait feeds of an active
         // model turn; a later human wake can explicitly retrieve retained history.
         appendActivity(`${key} [owned] retained input without peer wake: ${decision?.reason ?? 'peer-admission'}`);
+        return;
+      }
+    }
+    if (OWNED_MODE && !historicalReplay && (cfg.simulation?.media?.qqFileEditEnabled ?? (process.env.XI_FILE_EDIT_ENABLED === '1')) === true && typeof event.message_id !== 'undefined') {
+      const scope = {kind, id:String(id)};
+      const dir = path.join(STATE_DIR,'qq-text-edits');
+      const check = captureSendGuard(key);
+      const assertAllowed = () => {
+        check();
+        if (!ownedIngressOpen || !ownedActivated || shouldBlockSilentReply(key) || !allowed(kind,id,cfg)) throw Error('file edit: route paused or denied');
+      };
+      if (String(event.user_id) === String(cfg.ownerQQ) && Array.isArray(event.message) &&
+          event.message.some(s => s.type === 'text' && String(s.data?.text).trimStart().startsWith('/附件编辑 '))) {
+        fs.mkdirSync(dir,{recursive:true});
+        try {
+          await handleFileCommand({scope,event,bot,owner:cfg.ownerQQ,root:dir,
+            db:path.join(dir,'workroom.sqlite3'),assertAllowed});
+        } catch (error) {
+          const feedback = fileEditFeedback(error);
+          if (feedback) {
+            assertAllowed();
+            await sendToQQ(key, feedback);
+          }
+        }
         return;
       }
     }
