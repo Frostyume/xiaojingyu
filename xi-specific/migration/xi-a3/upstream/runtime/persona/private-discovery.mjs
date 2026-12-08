@@ -85,6 +85,7 @@ function verifiedDiscussionQuote(note) {
 export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   const fresh = cache?.fetchedAt > 0 && now >= cache.fetchedAt && now - cache.fetchedAt <= 2*HOUR;
   const questions = [];
+  const subscriptions = new Map();
   const declined = new Set();
   const topics = new Map();
   const senderMessages = (state.recentMessages || []).filter(m =>
@@ -94,6 +95,14 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   for (const m of senderMessages.slice(-60)) {
     const text=String(m.plain || m.text || '');
     if (/[“”「」『』"\r\n]|(?:他说|她说|别人说|比如|假如|转述)/u.test(text)) continue;
+    const request = /^(?:以后)?(?:看到|读到)关于([\p{L}\p{N}· -]{2,24}?)的(帖子|视频)[，,]?\s*(记得|就|别再|不要再|不用再)发给我([。！!？?]?)$/u.exec(text.trim());
+    if (request) {
+      if (/[？?]/u.test(request[4])) continue;
+      const platform = request[2] === '帖子' ? 'tieba' : 'bilibili';
+      const topic = normalizeTopic(request[1]);
+      subscriptions.set(platform + ':' + topic, {platform, topic, wanted:['记得','就'].includes(request[3])});
+      continue;
+    }
     if (now - m.time <= 24*HOUR &&
         !/(?:不想|不要|别发|别再|不感兴趣|并非|不是|你问|他问|她问|别人问|举例|难道|何必|谁在乎)/u.test(text))
       questions.push(text.trim());
@@ -118,8 +127,15 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       return matches(item.title) || (isReading && (matches(item.evidence) || matches(quote)));
     };
     if ([...declined].some(relevant)) continue;
+    const platform = privateDiscussionSource(item.url)?.platform;
+    const requests = [...subscriptions.values()].filter(r => r.platform === platform && relevant(r.topic));
+    if (requests.some(r => !r.wanted)) continue;
     let topic = [...topics.values()].find(t => t.length >= 2 && relevant(t));
     let basis='declared-interest';
+    if (!topic && isReading && requests.length) {
+      topic=requests[0].topic;
+      basis='requested-reading';
+    }
     if (!topic && isReading) {
       topic=item.topics.find(t=>typeof t==='string' && t.length>=2 && !declined.has(normalizeTopic(t)) &&
         relevant(t) && questions.some(q => {

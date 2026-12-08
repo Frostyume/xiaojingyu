@@ -21,3 +21,28 @@ for(const delta of [{at:now-49*3600000},{at:now+1},{event:'unknown'},{feeling:'u
   assert.equal(match([{...note,...delta}]),null);
 }
 console.log('PASS journal window, recipient, provenance and prior shares');
+
+{
+const now = Date.now();
+const note = {title:'深海珊瑚的颜色', topics:['珊瑚'], evidence:'珊瑚', source:'tieba',
+  at:now, url:'https://tieba.baidu.com/p/123'};
+const ask = '看到关于珊瑚的帖子就发给我';
+const cancel = '以后看到关于珊瑚的帖子，别再发给我。';
+function pick(lines, notes=[note], extra={}) {
+  const recentMessages = lines.map((plain,i) => ({plain, userId:'1', isSelf:false,
+    time:now-lines.length+i, ...extra}));
+  return choose('private:1', {recentMessages}, {fetchedAt:now,candidates:[note]}, now, notes);
+}
+assert.equal(pick([ask])?.basis,'requested-reading');
+assert.equal(pick([ask,cancel]),null);
+assert.equal(pick([ask,cancel,ask])?.basis,'requested-reading');
+assert.equal(pick(['我喜欢珊瑚',cancel]),null);
+assert.equal(pick([ask],[]),null);
+assert.equal(pick([ask.replace('帖子','视频')]),null);
+assert.equal(pick(['他说'+ask]),null);
+assert.equal(pick([ask+'？']),null);
+assert.equal(pick([ask],[note],{userId:'2'}),null);
+assert.equal(pick([ask],[note],{quoted:true}),null);
+assert.equal(pick([ask],[note],{time:now-8*86400000}),null);
+console.log('11 checks passed');
+}
