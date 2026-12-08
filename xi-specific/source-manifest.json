@@ -1250,6 +1250,71 @@
       "sha256": "1d113b1ee85c644caed4b1305af02ce92805df11ef792d59516cb2f72043e8f0"
     },
     {
+      "path": "migration/xi-a3/upstream/tools/review-topic.mjs",
+      "bytes": 2181,
+      "sha256": "cd99393add84d8820d889f1ceda0156623407eb243a7c432a79854ac48748c45"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/runtime/persona/attention.js",
+      "bytes": 13955,
+      "sha256": "97f7925e36bc379b7cd8aeb6806d0cf2bf02f9858b9092d11c162b9a6ce511be"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/runtime/persona/cognition/context-tiers.js",
+      "bytes": 7490,
+      "sha256": "1178cece1f43089d486ed1fcc27e0ce5fe3a5151a40bc230af4f24fc4006c5ec"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/runtime/persona/relationship-model.js",
+      "bytes": 13776,
+      "sha256": "c0ebaa71925f46413561aada9fb992d77de40aff4aced31187134c9d8f1f2965"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/episodes.js",
+      "bytes": 29762,
+      "sha256": "bc6c47067a7c4ec238ee1fb34894ce5933d6f6b295cdedba2db919c4b7a92892"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/identity-store.js",
+      "bytes": 10603,
+      "sha256": "0570cc32f89ab33d2a034f7e25f54502e103c93ece817612a0a654c7b02d602b"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/memory-policy.js",
+      "bytes": 5630,
+      "sha256": "76c489f0637d2f15616357a16113fb84ba0a2998c8888e2ec578191d83890f3d"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/person-dossier.js",
+      "bytes": 35846,
+      "sha256": "ec23e6cc288f2997b2f877c81c56be75e0051bfa90280f536705e4deb2c79ab5"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/reviewed-topics.js",
+      "bytes": 4181,
+      "sha256": "74fac84d7668f5f550325645cfebada8e82b1f71fbfc526aab3f4f6721e86c87"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/social-context.js",
+      "bytes": 12479,
+      "sha256": "47d082bcf02985de88f0b452165ec8067a98a2fe1310c0048ae4cca5cfc729f0"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/social-graph.js",
+      "bytes": 39831,
+      "sha256": "debd36a923816ccfe2646cfe7c777034f9a7c6ca3bbb04524ab3bb1a9ff99dda"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/social-memory.js",
+      "bytes": 42925,
+      "sha256": "c14253a4c4258458f9fabe1afe01a03d52f083873bd7f06e0585ad0aa95f51f5"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/social-schema.js",
+      "bytes": 5114,
+      "sha256": "e6130c8f40b97d3c74d9f34d978b61a0c7214f1d34c1c23f021d2f1fd50ded97"
+    },
+    {
       "path": "migration/xi-a3/upstream/web/deck.html",
       "bytes": 390442,
       "sha256": "511ad2605cc4104e86d9f8a35794f62524e6a40e7080c814c3b04be26fee9e70"
