@@ -58,6 +58,30 @@ export function privateDiscoveryGate({key, guardians, allowed, state, quiet, idl
   return 'available';
 }
 
+function privateDiscussionSource(value) {
+  let url; try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+  const platform = url.hostname === 'www.bilibili.com' ? 'bilibili' : url.hostname === 'tieba.baidu.com' ? 'tieba' : null;
+  const id = platform === 'bilibili' ? /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(url.pathname)?.[1] :
+    platform === 'tieba' ? /^\/p\/([1-9][0-9]{0,19})\/?$/.exec(url.pathname)?.[1] : null;
+  if (!id || (platform === 'bilibili' && url.searchParams.has('p') && url.searchParams.get('p') !== '1')
+          || (platform === 'tieba' && url.searchParams.has('pn') && url.searchParams.get('pn') !== '1')) return null;
+  return {platform,id};
+}
+
+function verifiedDiscussionQuote(note) {
+  const source = privateDiscussionSource(note.url);
+  const discussion = note.discussion, pin = note.selectedSource;
+  if (!source || !pin || source.platform !== discussion?.platform || source.id !== discussion.id ||
+      discussion.page !== 1 || !Array.isArray(discussion.rows)) return '';
+  const bili = source.platform === 'bilibili';
+  if (typeof pin.row !== 'string' || !/^[1-9]\d{0,19}$/u.test(pin.row) || note.coverage !== (bili ? 'public-comment-sample' : 'public-floor-sample') ||
+      typeof pin.quote !== 'string' || pin.quote.length < 2 || pin.quote.length > 36 ||
+      typeof pin.author !== 'string' || !pin.author || typeof note.reaction !== 'string' || !note.reaction.includes(pin.quote)) return '';
+  return discussion.rows.some(row => row && String(bili ? row.id : row.floor) === pin.row &&
+    row.author === pin.author && typeof row.text === 'string' && row.text.includes(pin.quote)) ? pin.quote : '';
+}
+
 export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   const fresh = cache?.fetchedAt > 0 && now >= cache.fetchedAt && now - cache.fetchedAt <= 2*HOUR;
   const questions = [];
@@ -88,9 +112,10 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
   for (const item of [...readings, ...(fresh && Array.isArray(cache.candidates)?cache.candidates:[])]) {
     if (!item?.title || !item.source || !/^https?:\/\//i.test(item.url) || item.url.length > 512) continue;
     const isReading = readings.includes(item);
+    const quote = isReading ? verifiedDiscussionQuote(item) : '';
     const relevant = topic => {
       const matches = topicMatcher(topic);
-      return matches(item.title) || (isReading && matches(item.evidence));
+      return matches(item.title) || (isReading && (matches(item.evidence) || matches(quote)));
     };
     if ([...declined].some(relevant)) continue;
     let topic = [...topics.values()].find(t => t.length >= 2 && relevant(t));
