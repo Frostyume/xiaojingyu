@@ -1,3 +1,4 @@
+import {rememberSharedCard,resolveSharedShortCard} from "../runtime/persona/shared-reading-source.mjs";
 import {choosePrivateDiscovery, privateDiscoveryGate, privatePauseInstruction} from '../runtime/persona/private-discovery.mjs';
 import {handleFileCommand,fileEditFeedback} from '../services/media/qq-text-file-command.mjs';
 import { selectPersonaLayers } from '../runtime/persona/xi-identity.mjs';
@@ -13960,6 +13961,7 @@ export async function main(options = {}) {
             lastReadThroughSeq: Number.isSafeInteger(val.lastReadThroughSeq) && val.lastReadThroughSeq >= 0
               ? Math.min(val.lastReadThroughSeq, Number(val.lastUnreadSeq) || 0) : 0,
             modelSeenSeqs: new Set(),
+            sharedReadingSources: Array.isArray(val.sharedReadingSources) ? val.sharedReadingSources.slice(-32) : [],
             privateDiscoveryPaused: val.privateDiscoveryPaused === true,
             privateDiscoverySeen: Array.isArray(val.privateDiscoverySeen) ? val.privateDiscoverySeen.slice(-100) : [],
             privateDiscoveryAt: Number(val.privateDiscoveryAt) || 0,
@@ -14073,6 +14075,7 @@ export async function main(options = {}) {
           preSleepWaitAccumMs: st.preSleepWaitAccumMs || 0,
           lastUnreadSeq: st.lastUnreadSeq || 0,
           lastReadThroughSeq: st.lastReadThroughSeq || 0,
+          sharedReadingSources: (st.sharedReadingSources || []).slice(-32),
           privateDiscoveryPaused: st.privateDiscoveryPaused === true,
           privateDiscoverySeen: (st.privateDiscoverySeen || []).slice(-100),
           privateDiscoveryAt: Number(st.privateDiscoveryAt) || 0,
@@ -17492,6 +17495,16 @@ export async function main(options = {}) {
     if (currentMode === 'simulation') {
       const sender = kind === 'group' ? (event.sender?.card || event.sender?.nickname || String(event.user_id)) : '私聊';
       const relationState = getSimulationState(key);
+      if (OWNED_MODE && !historicalReplay && isOwner && kind === 'private') {
+        const card=rememberSharedCard(relationState,key,event,Date.now());
+        const catalog=options.owned?.webCatalog;
+        const tool=card && catalog?.tools?.find(t=>t.name==='bilibili_read');
+        if (tool) {
+          void resolveSharedShortCard(relationState,card,url=>tool.handler({video:url})).then(changed=>{
+            if (changed && ownedIngressOpen && simulation.conversations.get(key)===relationState) saveSimulationState();
+          }).catch(()=>log('[simulation] 私聊短链未取得规范视频标识'));
+        }
+      }
       const relationNorm = String(plainContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
       const repeated = relationNorm.length >= 2 && relationState.recentMessages.some((m) => m && !m.isSelf
         && String(m.userId || '') === String(event.user_id ?? '')

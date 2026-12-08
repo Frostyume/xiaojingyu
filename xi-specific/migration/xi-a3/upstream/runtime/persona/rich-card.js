@@ -104,11 +104,11 @@ export function parseXmlCard(raw) {
   const text = String(raw ?? '');
   if (!text.trim()) return null;
   const attr = (name) => {
-    const m = new RegExp(`${name}="([^"]*)"`, 'i').exec(text);
+    const m = new RegExp(`\\s${name}="([^"]*)"`, 'i').exec(text);
     return m ? m[1] : '';
   };
   const tag = (name) => {
-    const m = new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, 'i').exec(text);
+    const m = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i').exec(text);
     return m ? m[1] : '';
   };
   const title = cleanText(firstNonEmpty(tag('title'), attr('brief').replace(/^\[[^\]]*\]\s*/, '')), MAX_TITLE);
@@ -129,11 +129,7 @@ export function parseFlatCard(segment) {
   return { kind, title, summary, url, source: cleanText(firstNonEmpty(d.source, d.platform), 30) };
 }
 
-/**
- * 把任意富媒体段变成一行可读文本。永不返回原始 JSON/XML。
- * @returns {string}
- */
-export function formatRichSegment(segment, { maxChars = 260 } = {}) {
+export function parseRichSegment(segment) {
   const type = String(segment?.type ?? '');
   const d = segment?.data ?? {};
   let card = null;
@@ -144,6 +140,16 @@ export function formatRichSegment(segment, { maxChars = 260 } = {}) {
   } else if (type === 'music' || type === 'share') {
     card = parseFlatCard(segment);
   }
+  return card;
+}
+
+/**
+ * 把任意富媒体段变成一行可读文本。永不返回原始 JSON/XML。
+ * @returns {string}
+ */
+export function formatRichSegment(segment, { maxChars = 260 } = {}) {
+  const type = String(segment?.type ?? '');
+  const card = parseRichSegment(segment);
   if (!card) {
     const label = type === 'json' || type === 'card' ? '卡片消息' : (type === 'xml' ? '链接卡片' : type);
     return `[${label}]`;

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {parseJsonCard} from './rich-card.js';
+import {parseRichSegment} from './rich-card.js';
 
 const WEEK = 7 * 86400000;
 
@@ -27,8 +27,7 @@ export function rememberSharedCard(state, scope, event, now) {
       String(event.user_id) === String(event.self_id) || !event.message_id ||
       !Array.isArray(event.message) || event.message.length !== 1) return;
   const segment=event.message[0];
-  if (segment?.type !== 'json') return;
-  const raw=parseJsonCard(segment.data?.data ?? segment.data?.content ?? segment.data)?.url;
+  const raw=parseRichSegment(segment)?.url;
   const id=sourceId(raw);
   const at=Number(event.time)*1000;
   if (!id || !Number.isSafeInteger(at) || at<=0 || at>now || now-at>WEEK) return;

@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1076446,
-      "sha256": "3043cd191749a62f1c1c1cc02909cdb6ac14ba2d82d337d30eda4fc86ff187ef"
+      "bytes": 1077373,
+      "sha256": "b75c8588c0b89a5e4b47281228b39a02f9e9f3a40270861ed71a05691072fa96"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1111,13 +1111,13 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/rich-card.js",
-      "bytes": 6653,
-      "sha256": "9867b53f8df014fe4390ffcc95adc824bb731bc544d26550768b1bb74ceb5e81"
+      "bytes": 6812,
+      "sha256": "f4ea6ce3209c571c0c8880a899402970b183a74461e22ff1ff444c908c7d623d"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/shared-reading-source.mjs",
-      "bytes": 3162,
-      "sha256": "fbb31480025d4b118d86698ad007a69007a638e242efe119ad5f215c09e5380a"
+      "bytes": 3016,
+      "sha256": "517d29aeb4c861456b591f08c8e21c373454d5dada86fdbb2e0c93238c63740d"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/signature.js",
