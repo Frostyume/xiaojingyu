@@ -17082,6 +17082,7 @@ export async function main(options = {}) {
         void sendWakePrompt(key, 'proactiveCheck').catch((error) => log(`[simulation] proactive 唤醒异常 ${key}:`, error?.message ?? error));
       }
       scheduleProactiveCheck(key);
+      if (ownerSchedule) saveSimulationState();
     }, delay);
     st.proactiveTimer.unref?.();
     log(`[simulation] 已安排主动机会检查 ${key}，约 ${Math.round(delay / 60000)}min 后`);

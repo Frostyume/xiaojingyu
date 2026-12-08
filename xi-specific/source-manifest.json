@@ -736,8 +736,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1068518,
-      "sha256": "f8e12e14abbff14657f849b466638ee66b6b6923de18cb292cb577d30ff3e4b2"
+      "bytes": 1068566,
+      "sha256": "1e6144c59fb7d9b4b65cba88471bbe274afa85f0e8a52740b61e6a065efb33ca"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
