@@ -551,8 +551,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/bili-reading.mjs",
-      "bytes": 5334,
-      "sha256": "57affc9226ca47f25e3cf3d5dd28d0c6aeb9ebaf03b8ddcc0e227225f08e8908"
+      "bytes": 6020,
+      "sha256": "fab03dfd0e05ecfdb1912e40d25c4c433b1d5345118e681497d5337e4914b866"
     },
     {
       "path": "migration/xi-a3/desktop-chat/check-subtitles.mjs",

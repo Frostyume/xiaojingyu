@@ -27,23 +27,37 @@ export function createBiliRead(call) {
     const position=previous?.url===url && positions.get(previous);
     if(position && /下一页|续读|接着读|继续读|上一页/.test(text)){
       const {track,start}=position;
+      async function adjacent(offset) {
+        const read = (at,token) => invoke('bilibili_account_read',{video,subtitle_offset:at,subtitle_snapshot:token});
+        let token=track.token;
+        let detail=await read(offset,token);
+        if(detail?.reason==='subtitle_snapshot_unavailable'){
+          const first=accountPage(await invoke('bilibili_account_read',{video}),bvid,page,0,null);
+          if(!first?.token || first.token===token)return {reason:'subtitle_snapshot_unavailable'};
+          token=first.token;
+          const anchor=track.offset===0 ? first : accountPage(await read(track.offset,token),bvid,page,track.offset,token);
+          if(!anchor || anchor.next!==track.next || JSON.stringify(anchor.rows)!==JSON.stringify(track.rows))
+            return {reason:'subtitle-track-changed'};
+          if(offset===0)return {value:first};
+          detail=await read(offset,token);
+        }
+        return {value:accountPage(detail,bvid,page,offset,token),reason:detail?.reason || 'invalid-continuation'};
+      }
       if (/上一页/.test(text)) {
         if (start>0) return display(previous,track,start-80);
         const offsets=track.previousOffsets??[];
         if(!offsets.length)return {...previous,status:'end-of-thread',reason:'first-subtitle-page',subtitle:[]};
         const offset=offsets.at(-1);
-        const detail=await invoke('bilibili_account_read',{video,subtitle_offset:offset,subtitle_snapshot:track.token});
-        const earlier=accountPage(detail,bvid,page,offset,track.token);
-        if(!earlier || earlier.next!==track.offset)return {...previous,status:'end-of-thread',reason:detail?.reason || 'invalid-continuation',subtitle:[]};
+        const {value:earlier,reason}=await adjacent(offset);
+        if(!earlier || earlier.next!==track.offset)return {...previous,status:'end-of-thread',reason,subtitle:[]};
         earlier.previousOffsets=offsets.slice(0,-1);
         return display(previous,earlier,80*Math.floor((earlier.rows.length-1)/80));
       }
       if(start+80<track.rows.length)return display(previous,track,start+80);
       if(track.next===null)return {...previous,status:'end-of-thread',reason:track.truncated?'available-excerpt-ended':'subtitle-ended',subtitle:[]};
-      const detail=await invoke('bilibili_account_read',{video,subtitle_offset:track.next,subtitle_snapshot:track.token});
-      const more=accountPage(detail,bvid,page,track.next,track.token);
+      const {value:more,reason}=await adjacent(track.next);
       if(more)more.previousOffsets=[...(track.previousOffsets??[]),track.offset];
-      return more ? display(previous,more,0) : {...previous,status:'end-of-thread',reason:detail?.reason || 'invalid-continuation',subtitle:[]};
+      return more ? display(previous,more,0) : {...previous,status:'end-of-thread',reason,subtitle:[]};
     }
     const meta=await invoke('bilibili_read',{video});
     if(meta?.status!=='ok')return {status:'unavailable',url,reason:meta?.reason??meta?.status};
