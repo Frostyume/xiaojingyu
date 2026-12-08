@@ -181,8 +181,8 @@
     },
     {
       "path": "companion/public-reading-bookmark.mjs",
-      "bytes": 3636,
-      "sha256": "60aa19d5c8147872202d262c6666721265996429c822319b1ea4031731e870d7"
+      "bytes": 4930,
+      "sha256": "1f17ff644fe160b83b29d3d111146bd25c313083e30898ff9e86b6c17ba96e55"
     },
     {
       "path": "companion/python-unittest/README.md",
@@ -576,8 +576,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
-      "bytes": 8398,
-      "sha256": "98c1ea62da7a7b4c6227197f7373cebb720d2950d28235075bc74356b65706c0"
+      "bytes": 9273,
+      "sha256": "33c3e731470b50df5773d10f46de08b3e2a7408ab30db6d2ee52a005710561be"
     },
     {
       "path": "migration/xi-a3/desktop-chat/tieba-reading.mjs",

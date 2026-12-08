@@ -26,7 +26,8 @@ export function createDesktopReading({file,read,discuss,persona}){
   const controller=new AbortController();
   let db;
   function journal(){
-    if(!db){db=new DatabaseSync(file);db.exec('PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS reading_requests(session TEXT, request TEXT, digest TEXT NOT NULL, PRIMARY KEY(session,request))');}
+    if(!db){db=new DatabaseSync(file);db.exec('PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS reading_requests(session TEXT, request TEXT, digest TEXT NOT NULL, PRIMARY KEY(session,request))');
+      db.exec('CREATE TABLE IF NOT EXISTS reading_retry_targets(session TEXT, request TEXT, url TEXT NOT NULL, PRIMARY KEY(session,request))');}
     return db;
   }
   async function invoke(session,id,text,args){
@@ -37,12 +38,16 @@ export function createDesktopReading({file,read,discuss,persona}){
     const run=async()=>{
       if(['start','resume'].includes(args.bookmark)){
         const journalDb=journal();
-        const reserved=journalDb.prepare('INSERT OR IGNORE INTO reading_requests VALUES(?,?,?)').run(session,id,digest);
-        if(!reserved.changes){
+        journalDb.exec('BEGIN IMMEDIATE');
+        try {
+          const reserved=journalDb.prepare('INSERT OR IGNORE INTO reading_requests VALUES(?,?,?)').run(session,id,digest);
+          if(reserved.changes) journalDb.prepare('INSERT INTO reading_retry_targets VALUES(?,?,?)').run(session,id,args.url);
           if(journalDb.prepare('SELECT digest FROM reading_requests WHERE session=? AND request=?').get(session,id).digest!==digest)
             throw Error('Conflicting desktop reading request');
-          args={url:args.url,bookmark:'status'};
-        }
+          const target=journalDb.prepare('SELECT url FROM reading_retry_targets WHERE session=? AND request=?').get(session,id);
+          args=target?{...args,url:target.url,reading_operation:createHash('sha256').update(JSON.stringify([session,id])).digest('hex')}:{url:args.url,bookmark:'status'};
+          journalDb.exec('COMMIT');
+        } catch(error){journalDb.exec('ROLLBACK');throw error;}
       }
       const data=await read(args);
       const page=typeof data==='string'?JSON.parse(data):data;
@@ -60,10 +65,11 @@ export function createDesktopReading({file,read,discuss,persona}){
     };
     const result=run();pending.set(key,{digest,result});
     if(pending.size>1024)pending.delete(pending.keys().next().value);
-    return result;
+    try{return await result;}finally{if(pending.get(key)?.result===result)pending.delete(key);}
   }
   return {async answer(session,id,text){
-    const args=parse(text,recent.get(session));if(!args){recent.delete(session);return null;}
+    const saved=followup.test(text) && journal().prepare('SELECT url FROM reading_retry_targets WHERE session=? AND request=?').get(session,id);
+    const args=parse(text,saved?.url || recent.get(session));if(!args){recent.delete(session);return null;}
     return invoke(session,id,text,args);
   },close(){controller.abort();recent.clear();pending.clear();db?.close();}};
 }

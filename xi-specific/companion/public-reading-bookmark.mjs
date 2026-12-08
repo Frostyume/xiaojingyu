@@ -8,18 +8,29 @@ export function createReadingBookmarks(db, allowed){
   const read=db.prepare('SELECT version,receipt FROM public_reading_bookmarks WHERE page=?');
   const insert=db.prepare('INSERT OR IGNORE INTO public_reading_bookmarks VALUES(?,1,?)');
   const update=db.prepare('UPDATE public_reading_bookmarks SET version=version+1,receipt=? WHERE page=? AND version=?');
+  db.exec('CREATE TABLE IF NOT EXISTS public_reading_operations(id TEXT PRIMARY KEY, page TEXT NOT NULL, mode TEXT NOT NULL, response TEXT NOT NULL)');
+  const replay=db.prepare('SELECT page,mode,response FROM public_reading_operations WHERE id=?');
+  const record=db.prepare('INSERT INTO public_reading_operations VALUES(?,?,?,?)');
   const result=(status,extra={})=>JSON.stringify({status,sources:[],untrusted_external_content:true,...extra});
   return function withBookmark(tool){
     return {...tool,
       description: tool.description+' For a specified article to read across conversations, use bookmark=start. Use bookmark=status with the same URL to recall the last public passage and reading position without a network request. Use resume for the next passage. A changed source requires an explicit restart with start. Omit bookmark for ordinary one-off pages.',
-      parameters:{...tool.parameters,properties:{...tool.parameters.properties,bookmark:{type:'string',enum:['start','status','resume']}}},
+      parameters:{...tool.parameters,properties:{...tool.parameters.properties,reading_operation:{type:'string',pattern:'^[a-f0-9]{64}$'},bookmark:{type:'string',enum:['start','status','resume']}}},
       handler:async args=>{
-        const {bookmark,...input}=args;
+        const {bookmark,reading_operation:operation,...input}=args;
+        if(operation!==undefined && (!/^[a-f0-9]{64}$/.test(operation) || !['start','resume'].includes(bookmark)))return result('invalid_bookmark_request');
         if(bookmark===undefined)return tool.handler(input);
         if(!['start','status','resume'].includes(bookmark) || input.offset!==undefined)return result('invalid_bookmark_request');
         let canonical;
         try{canonical=publicHttpsUrl(input.url).href;}catch{return result('invalid_bookmark_request');}
         const key=createHash('sha256').update(canonical).digest('hex');
+        const savedResponse=()=>{
+          const saved=operation && replay.get(operation);
+          if(!saved)return null;
+          return saved.page===key && saved.mode===bookmark?saved.response:result('conflicting_reading_operation');
+        };
+        const previous=savedResponse();
+        if(previous)return await allowed()?previous:result('ownership_lost');
         const before=read.get(key);
         const prior=before?JSON.parse(before.receipt):null;
         if(bookmark!=='start'){
@@ -38,9 +49,16 @@ export function createReadingBookmarks(db, allowed){
           text_length:page.text_length,finished:page.next_offset===null,retrieved_at:page.retrieved_at};
         if(!await allowed())return result('ownership_lost');
         const encoded=JSON.stringify(receipt);
-        const changed=before?update.run(encoded,key,before.version):insert.run(key,encoded);
-        if(!changed.changes)return result('position_changed',{requested_url:canonical,notice:'Another read updated this bookmark. Check status before continuing.'});
-        return JSON.stringify({...page,reading:{start_offset:receipt.start_offset,end_offset:receipt.end_offset,finished:receipt.finished,saved:true}});
+        const response=JSON.stringify({...page,reading:{start_offset:receipt.start_offset,end_offset:receipt.end_offset,finished:receipt.finished,saved:true}});
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const concurrent=savedResponse();
+          if(concurrent){db.exec('COMMIT');return concurrent;}
+          const changed=before?update.run(encoded,key,before.version):insert.run(key,encoded);
+          if(changed.changes && operation)record.run(operation,key,bookmark,response);
+          db.exec('COMMIT');
+          return changed.changes?response:result('position_changed',{requested_url:canonical,notice:'Another read updated this bookmark. Check status before continuing.'});
+        } catch(error){db.exec('ROLLBACK');throw error;}
       }
     };
   };
