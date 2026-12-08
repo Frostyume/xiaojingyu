@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1077373,
-      "sha256": "b75c8588c0b89a5e4b47281228b39a02f9e9f3a40270861ed71a05691072fa96"
+      "bytes": 1079387,
+      "sha256": "4b99cb6422c68b02be8fbdcc346b6fc4d6bf1cccb6a7ed40eeac91f17fc0d595"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1340,6 +1340,11 @@
       "sha256": "bc6c47067a7c4ec238ee1fb34894ce5933d6f6b295cdedba2db919c4b7a92892"
     },
     {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/experience.js",
+      "bytes": 12958,
+      "sha256": "aa67092a757f34477d0cb6aa2eef41373941f5c0166871426c491b0e6ce8b90b"
+    },
+    {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/identity-store.js",
       "bytes": 10603,
       "sha256": "0570cc32f89ab33d2a034f7e25f54502e103c93ece817612a0a654c7b02d602b"
@@ -1353,6 +1358,21 @@
       "path": "migration/xi-a3/upstream/vendor-social/services/social/person-dossier.js",
       "bytes": 36285,
       "sha256": "221a5e42e8410174479a83198a7c7f6a41b7a49dd6be799b2a3534dc64c33880"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/reunion-clock.mjs",
+      "bytes": 1906,
+      "sha256": "955c62948efec459aff9ae431f897a42b59e86fa321284406ffba96979380305"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/reunion-episodes.mjs",
+      "bytes": 771,
+      "sha256": "a79e611421cc4a5edf42185ab5413f38940f575d834135bc03a676fdfbd8eee4"
+    },
+    {
+      "path": "migration/xi-a3/upstream/vendor-social/services/social/reunion.js",
+      "bytes": 5328,
+      "sha256": "9788fd39e3b29e38f6cfec2377f3c1e7e07c053d65f6c40b80e42e6cc49d2413"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/reviewed-topics.js",

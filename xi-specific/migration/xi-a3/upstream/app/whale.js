@@ -88,6 +88,9 @@ import { resolveModelRoutes, routeSignature } from '../runtime/kernel/model-rout
 import { MemoryStore } from '../runtime/kernel/memory.js';
 import { SessionMapStore } from '../runtime/kernel/session-map.js';
 import { RelationshipStore, resolveRelationshipPresentation } from '../runtime/persona/relationships.js';
+import { recordReunionArrival, reunionPending, confirmReunion } from '../vendor-social/services/social/reunion-clock.mjs';
+import { reunionEpisodes } from '../vendor-social/services/social/reunion-episodes.mjs';
+import { planReunion } from '../vendor-social/services/social/reunion.js';
 import { SocialMemory, requestedGroupAddress } from '../vendor-social/services/social/social-memory.js';
 import { stageLabel as relationshipStageLabel, axisWords as relationshipAxisWords, computeBond as relationshipBond } from '../runtime/persona/relationship-model.js';
 import { formatRichSegment } from '../runtime/persona/rich-card.js';
@@ -14751,6 +14754,7 @@ export async function main(options = {}) {
     let wakeState;
     let wakeToken;
     let wakeSnapshot;
+    let reunionArrival = null;
     let proactiveEvidence = [];
     let pendingDiscoveryId;
     const offerCurrent = () => !pendingDiscoveryId || (
@@ -14766,7 +14770,9 @@ export async function main(options = {}) {
       // offline queue may have received more messages since this wake was queued.
       wakeState = getSimulationState(key);
       wakeToken = wakeState.agentToken;
-      promptText = buildWakePrompt(key, opts.wakeReason);
+      promptText = buildWakePrompt(key, opts.wakeReason, {
+        onReunionReceipt: (arrival) => { reunionArrival = arrival; }
+      });
       if (opts.wakeReason === 'proactiveCheck') {
         const contact = familyDiscoveryGate(key, wakeState);
         if (contact === 'silent') return skipWake();
@@ -14852,6 +14858,12 @@ export async function main(options = {}) {
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
       if (!opts.silent) await sendToQQ(key, `⚠️ 消息未被接受：${safeErrText}`);
       return { ok: false, error: safeErrText };
+    }
+    if (reunionArrival && isCurrentSession(key, sessionId) &&
+        simulation.conversations.get(canonicalSimulationKey(key)) === wakeState && wakeState.agentToken===wakeToken) {
+      try { confirmReunion(socialMemory.db,key,reunionArrival.userId,reunionArrival.reunionAnchor); }
+      catch { log('[social] 重逢提示回执保存失败'); }
+      delete reunionArrival.reunionAnchor;
     }
     if (wakeSnapshot && isCurrentSession(key, sessionId)
         && simulation.conversations.get(canonicalSimulationKey(key)) === wakeState
@@ -15630,6 +15642,10 @@ export async function main(options = {}) {
           relationResult: socialRelation,
           recentMessages: st.recentMessages
         });
+        if (observed?.personId && OWNED_MODE && relationContext.liveContactAt > 0) {
+          const anchor = recordReunionArrival(socialMemory.db,{key,userId:msg.userId,messageId:msg.messageId,at:relationContext.liveContactAt});
+          if (anchor) msg.reunionAnchor = anchor;
+        }
         if (observed?.personId && relationContext.explicitRoomPreference && key.startsWith('group:')) {
           socialMemory.graph.addPreference(observed.personId,{text:relationContext.explicitRoomPreference, visibility:'group',sourceKey:key,provenance:'observed'});
         }
@@ -16417,6 +16433,20 @@ export async function main(options = {}) {
       } catch (error) {
         log(`[social] 上下文生成失败（忽略）：${error?.message ?? error}`);
       }
+    }
+    const arrival = st.unread?.at(-1);
+    if (opts.onReunionReceipt && arrival?.reunionAnchor && arrival.userId===st.lastIncomingUserId &&
+        (arrival.addressedTo==='self' || arrival.atSelf) && socialMemory?.enabled===true) {
+      try {
+        const now = Date.now();
+        const episodes = reunionPending(socialMemory.db,key,arrival.userId,arrival.reunionAnchor,now)
+          ? reunionEpisodes(socialMemory,{key,userId:arrival.userId,anchor:arrival.reunionAnchor,now}) : [];
+        const reunion = planReunion({lastInteractionAt:arrival.reunionAnchor,now,episodes});
+        if (reunion) {
+          socialContextText += '\n'+reunion.hint;
+          opts.onReunionReceipt(arrival);
+        }
+      } catch (error) { log('[social] 重逢提示生成失败（忽略）'); }
     }
     const socialContextLine = socialContextText || '';
     let relationshipLine = '';
@@ -17512,6 +17542,7 @@ export async function main(options = {}) {
         && Date.now() - Number(m.time || 0) < 10 * 60 * 1000);
       const atSelf = Array.isArray(event.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event.self_id));
       const relationContext = {
+        liveContactAt: !historicalReplay && Number.isSafeInteger(event.time) && event.time > 0 ? Math.min(Date.now(),event.time*1000) : 0,
         requestedAddress: requestedGroupAddress(event, historicalReplay),
         text: plainContent,
         isAt: atSelf,
