@@ -101,6 +101,7 @@ function continuation(result) {
   const scope = result?.read_scope ?? {}, content = result?.content ?? {};
   const unprocessed = content.speech_transcript?.unprocessed_ranges ?? content.speech_transcript?.evidence?.unprocessed_ranges;
   return {
+    ...(result?.page_range ? {page_range:result.page_range} : {}),
     next_offset: Number.isSafeInteger(result?.next_offset) && result.next_offset >= 0 ? result.next_offset : null,
     next_page: Number.isSafeInteger(scope.next_page) && scope.next_page >= 1 ? scope.next_page : null,
     subtitles_truncated: content.subtitle_truncated === true,
