@@ -551,6 +551,9 @@ export class SocialMemory {
     if (!isSessionKey(key)) return null;
     const uid = isQq(userId) ? String(userId) : (String(key).startsWith('private:') ? String(key).slice('private:'.length) : '');
     try {
+      const recordedAt = this.now();
+      const receivedAt = Number(event.receivedAt);
+      const occurredAt = Number.isSafeInteger(receivedAt) && receivedAt > 0 ? Math.min(receivedAt, recordedAt) : recordedAt;
       let personId = null;
       let name = clean(sender, 40);
       if (isQq(uid)) {
@@ -558,11 +561,10 @@ export class SocialMemory {
         personId = ensured.person.id;
         if (settings.graph.enabled) this._ensureProfileName(personId, name, String(key));
         if (settings.graph.enabled && name) {
-          this.dossier?.recordAlias({ personId, alias: name, sourceKey: String(key), at: this.now() });
+          this.dossier?.recordAlias({ personId, alias: name, sourceKey: String(key), at: occurredAt });
         }
         if (!name) name = this.graph.getDisplayName(personId, this.viewerForKey(key));
       }
-      const occurredAt = Number(event.receivedAt) || this.now();
       const sceneParticipants = this._sceneParticipants({
         at: occurredAt,
         userId: uid,
