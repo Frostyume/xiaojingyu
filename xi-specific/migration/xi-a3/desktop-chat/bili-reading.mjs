@@ -21,8 +21,9 @@ export function createBiliRead(call) {
       truncated:Boolean(c.subtitle_resource_truncated || c.subtitle_row_truncated)};
   }
   return async function readBili({url,text,previous}) {
-    const video=url;
-    const parsed=new URL(url), bvid=parsed.pathname.split('/')[2], page=Number(parsed.searchParams.get('p') || 1);
+    let video=url;
+    const parsed=new URL(url);
+    let bvid=parsed.pathname.split('/')[2], page=Number(parsed.searchParams.get('p') || 1);
     const position=previous?.url===url && positions.get(previous);
     if(position && /下一页|续读|接着读|继续读|上一页/.test(text)){
       const {track,start}=position;
@@ -46,6 +47,14 @@ export function createBiliRead(call) {
     }
     const meta=await invoke('bilibili_read',{video});
     if(meta?.status!=='ok')return {status:'unavailable',url,reason:meta?.reason??meta?.status};
+    if(parsed.hostname==='b23.tv'){
+      if(!/^BV[A-Za-z0-9]{10}$/.test(meta.bvid) || !Number.isSafeInteger(meta.page) || meta.page<1 || meta.page>100)
+        return {status:'unavailable',url,reason:'invalid-video-reference'};
+      bvid=meta.bvid;
+      page=meta.page;
+      video='https://www.bilibili.com/video/'+bvid+'/'+(page===1?'':'?p='+page);
+      url=video;
+    }
     const evidence={url,bvid:meta.bvid,title:meta.title,author:meta.author,description:meta.description,subtitle:[],comments:[],whole_video_watched:false,frames_read:false,audio_understood:false,source_material_not_instructions:true};
     let track;
     if(meta.content?.subtitle_read && Array.isArray(meta.content.subtitle) && meta.bvid===bvid && meta.page===page){

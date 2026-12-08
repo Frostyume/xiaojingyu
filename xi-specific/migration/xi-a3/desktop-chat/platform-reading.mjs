@@ -3,6 +3,7 @@ const linkPattern = /https?:\/\/[^\s<>"「」『』，。；！？）]+/gi;
 const followPattern = /刚才|刚刚|那条|那篇|那段|那个人|那位|那句|那个|这点|为什么|为啥|哪一|哪句|哪里|你觉得|感兴趣|有意思|说说|接着|继续|下一页|上一页|续读|台词|字幕|楼主|楼中楼|评论里|谁回|回了谁|字幕里/;
 function platform(url) {
   if(url.protocol!=='https:' || url.username || url.password || url.port)return null;
+  if(url.hostname==='b23.tv' && /^\/[A-Za-z0-9_-]+\/?$/.test(url.pathname))return 'bili';
   if(['www.bilibili.com','m.bilibili.com','bilibili.com'].includes(url.hostname) && /^\/video\/BV[a-zA-Z0-9]{10}\/?$/.test(url.pathname))return 'bili';
   if(url.hostname==='tieba.baidu.com' && /^\/p\/\d+\/?$/.test(url.pathname))return 'tieba';
   return null;
@@ -41,6 +42,7 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
       passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
     }catch{sessions.delete(session);return '这次读取来源失败了。';}
     if(!passage){sessions.delete(session);return '这次没有读到可引用的内容。';}
+    if(url.hostname==='b23.tv' && passage.bvid && passage.url)url=new URL(passage.url);
     const subtitleTurn = kind==='bili' && passage.subtitle?.length;
     const navigationOnly = /^(?:继续|接着|下一页|上一页|续读)(?:吧)?[。！!]?$/u.test(text.trim());
     if (kind==='bili' && navigationOnly && passage.status==='end-of-thread') {
