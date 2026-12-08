@@ -78,7 +78,8 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       else {topics.delete(name);declined.add(name);}
     }
   }
-  const readings = notes.filter(n => n && n.at > 0 && n.at <= now && now-n.at<=48*HOUR &&
+  const suppliedNotes = Array.isArray(notes) ? notes : eligibleJournalNotes(notes, now);
+  const readings = suppliedNotes.filter(n => n && n.at > 0 && n.at <= now && now-n.at<=48*HOUR &&
       typeof n.title==='string' && typeof n.url==='string' && Array.isArray(n.topics) && typeof n.evidence==='string' && n.evidence.length>=2 &&
       (String(n.title).includes(n.evidence)||String(n.summary||'').includes(n.evidence)));
   for (const item of [...readings, ...(fresh && Array.isArray(cache.candidates)?cache.candidates:[])]) {
@@ -122,4 +123,18 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
     return {id, topic, basis, title:String(item.title).slice(0,160), url:item.url, readingNote};
   }
   return null;
+}
+
+const readingEvents = new Set(['recovery', 'decline', 'discovery', 'change', 'observation', 'question']);
+const readingFeelings = new Set(['relieved', 'worried', 'delighted', 'surprised', 'curious', 'mixed']);
+
+// The journal stores newest first. Callers can keep prompt previews short while
+// looking for an audience across the complete bounded set of recent readings.
+function eligibleJournalNotes(journal, now) {
+  const notes = Array.isArray(journal?.notes) ? journal.notes.slice(0, 30) : [];
+  return notes.filter(note =>
+    readingEvents.has(note?.event) && readingFeelings.has(note?.feeling) &&
+    Array.isArray(note.topics) && note.topics.some(topic =>
+      typeof topic === 'string' && /^(?:\p{Script=Han}|[\p{L}\p{N}· -]{2,30})$/u.test(topic)) &&
+    Number.isFinite(note.at) && note.at <= now && now - note.at <= 48 * HOUR);
 }

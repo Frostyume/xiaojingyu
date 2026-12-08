@@ -1071,8 +1071,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 7569,
-      "sha256": "098e0caf34f7d2a83af181b01810c6ccfe2bf06fb5e0316da95f8e037287f3c2"
+      "bytes": 8525,
+      "sha256": "0ec65b113a1d0462dc872daa9ca57f0c98f302cb079ee776ff14905267994715"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
@@ -1458,6 +1458,11 @@
       "path": "scripts/portable_backup.py",
       "bytes": 8877,
       "sha256": "06255a45f4303dc17b41d797a0bcbe36d9230e4fa5458eaed9311cf101302ffb"
+    },
+    {
+      "path": "tools/check-discovery-journal.mjs",
+      "bytes": 1333,
+      "sha256": "097e4294f14c3a913c86ddd77b1c4f8c569f2dbe92499dfcab4afc787648ab46"
     },
     {
       "path": "tools/no-account-check.mjs",
