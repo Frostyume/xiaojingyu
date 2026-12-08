@@ -1151,8 +1151,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/media/sticker-lib.js",
-      "bytes": 17555,
-      "sha256": "f9c139b708fdba59bac90831ab0785d62162c746fbcafd967faca218bc8f74ee"
+      "bytes": 17441,
+      "sha256": "325f3392568209ad8472ecf4b372d7cf87195b2e364e3dfb1315e57cfc42a32e"
     },
     {
       "path": "migration/xi-a3/upstream/services/media/vision.js",
