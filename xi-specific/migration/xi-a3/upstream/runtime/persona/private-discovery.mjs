@@ -100,6 +100,9 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
           if (/[？?]$/u.test(q)) return topicMatcher(t)(q);
           const question = normalizeTopic(q).replace(/^(?:我想问问|我想知道|请问|你知道|我?想问一下)\s*/u, '');
           const subject = normalizeTopic(t);
+          const sourceRequest = /^(有没有|有)(?:关于)?(.+?)(?:相关)?的(?:视频|文章|帖子|资料)(吗)?[。！!]?$/u.exec(question);
+          if (sourceRequest && (sourceRequest[1] === '有没有' || sourceRequest[3]) &&
+              sourceRequest[2].trim() === subject) return true;
           if (!question.startsWith(subject)) return false;
           const predicate = question.slice(subject.length).trim();
           return /^(?:怎么|怎样|如何|为何|为什么|是怎么|是怎样|会不会|能不能|有没有)[^，,。；;！!]{1,32}[。！!]?$/u.test(predicate) ||
