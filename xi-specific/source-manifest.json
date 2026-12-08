@@ -1055,6 +1055,11 @@
       "sha256": "53d99775830b0dfc9e64166328155eb858bb7c7afc60a103cadb265b9994d3bb"
     },
     {
+      "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
+      "bytes": 7569,
+      "sha256": "098e0caf34f7d2a83af181b01810c6ccfe2bf06fb5e0316da95f8e037287f3c2"
+    },
+    {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
       "bytes": 12834,
       "sha256": "3cc69995469c8ce841a1e49463f1fb34d54c29c36014b9a8944fb805ec5559cd"
