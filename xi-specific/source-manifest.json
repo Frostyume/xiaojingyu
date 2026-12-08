@@ -26,8 +26,8 @@
     },
     {
       "path": "companion/bilibili-comments.mjs",
-      "bytes": 10807,
-      "sha256": "5dafeca0e499a42950363dc9683a6c93e2c5cd870b311319f719a6653189ab99"
+      "bytes": 10944,
+      "sha256": "3b222fa3c49eb0c437c061d4d6611867b84095727ce4f6d49e65279c42425cd3"
     },
     {
       "path": "companion/bilibili-links.mjs",
@@ -560,6 +560,11 @@
       "sha256": "31623673fb2f15b0651102a1ade6ca58875b62f1297a1d18bd51b5f700b6e2f9"
     },
     {
+      "path": "migration/xi-a3/desktop-chat/desktop-dsh.mjs",
+      "bytes": 17506,
+      "sha256": "74eb2689a83fd59400937764f7a82d03b9e6d287310987a2400dd98ee1112e69"
+    },
+    {
       "path": "migration/xi-a3/desktop-chat/frame-tool-result.mjs",
       "bytes": 1752,
       "sha256": "d921f8b22caf7ad966a8ba3f26114814290c12442baa81d03858d8c055d6f9a4"
@@ -596,8 +601,8 @@
     },
     {
       "path": "migration/xi-a3/dsh/owned/adapter.mjs",
-      "bytes": 17181,
-      "sha256": "fbd8fa7eac95c955276bf783fcb31f9e9fee7ee020c9c6e625da9189aa334bac"
+      "bytes": 18625,
+      "sha256": "9d4c30dc33ccfd18e174afa0c4059f590fe93ab933a8dc42cf564f3637a820ad"
     },
     {
       "path": "migration/xi-a3/dsh/owned/mcp-entry.mjs",
@@ -606,8 +611,8 @@
     },
     {
       "path": "migration/xi-a3/dsh/owned/paths.mjs",
-      "bytes": 2799,
-      "sha256": "274d9baa62eb9ea9aff0df62719da4835dd24b9baf9cd4729ff8becfa5ac90a7"
+      "bytes": 2755,
+      "sha256": "ed992b16194fc962d083f6b9d936c5f87b4a3ec9c0c15128d2b3bae09b886941"
     },
     {
       "path": "migration/xi-a3/dsh/owned/preset-guard.mjs",
@@ -616,18 +621,28 @@
     },
     {
       "path": "migration/xi-a3/dsh/owned/profile.mjs",
-      "bytes": 9047,
-      "sha256": "07f6ff4ad2724450cd3cbab127b2872e9c8dd86a11be07780f3f55245d6e85cd"
+      "bytes": 9346,
+      "sha256": "4c310994040b83e35db85e8d0701c7a4fcf0a8a06a43a4e4b04f1d54ca4eafec"
     },
     {
       "path": "migration/xi-a3/dsh/owned/runtime.mjs",
-      "bytes": 2012,
-      "sha256": "e74b153a9acefa89265d917702dc0725a7cbeecee6cd760a40e9a50e147ca125"
+      "bytes": 2391,
+      "sha256": "9363f02c1016296e9cfa9f97b98e9b11261c34f686e8613338177d16e70b2fc3"
     },
     {
       "path": "migration/xi-a3/dsh/owned/web-credentials.mjs",
       "bytes": 4693,
       "sha256": "0ac188d029ecd0678493cf5b74f9da9886f64a29bcfc331d2453d0a04afcf245"
+    },
+    {
+      "path": "migration/xi-a3/dsh/owned/wechat-connection.mjs",
+      "bytes": 1078,
+      "sha256": "a0248f8b6ba6aca2ed6ad01dce5f44076c87bb8b25b9c552aa37f7870ef0fbe4"
+    },
+    {
+      "path": "migration/xi-a3/dsh/owned/wechat-group-guard.mjs",
+      "bytes": 352,
+      "sha256": "3482414b2008c2efa751ddcb9c2338058d92049d490bf305a5a564ed7efbe0f0"
     },
     {
       "path": "migration/xi-a3/experience/writer.mjs",
@@ -656,8 +671,8 @@
     },
     {
       "path": "migration/xi-a3/lifecycle/outgoing-receipts.mjs",
-      "bytes": 4374,
-      "sha256": "68edc28efc5f9938042307ba1979763aca3324ae353ed804a40f56896872d056"
+      "bytes": 4945,
+      "sha256": "3a0e22ee501825cdd0bb54f213ee93e36cfeacdd895722ef936b1f2dabaaa27a"
     },
     {
       "path": "migration/xi-a3/lifecycle/owned-generation.mjs",
@@ -681,13 +696,13 @@
     },
     {
       "path": "migration/xi-a3/lifecycle/send-context.mjs",
-      "bytes": 2848,
-      "sha256": "109ca534295e38fdd969b0b7dd335dabb9b3e8456db7a6afc53f95d0b7fd904d"
+      "bytes": 5516,
+      "sha256": "53d67297c4d5841505f30f90d204f21882fa92fa0fb753001f4d146f93aafbdd"
     },
     {
       "path": "migration/xi-a3/lifecycle/start-owned.mjs",
-      "bytes": 3700,
-      "sha256": "bbba6cc3a85e88a2dc713c4dea3c9703951d0d8ed6464afab5c241cca0b5656a"
+      "bytes": 4262,
+      "sha256": "3fdc2b836fea2d2c5c28025e49eef2c6db223fa85b43e59e05ec0c76a7f889df"
     },
     {
       "path": "migration/xi-a3/persona/build-profile.mjs",
@@ -741,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1068725,
-      "sha256": "8e47a4f283d183b91a3dc04225a9acbebfabca730d916a8eaab75f4af53aef5a"
+      "bytes": 1076446,
+      "sha256": "3043cd191749a62f1c1c1cc02909cdb6ac14ba2d82d337d30eda4fc86ff187ef"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1081,8 +1096,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 12356,
-      "sha256": "538756d4fe758f04a15606fed732a654173f62901a56531c712eda739fcccf8d"
+      "bytes": 12117,
+      "sha256": "1ab6d5f5236a7f2e5e3210f60935d05ca009d674dcf9b1ec6d84bb04744ed1f6"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
@@ -1196,13 +1211,13 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/curiosity.js",
-      "bytes": 18152,
-      "sha256": "302fbc60eb7ddad5b226d873882a65b14cd1085bc9cdf1e44f3b5120d17bd433"
+      "bytes": 18159,
+      "sha256": "4a22180bea523656bef9b067f08f990f5618fc29b2c88a3298dbb71805dfcd35"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 219568,
-      "sha256": "b3cab9d896ad361927ed68304a5cd022295aeef75f319c627ed919ed9fb4a6fe"
+      "bytes": 231451,
+      "sha256": "3a759ffa7cd811427f582850ff2531b17615815006d1aadb5f9a084fb0c1dd35"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
@@ -1213,6 +1228,11 @@
       "path": "migration/xi-a3/upstream/services/persona/preset-prompt.js",
       "bytes": 8322,
       "sha256": "0ac2c43b5737f768499720f3a2ed9a33124b13ad9ca795e84892f63be04de099"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/persona/private-discussion.mjs",
+      "bytes": 5865,
+      "sha256": "b93bf9e7afa0841c603def85255af7329f14a69cafda1de42f290a365f5326ed"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/quiet-hours.js",
@@ -1431,8 +1451,8 @@
     },
     {
       "path": "migration/xi-a3/web-runtime/catalog.mjs",
-      "bytes": 17654,
-      "sha256": "58ee3f272ffb406fbc1429f56f98e3be14e06b27f125bdda183434270112169f"
+      "bytes": 19071,
+      "sha256": "d0c12515d321bc7199057b3940ac987ad2e3c011d0ee7da1c2b9bacb86bf5923"
     },
     {
       "path": "migration/xi-a3/web-runtime/parent-proxy.mjs",
@@ -1441,8 +1461,8 @@
     },
     {
       "path": "migration/xi-a3/web-runtime/production-factory.mjs",
-      "bytes": 8538,
-      "sha256": "25885a63a9b1535c7a661588d1a4122530d29dd06b4cd0b3b3f237bcd138360b"
+      "bytes": 9087,
+      "sha256": "3d70ceca57076664f32719afb702ae3c14a4c60f652f13edafa3fdc7dc9fd695"
     },
     {
       "path": "migration/xi-a3/web-runtime/server.mjs",
@@ -1453,6 +1473,11 @@
       "path": "migration/xi-a3/web-runtime/stdio.mjs",
       "bytes": 1410,
       "sha256": "eba7d2fcba4f0c3fa56facde52c7a3d707765af743592943c869d4ae3197b6fe"
+    },
+    {
+      "path": "migration/xi-a3/wechat-brain/dsh-events.mjs",
+      "bytes": 12236,
+      "sha256": "f17bc3a71057472808b22c0d43345f4a151b135fc6cfe519c81396c23ddba16d"
     },
     {
       "path": "requirements.txt",

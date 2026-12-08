@@ -1,3 +1,4 @@
+import {TiebaReader} from './browser/tieba-browser.mjs';
 // Fixed trusted dependency construction. No request, credential resolution or
 // platform login occurs here; credentials are resolved only at a real tool call.
 import fs from 'node:fs';
@@ -42,6 +43,15 @@ export function createProductionWebDependencies({ paths: rawPaths, manifest, res
   const publicTransport = transports.publicTransport ?? securePublicRequest, resolver = transports.resolver ?? lookup;
   const fetcher = transports.fetcher ?? globalThis.fetch;
   const dependencies = {
+    async readPrivateThread(descriptor,signal) {
+      signal.throwIfAborted();
+      const reader = new TiebaReader({approvedRoot:paths.dataRoot,
+        profileDir:path.join(paths.dataRoot,'tieba-public-reading-profile')});
+      const abort = () => { void reader.close().catch(()=>{}); };
+      signal.addEventListener('abort',abort,{once:true});
+      try { return await reader.read(descriptor); }
+      finally { signal.removeEventListener('abort',abort); await reader.close(); }
+    },
     bilibili: { request: (url, options) => biliGet(url, { ...options, resolver, transport: publicTransport }),
       linkResolver: (input, options) => resolveBilibiliReference(input, { ...options, resolver, transport: publicTransport }),
       directFrameSampler: sampleVideoFrames, directFramesReady: videoDecoderAvailable },

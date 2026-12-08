@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configureOwnedRuntimePaths } from '../upstream/runtime/kernel/xi/owned-paths.mjs';
@@ -29,6 +30,15 @@ export async function startOwnedRuntime({ manifest, dshAdapter, experienceWriter
   const { main } = await import('../upstream/app/whale.js');
   mainOwnsResources = true;
   return await main({ experienceWriter, owned: { dshAdapter, credentials, transportFactory: createTransport,
+    privateContactOpen(key) {
+      if (!manifest.canonicalPaths?.turns || !manifest.identities.guardianIds.map(String).includes(key.slice(8))) return false;
+      let db;
+      try {
+        db = new DatabaseSync(path.join(path.dirname(manifest.canonicalPaths.turns), 'social.sqlite3'), {readOnly:true});
+        const row = db.prepare('SELECT active,expires FROM proactive_availability WHERE scope=?').get(key);
+        return !row?.active || (row.expires !== null && Date.now() >= Number(row.expires));
+      } catch { return false; } finally { db?.close(); }
+    },
     botId: manifest.identities?.botId, guardianIds: manifest.identities?.guardianIds ?? [], qqHttp: manifest.qqHttp ?? null, conversationMode: manifest.conversationMode ?? 'simulation', retainedStateMirror, peerAdmission, friendAdmission, retainedLifeContext, postQzone, webCatalog, mediaIntake, onReady, stopTimeoutMs } });
   } catch (error) {
     // main owns its cleanup after this transfer; especially do not close its

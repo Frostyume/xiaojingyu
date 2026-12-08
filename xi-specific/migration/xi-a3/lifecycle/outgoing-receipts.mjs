@@ -15,6 +15,13 @@ export function createTrustedOutgoingRecorder({ writer, botId, synthetic, contex
       writer.prepareSelfOutgoing(attempt); return attempt;
     }
     let bound = contexts.claim({ key, sessionId, replyToMessageId });
+    if (bound.sendContext.autonomousSource && replyToMessageId == null) {
+      if (!writer.prepareSelfOutgoing || !writer.completeSelfOutgoing) throw new Error('Autonomous canonical writer required');
+      const sourceContext = { ...bound.sendContext.autonomousSource, ...(media ? { media } : {}) };
+      const attempt = Object.freeze({ scope: key, attemptId: `owned-${sourceContext.operationId}:send-${bound.sendContext.logicalSendOrdinal}`, sourceContext, sendContext: bound.sendContext,
+        text: messages.join('\n'), parts: [...messages], synthetic });
+      writer.prepareSelfOutgoing(attempt); return attempt;
+    }
     if (media) bound = { ...bound, sendContext: { ...bound.sendContext, media } };
     const attempt = Object.freeze({ ...bound, text: messages.join('\n'), parts: [...messages], synthetic });
     writer.prepareOutgoing(attempt); return attempt;

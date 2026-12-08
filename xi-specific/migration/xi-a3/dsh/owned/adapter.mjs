@@ -1,3 +1,4 @@
+import {createWechatDshConnection} from './wechat-connection.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -142,5 +143,36 @@ export function createOwnedDshAdapter({ root, installation, port, providerSpec, 
     try{return await stopping;}finally{stopping=undefined;}
   }
   function status(){return{kind:'owned-dsh',state,owned:ownsLock,pid:child&&!exited?child.pid:null,root:paths?.root??root,home:paths?.home??null,baseUrl,modelActive,modelAttempts,provider:{...provider},qqHttpConfigured:Boolean(qqHttp?.url&&qqHttp?.token),qqHttpActive:httpActive,catalogCount:catalog.length,productionAccountingConnected:Boolean(accounting?.status?.().connected),accounting:accounting?.status?.()??{connected:false},lastExit:exited??null,cleanupEvidence:cleanupEvidence??null};}
-  return {kind:'owned-dsh',api,start,stop,status,catalog:()=>structuredClone(catalog),inactiveQQResult:()=>structuredClone(inactiveQQ),diagnosticTail:()=>tail};
+  async function reflectPrivateDiscovery(text, {signal} = {}) {
+    const {createDesktopDshGenerator} = await import('../../desktop-chat/desktop-dsh.mjs');
+    const connection = createWechatConnection();
+    let sessionId;
+    const generator = createDesktopDshGenerator({
+      workspaceDir: paths.project, presetName:'xi-desktop-text',
+      async dshCall(method, payload, options) {
+        const result = await connection.call(method, payload, options);
+        if (method === 'session/create') sessionId = result?.sessionId ?? result?.session?.sessionId;
+        return result;
+      },
+      eventSubscribe:(request,handlers)=>connection.eventTransport.subscribe(request,handlers),
+    });
+    try {
+      return await generator.askXi({owner:'self', conversationId:randomUUID(), text,
+        history:[], signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000)});
+    } finally {
+      try {
+        await generator.stopAll();
+        if (sessionId) await connection.call('workspace/archiveSession',{sessionId},{signal:AbortSignal.timeout(4000)});
+      } finally { connection.eventTransport.destroy(); }
+    }
+  }
+
+  function createWechatConnection() {
+    if (state !== 'running' || !token || !modelActive) throw new Error('OWNED_WECHAT_DSH_UNAVAILABLE');
+    return createWechatDshConnection({
+      callUnary,
+      transportOptions: {baseUrl, token, fetcher: fetch, socketFactory: ({url, headers}) => new WebSocket(url, {headers})},
+    });
+  }
+  return {kind:'owned-dsh',api,start,stop,status,reflectPrivateDiscovery,catalog:()=>structuredClone(catalog),inactiveQQResult:()=>structuredClone(inactiveQQ),diagnosticTail:()=>tail};
 }

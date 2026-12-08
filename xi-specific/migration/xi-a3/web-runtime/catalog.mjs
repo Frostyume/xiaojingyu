@@ -180,7 +180,31 @@ export async function createOwnedWebCatalog({ paths: input, ownershipGate, ident
           pending.add(job); job.finally(() => pending.delete(job)); return job;
         } };
     });
+    let privateRead;
     return Object.freeze({ tools, status,
+      async privateDiscussion(target, signal) {
+        if (!signal || signal.aborted || privateRead || !await allowed() || privateRead) return null;
+        const page = target?.page ?? 1;
+        const video = target?.platform === 'bilibili' && /^BV[0-9A-Za-z]{10}$/.test(target.id) && page === 1;
+        const thread = target?.platform === 'tieba' && /^[1-9][0-9]{0,19}$/.test(target.id) &&
+          Number.isSafeInteger(page) && page >= 1 && page <= 100000;
+        if (!video && !(thread && dependencies.readPrivateThread)) return null;
+        const combined = AbortSignal.any([controller.signal, signal]);
+        const work = (async () => {
+          const tool = video ? 'bilibili_comments' : 'tieba_public_thread';
+          if (dependencies.budgetGuard && !await dependencies.budgetGuard({tool,publication:false})) return null;
+          combined.throwIfAborted();
+          const result = video
+            ? await bili.comments.read(target.id,{page, signal:combined, recordExperience:false})
+            : await dependencies.readPrivateThread({kind:'thread',thread_id:target.id,pn:page},combined);
+          combined.throwIfAborted();
+          return await allowed() && !combined.aborted ? result : null;
+        })();
+        privateRead = work;
+        pending.add(work);
+        try { return await work; }
+        finally { pending.delete(work); privateRead = null; }
+      },
       async publishOwnText({ text, visibility = 'public', images = [] } = {}) {
         if (!Array.isArray(images) || images.length) return { ok: false, status: 'unavailable', reason: 'original-qzone-text-only', new_send_performed: false };
         const call = async (name, args) => JSON.parse(await tools.find(t => t.name === name).handler(args));

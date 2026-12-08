@@ -326,7 +326,7 @@ function discoveryMatch(item, topic) {
   return null;
 }
 
-function privateDiscoveryMatch(item, topic) {
+export function privateDiscoveryMatch(item, topic) {
   const match = discoveryMatch(item, topic);
   if (match) return match;
   // A short interest needs both its own search provenance and a literal title word.

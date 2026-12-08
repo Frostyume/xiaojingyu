@@ -1,3 +1,4 @@
+import {privateDiscussionSource} from '../../services/persona/private-discussion.mjs';
 import {sharedBeforeReading} from './shared-reading-source.mjs';
 import {createHash} from 'node:crypto';
 
@@ -58,22 +59,11 @@ export function privateDiscoveryGate({key, guardians, allowed, state, quiet, idl
   return 'available';
 }
 
-function privateDiscussionSource(value) {
-  let url; try { url = new URL(value); } catch { return null; }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-  const platform = url.hostname === 'www.bilibili.com' ? 'bilibili' : url.hostname === 'tieba.baidu.com' ? 'tieba' : null;
-  const id = platform === 'bilibili' ? /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(url.pathname)?.[1] :
-    platform === 'tieba' ? /^\/p\/([1-9][0-9]{0,19})\/?$/.exec(url.pathname)?.[1] : null;
-  if (!id || (platform === 'bilibili' && url.searchParams.has('p') && url.searchParams.get('p') !== '1')
-          || (platform === 'tieba' && url.searchParams.has('pn') && url.searchParams.get('pn') !== '1')) return null;
-  return {platform,id};
-}
-
 function verifiedDiscussionQuote(note) {
   const source = privateDiscussionSource(note.url);
   const discussion = note.discussion, pin = note.selectedSource;
   if (!source || !pin || source.platform !== discussion?.platform || source.id !== discussion.id ||
-      discussion.page !== 1 || !Array.isArray(discussion.rows)) return '';
+      discussion.page !== (source.page ?? 1) || !Array.isArray(discussion.rows)) return '';
   const bili = source.platform === 'bilibili';
   if (typeof pin.row !== 'string' || !/^[1-9]\d{0,19}$/u.test(pin.row) || note.coverage !== (bili ? 'public-comment-sample' : 'public-floor-sample') ||
       typeof pin.quote !== 'string' || pin.quote.length < 2 || pin.quote.length > 36 ||
@@ -82,7 +72,18 @@ function verifiedDiscussionQuote(note) {
     row.author === pin.author && typeof row.text === 'string' && row.text.includes(pin.quote)) ? pin.quote : '';
 }
 
-export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
+function normalizedDiscoveryUrl(raw) {
+  if (!URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return null;
+  url.hash = '';
+  for (const param of [...url.searchParams.keys()]) {
+    if (/^utm_/i.test(param) || param === 'spm_id_from') url.searchParams.delete(param);
+  }
+  return url.href;
+}
+
+export function choosePrivateDiscovery(key, state, cache, now, notes = [], ownerAudience = false) {
   const fresh = cache?.fetchedAt > 0 && now >= cache.fetchedAt && now - cache.fetchedAt <= 2*HOUR;
   const questions = [];
   const subscriptions = new Map();
@@ -114,10 +115,11 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       else {topics.delete(name);declined.add(name);}
     }
   }
-  const suppliedNotes = Array.isArray(notes) ? notes : eligibleJournalNotes(notes, now);
-  const readings = suppliedNotes.filter(n => n && n.at > 0 && n.at <= now && now-n.at<=48*HOUR &&
+  const readings = notes.filter(n => n && n.at > 0 && n.at <= now && now-n.at<=48*HOUR &&
       typeof n.title==='string' && typeof n.url==='string' && Array.isArray(n.topics) && typeof n.evidence==='string' && n.evidence.length>=2 &&
       (String(n.title).includes(n.evidence)||String(n.summary||'').includes(n.evidence)));
+  let selfChosen = null;
+  const keptUrls = new Set(readings.filter(note => note.ownerOffer === 'keep').map(note => normalizedDiscoveryUrl(note.url)));
   for (const item of [...readings, ...(fresh && Array.isArray(cache.candidates)?cache.candidates:[])]) {
     if (!item?.title || !item.source || !/^https?:\/\//i.test(item.url) || item.url.length > 512) continue;
     const isReading = readings.includes(item);
@@ -156,16 +158,16 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       topic=item.topics.find(t=>typeof t==='string' && normalizeTopic(t).length>=2 && relevant(t));
       basis='shared-source';
     }
-    if (!topic) continue;
-    let canonical;
-    try { canonical=new URL(item.url); } catch { continue; }
-    if (canonical.username || canonical.password) continue;
-    canonical.hash='';
-    for(const param of [...canonical.searchParams.keys()]) {
-      if (/^utm_/i.test(param) || param==='spm_id_from') canonical.searchParams.delete(param);
+    if (!topic && ownerAudience && isReading && quote && item.ownerOffer==='consider-owner' &&
+        typeof item.reaction==='string' && item.reaction.trim()) {
+      topic=item.topics.find(t=>typeof t==='string' && t.length>=2 && relevant(t));
+      basis='self-chosen';
     }
+    if (!topic) continue;
+    const canonical = normalizedDiscoveryUrl(item.url);
+    if (!canonical || keptUrls.has(canonical)) continue;
     const hash=value=>createHash('sha256').update(value).digest('hex');
-    const id=hash(canonical.href);
+    const id=hash(canonical);
     if ((state.privateDiscoverySeen || []).includes(hash(item.url))) continue;
     if ((state.privateDiscoverySeen || []).includes(id)) continue;
     const readingNote = isReading ? {
@@ -174,11 +176,12 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
       evidence: item.evidence.slice(0,80),
       reaction: typeof item.reaction === 'string' ? item.reaction.slice(0,220) : ''
     } : null;
-    return {id, topic, basis, title:String(item.title).slice(0,160), url:item.url, readingNote};
+    const offer = {id, topic, basis, title:String(item.title).slice(0,160), url:item.url, readingNote};
+    if (basis!=='self-chosen') return offer;
+    selfChosen ??= offer;
   }
-  return null;
+  return selfChosen;
 }
-
 const readingEvents = new Set(['recovery', 'decline', 'discovery', 'change', 'observation', 'question']);
 const readingFeelings = new Set(['relieved', 'worried', 'delighted', 'surprised', 'curious', 'mixed']);
 
