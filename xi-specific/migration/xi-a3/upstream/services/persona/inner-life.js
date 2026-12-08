@@ -768,6 +768,7 @@ export function createInnerLife(deps) {
     const recentNudges = (state.mood.nudgeSeen || []).slice(-5).map((item) => String(item.key || '').split('|')[0]).filter(Boolean);
     const extra = [
       `【当前数值】valence ${state.mood.valence.toFixed(2)} / arousal ${state.mood.arousal.toFixed(2)} / energy ${state.energy.toFixed(2)}；设定点 ${state.mood.setPoint.toFixed(2)}；最近原因：${state.mood.cause || '无'}；当前模式：${mode?.label || '平稳'}；${changeText}；7d 跨度 ${summary.span7dV.toFixed(2)}`,
+      ...recentPrivateNotes(now).map(note => `【阅读时留下的私人感想】${timeStampCN(note.at)}，当时只看到${note.coverage === 'public-article-passage' ? '网页正文中的一段' : note.coverage === 'public-comment-sample' ? '一页公开评论的摘录' : note.coverage === 'public-floor-sample' ? '一页公开楼层的摘录' : note.coverage === 'title-and-snippet' ? '标题和摘要' : '标题'}。兴趣：${note.topics.filter(isPrivateTopic).slice(0,3).join('、')}。${privateEvents.get(note.event)}，当时${privateFeelings.get(note.feeling)}。`),
       recentNudges.length ? `【最近即时心情事件】${recentNudges.join('、')}（这些已经计过，不要重复计入 events）` : '',
       lastShare ? `【你最近分享过】${cleanLine(lastShare, 160)}` : '',
       lastPost ? `【你最近发过说说】${cleanLine(lastPost, 160)}` : ''
@@ -2572,7 +2573,7 @@ ${othersLine}拟回复：${reply}
         rested: false
       };
     const inner = loadInner();
-    if (!md.text && inner.history.groupShares.length === 0 && inner.history.qzonePosts.length === 0) {
+    if (!md.text && !recentPrivateNotes(now).length && inner.history.groupShares.length === 0 && inner.history.qzonePosts.length === 0) {
       log('[inner] 反思跳过：今天没有群聊也没有分享');
       return { status: 'skip' };
     }
