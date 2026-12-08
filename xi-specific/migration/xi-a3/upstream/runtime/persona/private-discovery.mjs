@@ -1,3 +1,4 @@
+import {sharedBeforeReading} from './shared-reading-source.mjs';
 import {createHash} from 'node:crypto';
 
 const HOUR = 3600000;
@@ -109,6 +110,10 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = []) {
             /^(?:会|能|是|有)[^，,。；;！!？?]{1,24}吗[。！!]?$/u.test(predicate);
         }));
       basis='recent-question';
+    }
+    if (!topic && isReading && sharedBeforeReading(state,key,item,now)) {
+      topic=item.topics.find(t=>typeof t==='string' && normalizeTopic(t).length>=2 && relevant(t));
+      basis='shared-source';
     }
     if (!topic) continue;
     let canonical;
