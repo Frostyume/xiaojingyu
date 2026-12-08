@@ -1096,8 +1096,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/private-discovery.mjs",
-      "bytes": 12117,
-      "sha256": "1ab6d5f5236a7f2e5e3210f60935d05ca009d674dcf9b1ec6d84bb04744ed1f6"
+      "bytes": 12948,
+      "sha256": "9fdea965b2e54d258bd2c22226fdcdd1e678a902d535c8a39ce33fdad7a585b9"
     },
     {
       "path": "migration/xi-a3/upstream/runtime/persona/relationship-model.js",
@@ -1216,8 +1216,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 237249,
-      "sha256": "a7330cc3428f03fd50a0f76752d42a731f0a7d3c3ca162d1c0a38c501cd06aca"
+      "bytes": 237663,
+      "sha256": "086d07f394b70a30c7128a4fe0bfa0a12b2465615b463d15653a9173735dd707"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",

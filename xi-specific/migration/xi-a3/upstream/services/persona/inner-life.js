@@ -2771,7 +2771,12 @@ ${othersLine}拟回复：${reply}
     for (const note of journal.notes) {
       if (known.has(note.url)) continue;
       known.add(note.url);
-      if (note.article?.end < note.article?.length && !previous.has(note.url)) candidates.push(note);
+      if (note.article?.end < note.article?.length && !previous.has(note.url)) {
+        // Stored private notes record the selected topic and its original search provenance.
+        // Restore only that topic when the discovery cache no longer supplies the item.
+        const searchTopics = note.matchBasis === 'search-and-text' && note.topics?.length === 1 ? note.topics : [];
+        candidates.push({...note, searchTopics});
+      }
     }
     for (const item of candidates) {
       const key = candidateUrlKey(item);
@@ -2812,7 +2817,8 @@ ${othersLine}拟回复：${reply}
         coverage = article ? 'public-article-passage' : detail ? (detail.platform==='bilibili'?'public-comment-sample':'public-floor-sample') : summary ? 'title-and-snippet' : 'title-only';
         const required = {topicIndex:'从 0 开始的整数',...(article?{}:{evidence:'从标题或摘要逐字摘出的 2–80 字，含匹配的兴趣词'}),
           ...(article?{articleQuoteId:'从 quoted.articleQuotes 选一个 Q 编号，写在此字段。reaction 写你对所选原话的感受。没有合适的就回 SKIP'}:{}),
-          ...(detail?{ownerOffer:'keep 或 consider-owner。默认 keep。仅当你自己特别想把这条具体见闻聊给家人听，才选 consider-owner；这只是以后合适时再考虑，不会立即发送。',sourceRow:'摘录中的 R1–R4',quote:'对应行的连续原话 2–36 字'}:{}),
+          ...(detail || article ? {ownerOffer:'keep 或 consider-owner。默认 keep。仅当你自己特别想把这条具体见闻聊给家人听，才选 consider-owner；这只是以后合适时再考虑，不会立即发送。'}:{}),
+          ...(detail?{sourceRow:'摘录中的 R1–R4',quote:'对应行的连续原话 2–36 字'}:{}),
           event:[...privateEvents].map(([k,v])=>k+'='+v).join('；'),feeling:[...privateFeelings].map(([k,v])=>k+'='+v).join('；'),
           reaction:'一句 90 字以内的个人中文感受'};
         const prompt = '汐，给自己留一条私记。这次只读到了标题'+(summary?'和搜索摘要':'')+
@@ -2888,7 +2894,7 @@ ${othersLine}拟回复：${reply}
       if (articleReceipt && articleReceipt.end < articleReceipt.length) {
         decided.keys=decided.keys.filter(existing=>existing!==key);
       }
-      decided.notes = [{...(articleReceipt?{article:articleReceipt}:{}),at:now,source:String(item.source).slice(0,40),url:key,title,summary,coverage,...(detail?{discussion:detail,selectedSource:grounded.source,ownerOffer:note.ownerOffer==='consider-owner'?'consider-owner':'keep'}:{}),topics:[chosen.topic],matchBasis:chosen.fromQuery ? 'search-and-text' : 'text',evidence,
+      decided.notes = [{...(articleReceipt?{article:articleReceipt}:{}),at:now,source:String(item.source).slice(0,40),url:key,title,summary,coverage,...(detail?{discussion:detail,selectedSource:grounded.source}:{}),...(detail || articleReceipt ? {ownerOffer:note.ownerOffer==='consider-owner'?'consider-owner':'keep'}:{}),topics:[chosen.topic],matchBasis:chosen.fromQuery ? 'search-and-text' : 'text',evidence,
         reaction,event:note.event,feeling:note.feeling}, ...decided.notes].slice(0,30);
       writeJson(files.privateJournal,decided);
       return {status:'kept-private'};

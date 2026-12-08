@@ -72,6 +72,17 @@ function verifiedDiscussionQuote(note) {
     row.author === pin.author && typeof row.text === 'string' && row.text.includes(pin.quote)) ? pin.quote : '';
 }
 
+function articleReadingExcerpt(note) {
+  const page = note.article;
+  if (note.coverage !== 'public-article-passage' || !page || !/^https:\/\//i.test(note.url) ||
+      !/^[a-f0-9]{64}$/.test(page.revision) || typeof page.quote !== 'string' ||
+      page.quote.length < 2 || page.quote.length > 80 ||
+      ![page.start,page.end,page.length,page.quoteStart].every(Number.isSafeInteger) ||
+      page.start < 0 || page.end > page.length || page.end - page.start > 1800 ||
+      page.quoteStart < page.start || page.quoteStart + page.quote.length > page.end) return null;
+  return {quote:page.quote, quoteStart:page.quoteStart, start:page.start, end:page.end, length:page.length, revision:page.revision};
+}
+
 function normalizedDiscoveryUrl(raw) {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
@@ -123,7 +134,8 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
   for (const item of [...readings, ...(fresh && Array.isArray(cache.candidates)?cache.candidates:[])]) {
     if (!item?.title || !item.source || !/^https?:\/\//i.test(item.url) || item.url.length > 512) continue;
     const isReading = readings.includes(item);
-    const quote = isReading ? verifiedDiscussionQuote(item) : '';
+    const article = isReading ? articleReadingExcerpt(item) : null;
+    const quote = article?.quote ?? (isReading ? verifiedDiscussionQuote(item) : '');
     const relevant = topic => {
       const matches = topicMatcher(topic);
       return matches(item.title) || (isReading && (matches(item.evidence) || matches(quote)));
@@ -171,6 +183,7 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
     if ((state.privateDiscoverySeen || []).includes(hash(item.url))) continue;
     if ((state.privateDiscoverySeen || []).includes(id)) continue;
     const readingNote = isReading ? {
+      ...(article ? {article} : {}),
       coverage: typeof item.coverage === 'string' ? item.coverage.slice(0,60) : '',
       summary: typeof item.summary === 'string' ? item.summary.slice(0,300) : '',
       evidence: item.evidence.slice(0,80),
