@@ -26,7 +26,7 @@ account id is hardcoded.
 
 ## Tests: `test-qzone-public.mjs`
 
-Synthetic-only (self id `123450001`, no network, no real identity). Covers
+Synthetic-only (self id `51001`, no network, no real identity). Covers
 positive exact / CRLF-fold / spaces+newline-fold cases and negative EOF, interior
 space, tab, NBSP, word and punctuation cases; plus `qzoneReadback` verification
 with same id and a trusted-matching source, and rejection for a wrong configured

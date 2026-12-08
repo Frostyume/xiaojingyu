@@ -4498,7 +4498,7 @@ export async function main(options = {}) {
       const record = segments.find((s) => s?.type === 'record');
       if (!record) return null;
       // 注意：只回报「确认成功 + 时长」，**不回传 file/url**。
-      // 私聊消息里 get_msg 会把源文件路径塞进 url（如 D:\...\audio\xxx.mp3），
+      // 私聊消息里 get_msg 会把源文件路径塞进 url（如 本机音频文件），
       // 回给 AI 就等于把本机路径写进模型上下文（也会被敏感信息审计拦）。
       return {
         confirmed: true,

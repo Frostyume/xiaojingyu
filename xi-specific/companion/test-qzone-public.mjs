@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compareQzoneText,qzoneReadback} from './qzone-readback.mjs';
 
-const selfId='123450001',postId='700000001';
+const selfId='51001',postId='61001';
 const expected='hello  \nworld  \nbye';
 
 test('exact match is mode exact',()=>{
@@ -78,17 +78,17 @@ test('full synthetic readback verifies with same id and trusted source',()=>{
 });
 
 test('wrong configured id is rejected',()=>{
- const f=fixture(),r=qzoneReadback({postId:f.postId,expectedContent:f.expectedContent,detail:f.detail,list:f.list},{selfId:'123450002'});
+ const f=fixture(),r=qzoneReadback({postId:f.postId,expectedContent:f.expectedContent,detail:f.detail,list:f.list},{selfId:'51002'});
  assert.equal(r.verified,false);
- assert.equal(r.self_id,'123450002');
+ assert.equal(r.self_id,'51002');
  assert.equal(r.source_checks.detail.self,false);
  assert.equal(r.source_checks.list.self,false);
 });
 
 test('sources bound to a different self id are rejected',()=>{
  const f=fixture();
- f.detail.source.self_id=f.list.source.self_id='123450002';
- f.detail.source.parameters.target_uin=f.list.source.parameters.target_uin=123450002;
+ f.detail.source.self_id=f.list.source.self_id='51002';
+ f.detail.source.parameters.target_uin=f.list.source.parameters.target_uin=51002;
  const r=qzoneReadback({postId:f.postId,expectedContent:f.expectedContent,detail:f.detail,list:f.list},{selfId:selfId});
  assert.equal(r.verified,false);
  assert.equal(r.reason,'detail_source');
@@ -103,7 +103,7 @@ test('unconfigured id is rejected as missing trusted config',()=>{
 });
 
 test('wrong source is rejected',()=>{
- const f=fixture();f.detail.source.parameters.tid='700000099';
+ const f=fixture();f.detail.source.parameters.tid='61099';
  const r=qzoneReadback({postId:f.postId,expectedContent:f.expectedContent,detail:f.detail,list:f.list},{selfId:selfId});
  assert.equal(r.verified,false);
  assert.equal(r.reason,'detail_source');

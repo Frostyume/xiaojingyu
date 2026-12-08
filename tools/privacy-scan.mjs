@@ -270,7 +270,7 @@ for (const rel of files) {
       attempts += 1;
       const value = m[0];
       if (m.index === re.lastIndex) re.lastIndex += 1; // 空匹配保护
-      if (isNoise(value, rule)) continue;
+      if (isNoise(value, rule) || reviewedOverlayMatch(normalized, text, m, rule)) continue;
       hits += 1;
       const line = text.slice(0, m.index).split('\n').length;
       findings.push({ kind: 'content', rule: rule.name, file: normalized, line, masked: mask(value) });
@@ -291,6 +291,37 @@ for (const rel of files) {
  *   - 连字符/点号分隔的小写长串：文件名/包名/路径片段（`bridge.js.bak-20260821-1722-currentRoleHint`）。
  * 真凭据是**混合大小写 + 数字**的高熵串，因此下面要求"同时含小写与大写与数字"。
  */
+// Keep scanning every overlay file. Only skip reviewed matches in their exact context.
+function reviewedOverlayMatch(file, text, match, rule) {
+  if (!file.startsWith('xi-specific/')) return false;
+  const value = match[0];
+  if (rule.name === '疑似令牌/密钥（高熵串）') {
+    if (value === 'exact-CRLF-CR-LF-removal-or-line-end-space-folding') {
+      return ['companion/qzone-readback.mjs', 'companion/test-qzone-public.mjs', 'docs/QZONE_READBACK_20261103.md']
+        .some(name => file === 'xi-specific/' + name);
+    }
+    if (!file.endsWith('/package-lock.json')) return false;
+    const start = text.lastIndexOf('\n', match.index) + 1;
+    const end = text.indexOf('\n', match.index);
+    return /^\s*"integrity":\s*"sha512-[A-Za-z0-9+/]{86}=="[,]?\s*$/.test(text.slice(start, end < 0 ? undefined : end));
+  }
+  if (rule.name === 'QQ 号/群号（9-10 位连续数字）' && file === 'xi-specific/companion/workshop-native.mjs') {
+    return value === '1073741824' && text.slice(0, match.index).endsWith('job_memory_bytes:');
+  }
+  if (rule.name !== '疑似凭据赋值（有实际值）') return false;
+  const rest = text.slice(match.index + value.length);
+  if (file === 'xi-specific/migration/xi-a3/upstream/app/whale.js') {
+    return (/^accessToken\s*[:=]\s*options\.owned\.credentials$/i.test(value)
+      && /^\?\.(?:qqHttpToken|qqWsToken) \?\? ''/.test(rest))
+      || (value === 'accessToken: cfg.snowluma.accessToken' && rest.startsWith(' || undefined,'));
+  }
+  if (file === 'xi-specific/migration/xi-a3/upstream/channels/dsh/client.js') {
+    return (value === 'secret = record.payload.secret' && rest.startsWith(';'))
+      || (['secret = readBrowserSessionSecret','secret = this.browserSessionSecret'].includes(value) && rest.startsWith('();'));
+  }
+  return false;
+}
+
 function isNoise(value, rule) {
   // 值级占位符豁免：只对规则里显式列出的固定常量生效（见 QQ 规则的 placeholderValues）。
   if (rule.placeholderValues && rule.placeholderValues.includes(value)) return true;

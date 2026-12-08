@@ -266,8 +266,8 @@
     },
     {
       "path": "companion/test-qzone-public.mjs",
-      "bytes": 5285,
-      "sha256": "c949fc09f2616fae72cec30887e70b1e85a976249005c75ecb10c335feae5193"
+      "bytes": 5257,
+      "sha256": "cb22225bf484e2de9c18e8ebeb7be5cc91652dfafa728d34e5eac274b6f8d386"
     },
     {
       "path": "companion/tieba-claw.mjs",
@@ -326,8 +326,8 @@
     },
     {
       "path": "docs/QZONE_READBACK_20261103.md",
-      "bytes": 1613,
-      "sha256": "a962279d8afb45d393744bca417e4e6b66b3fe908c98944e417b45ba73c01183"
+      "bytes": 1609,
+      "sha256": "7aad947f6188a84b1b220f5690aa9b177344af2769b579bd404bc86e285df991"
     },
     {
       "path": "install-dependencies.ps1",
@@ -716,8 +716,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1068359,
-      "sha256": "2916c2df7af3acfef28cec64d9a0b80f893376a77362ae4232f6cf04d2700cd1"
+      "bytes": 1068357,
+      "sha256": "8d59e6c3deeb92deefa07f8f0f01bfbd964a778808a249d25a1ce841153b5c86"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
