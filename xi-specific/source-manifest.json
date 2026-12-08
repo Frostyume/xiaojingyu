@@ -36,8 +36,8 @@
     },
     {
       "path": "companion/bilibili-public.mjs",
-      "bytes": 11570,
-      "sha256": "f678ed8f218b07af2ab2838861f133a52dc37cbca66bccf879ce612f12285e40"
+      "bytes": 11959,
+      "sha256": "f6e770461485bf5b513a19164ea85c78c75061d66e75537e466553ce03bc43c6"
     },
     {
       "path": "companion/bilibili-speech.mjs",
@@ -551,8 +551,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/bili-reading.mjs",
-      "bytes": 6020,
-      "sha256": "fab03dfd0e05ecfdb1912e40d25c4c433b1d5345118e681497d5337e4914b866"
+      "bytes": 6330,
+      "sha256": "5caa874f478d8c3633dc51f87ffb4404216cf80654e1653c9567bec23e98ec14"
     },
     {
       "path": "migration/xi-a3/desktop-chat/check-subtitles.mjs",
@@ -571,18 +571,18 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 7019,
-      "sha256": "4ad36f6e42f21dd74969434d5fdf9b9b264166a7b01ddc5e8b8a6c181c3173ae"
+      "bytes": 8318,
+      "sha256": "11a34643cadbdf163587392d97b8dad27dbf1439abc6e03f27de984638059245"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
-      "bytes": 8229,
-      "sha256": "43a0b1cf6dbd67b28b547da8f3eb119dba34465323cb964b100bdd484505bf9e"
+      "bytes": 8398,
+      "sha256": "98c1ea62da7a7b4c6227197f7373cebb720d2950d28235075bc74356b65706c0"
     },
     {
       "path": "migration/xi-a3/desktop-chat/tieba-reading.mjs",
-      "bytes": 2865,
-      "sha256": "5738ce0d5ebc1262e23b7bcbec3b2a189549eac71a9bb1d21aece4ad24c0d931"
+      "bytes": 2972,
+      "sha256": "dd59658a12cd4b6280827f9dd723a46cb7c751868c81011d7e0df777a2a5b977"
     },
     {
       "path": "migration/xi-a3/dsh/bridge-client.mjs",

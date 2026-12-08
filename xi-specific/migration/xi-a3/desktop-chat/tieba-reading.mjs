@@ -6,7 +6,11 @@ export function tiebaPageRequest(text) {
 
 function requestedPage(text) {
   const value = /第\s*([0-9一二两三四五六七八九十]+)\s*页/u.exec(text)?.[1];
-  if (!value) return null;
+  return value ? readingPageNumber(value) : null;
+}
+
+export function readingPageNumber(value) {
+  if (value === '一百') return 100;
   if (/^\d+$/.test(value)) return Number(value);
   if (numerals[value]) return numerals[value];
   const tens = /^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/u.exec(value);

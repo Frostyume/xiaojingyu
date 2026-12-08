@@ -1,4 +1,4 @@
-import {tiebaPageRequest} from './tieba-reading.mjs';
+import {tiebaPageRequest,readingPageNumber} from './tieba-reading.mjs';
 const linkPattern = /https?:\/\/[^\s<>"「」『』，。；！？）]+/gi;
 const followPattern = /刚才|刚刚|那条|那篇|那段|那个人|那位|那句|那个|这点|为什么|为啥|哪一|哪句|哪里|你觉得|感兴趣|有意思|说说|接着|继续|下一页|上一页|续读|台词|字幕|楼主|楼中楼|评论里|谁回|回了谁|字幕里/;
 function platform(url) {
@@ -7,6 +7,12 @@ function platform(url) {
   if(['www.bilibili.com','m.bilibili.com','bilibili.com'].includes(url.hostname) && /^\/video\/BV[a-zA-Z0-9]{10}\/?$/.test(url.pathname))return 'bili';
   if(url.hostname==='tieba.baidu.com' && /^\/p\/\d+\/?$/.test(url.pathname))return 'tieba';
   return null;
+}
+
+function requestedEpisode(text, current) {
+  const match=/^(?:那|那么)?\s*(?:请)?(?:换到|切到|看看|看一下|看|跳到|回到)?\s*(?:第\s*([\d一二两三四五六七八九十百]+)\s*(?:集|[pP])|[pP]\s*(\d+)|(上|下)一?集)(?=\s|[呢吧呀啊，。！？?！、]|的|叫|讲|说|是什么|$)/u.exec(text.trim());
+  if (!match) return null;
+  return match[3] ? current + (match[3] === '上' ? -1 : 1) : readingPageNumber(match[1] ?? match[2]);
 }
 // Only bypass discussion for a standalone literal-excerpt request.
 function subtitleExcerpt(request, rows) {
@@ -26,11 +32,20 @@ export function createPlatformReading({readBili,readTieba,readFrames,discuss,per
     const previous=sessions.get(session);
     let url,kind;
     if(links.length===1){try{url=new URL(links[0]);kind=platform(url);}catch{}}
+    const episode = !links.length && previous?.kind==='bili' && previous.passage.bvid
+      ? requestedEpisode(text,previous.passage.page) : null;
+    if (episode !== null) {
+      if (!Number.isSafeInteger(episode) || episode<1 || episode>100) return '分集编号的读取范围是 1 到 100。';
+      url=new URL(previous.url);
+      url.searchParams.set('p',String(episode));
+      kind='bili';
+    }
     const wantsFrames = /画面(?:里|中|上|有|是|显示|出现)|(?:看看|描述|看一下|截取)(?:视频)?画面|取帧/u.test(text) &&
       !/(?:不要|不用|别)(?:再)?(?:看|取|截|分析|描述)(?:视频)?(?:帧|画面)/u.test(text);
     const mediaFollow = previous?.kind === 'bili' && /(?:视频|画面)(?:里|中)|背景(?:音[乐效]|声)|听到.{0,8}(?:配乐|音效|旁白)/u.test(text);
     const tiebaPage=previous?.kind==='tieba' && tiebaPageRequest(text);
-    const follow=!links.length && previous && (followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage);
+    const episodeFollow=previous?.kind==='bili' && /(?:这|那)(?:一)?(?:集|个分\s*[Pp])(?:的?(?:标题|名称|名字|内容|分集名)|叫(?:什么|啥))|(?:这是|刚才是)第几(?:集|\s*[Pp])/u.test(text);
+    const follow=episode===null && !links.length && previous && (followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage || episodeFollow);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
@@ -43,7 +58,8 @@ export function createPlatformReading({readBili,readTieba,readFrames,discuss,per
       const fetchMore=tiebaPage || /下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
       const needsSubtitle=follow && kind==='bili' && /字幕|台词/.test(text) && !previous.passage.subtitle_status;
       passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
-    }catch{if(!keepTiebaPage)sessions.delete(session);return '这次读取来源失败了。';}
+    }catch{if(!keepTiebaPage && episode===null)sessions.delete(session);return '这次读取来源失败了。';}
+    if(episode!==null && (!passage || passage.page!==episode || passage.bvid!==previous.passage.bvid))return '这次没读到第'+episode+'集。';
     if(!passage){if(!keepTiebaPage)sessions.delete(session);return '这次没有读到可引用的内容。';}
     if(kind==='tieba' && passage.status!=='page-read' && passage.status!=='end-of-thread'){
       if(!keepTiebaPage)sessions.delete(session);
