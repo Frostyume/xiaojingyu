@@ -1260,9 +1260,34 @@
       "sha256": "76b6d4ee3d61938fc968788d18fe4c6eca288065fe1907cac7ac820b82e76432"
     },
     {
+      "path": "migration/xi-a3/web-runtime/bili-browser-service.mjs",
+      "bytes": 24648,
+      "sha256": "4b9c800836ed17d4d5b5a29fe5af33f2d4cac440034b63c1209b3c268b3f21d0"
+    },
+    {
       "path": "migration/xi-a3/web-runtime/bilibili-frames.mjs",
       "bytes": 7801,
       "sha256": "0e204895cfeee021c2e17692e0deb19cfc2e68b62264d2df6724798c543ba8ec"
+    },
+    {
+      "path": "migration/xi-a3/web-runtime/browser/bili-account-actions.mjs",
+      "bytes": 30283,
+      "sha256": "ec68a538a604813f1e0455397ff4abf433f1555df8643501525771794ec3d61a"
+    },
+    {
+      "path": "migration/xi-a3/web-runtime/browser/bili-browser-session.mjs",
+      "bytes": 48984,
+      "sha256": "16d716635bd118255a3ffd824aaf8b066cee9595eeeb7ed9e3edf305555e1002"
+    },
+    {
+      "path": "migration/xi-a3/web-runtime/browser/bili-page-player.mjs",
+      "bytes": 7075,
+      "sha256": "fb733f725ef6298f2390c06bdea8d515c3f3e4ca34eca92fa64ebfb7552ebc18"
+    },
+    {
+      "path": "migration/xi-a3/web-runtime/browser/bili-video-content.mjs",
+      "bytes": 9551,
+      "sha256": "78e70407b0b885b9cc73cb515a8ad064a71b86c6672755e493faeb19830e5828"
     },
     {
       "path": "migration/xi-a3/web-runtime/browser/package-lock.json",
@@ -1273,6 +1298,11 @@
       "path": "migration/xi-a3/web-runtime/browser/package.json",
       "bytes": 138,
       "sha256": "77610437b24053e4e43caebad1c836be9de64d5dad520136afb43bee59120029"
+    },
+    {
+      "path": "migration/xi-a3/web-runtime/browser/profile-validation.mjs",
+      "bytes": 55,
+      "sha256": "617b6201b66e6ada4cccc2903271d39880c76c2a208a6dece0264ee92dded995"
     },
     {
       "path": "migration/xi-a3/web-runtime/browser/tieba-account.mjs",
