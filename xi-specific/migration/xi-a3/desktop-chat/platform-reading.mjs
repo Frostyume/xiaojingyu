@@ -1,3 +1,4 @@
+import {tiebaPageRequest} from './tieba-reading.mjs';
 const linkPattern = /https?:\/\/[^\s<>"「」『』，。；！？）]+/gi;
 const followPattern = /刚才|刚刚|那条|那篇|那段|那个人|那位|那句|那个|这点|为什么|为啥|哪一|哪句|哪里|你觉得|感兴趣|有意思|说说|接着|继续|下一页|上一页|续读|台词|字幕|楼主|楼中楼|评论里|谁回|回了谁|字幕里/;
 function platform(url) {
@@ -25,7 +26,8 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
     let url,kind;
     if(links.length===1){try{url=new URL(links[0]);kind=platform(url);}catch{}}
     const mediaFollow = previous?.kind === 'bili' && /(?:视频|画面)(?:里|中)|背景(?:音[乐效]|声)|听到.{0,8}(?:配乐|音效|旁白)/u.test(text);
-    const follow=!links.length && previous && (followPattern.test(text) || mediaFollow);
+    const tiebaPage=previous?.kind==='tieba' && tiebaPageRequest(text);
+    const follow=!links.length && previous && (followPattern.test(text) || mediaFollow || tiebaPage);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
@@ -34,13 +36,19 @@ export function createPlatformReading({readBili,readTieba,discuss,persona}) {
       const nextSubtitle = follow && kind==='bili' && previous.passage.subtitle?.length &&
         /^(?:继续|接着)(?:吧)?[。！!]?$/u.test(text.trim());
       const readText = nextSubtitle ? '下一页' : text;
-      const fetchMore=/下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
+      const fetchMore=tiebaPage || /下一页|上一页|续读|接着读|继续读|楼中楼|再查|再读|再看看/.test(readText);
       const needsSubtitle=follow && kind==='bili' && /字幕|台词/.test(text) && !previous.passage.subtitle_status;
       passage=follow && !fetchMore && !needsSubtitle ? previous.passage : await read({url:url.href,text:readText,previous:follow?previous.passage:null});
     }catch{sessions.delete(session);return '这次读取来源失败了。';}
     if(!passage){sessions.delete(session);return '这次没有读到可引用的内容。';}
     const subtitleTurn = kind==='bili' && passage.subtitle?.length;
     const navigationOnly = /^(?:继续|接着|下一页|上一页|续读)(?:吧)?[。！!]?$/u.test(text.trim());
+    if (kind==='bili' && navigationOnly && passage.status==='end-of-thread') {
+      if (passage.reason==='subtitle-ended') return '字幕已经读完啦。';
+      if (passage.reason==='first-subtitle-page') return '已经是第一页字幕啦。';
+      if (passage.reason==='available-excerpt-ended') return '目前能读到的字幕就到这里了。';
+      return '这次没能读到那一页字幕。';
+    }
     const setsReadingRequest = !follow || (!navigationOnly && /字幕|台词|每页|每一页|引用|摘录|概括|总结|翻译/u.test(text));
     const readingRequest = subtitleTurn && (setsReadingRequest ? text.slice(0,1600) : previous?.readingRequest);
     if(passage.status!=='end-of-thread'){sessions.delete(session);sessions.set(session,{url:url.href,kind,passage,readingRequest});}

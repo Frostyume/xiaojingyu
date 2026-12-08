@@ -561,13 +561,18 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 5236,
-      "sha256": "1f04b6ab6941b9119cab70b7b2a0100a092650ba395de6180e5122c3ce3d34e6"
+      "bytes": 5804,
+      "sha256": "05f06e9eea71f451943dada2d19fd84a4c6d4f87403ee1f26f037a02fa5a6fda"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",
       "bytes": 7961,
       "sha256": "bbc03998bd766386934928d12734708d196c2d03cbeab6add7369d9f4f2fb289"
+    },
+    {
+      "path": "migration/xi-a3/desktop-chat/tieba-reading.mjs",
+      "bytes": 2865,
+      "sha256": "5738ce0d5ebc1262e23b7bcbec3b2a189549eac71a9bb1d21aece4ad24c0d931"
     },
     {
       "path": "migration/xi-a3/dsh/bridge-client.mjs",
