@@ -571,8 +571,8 @@
     },
     {
       "path": "migration/xi-a3/desktop-chat/platform-reading.mjs",
-      "bytes": 8937,
-      "sha256": "37b07ee718cd4c13b1b56ce24697c25bed1ce291e80f0e7f57497129c70dbc89"
+      "bytes": 9095,
+      "sha256": "676644c72d1bca5c37a77f82b6f46bac02502241b1ae7b11bae104e52be1d9dd"
     },
     {
       "path": "migration/xi-a3/desktop-chat/public-reading.mjs",

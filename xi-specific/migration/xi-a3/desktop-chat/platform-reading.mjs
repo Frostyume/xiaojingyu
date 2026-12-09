@@ -48,7 +48,8 @@ export function createPlatformReading({readBili,readTieba,readFrames,discuss,per
     const requestedThread = !links.length && previous?.kind==='bili' &&
       /^(?:请)?(?:帮我)?(?:展开|打开|读一下|看看|看一下|读|看)?第\s*([\d一二两三四五六七八九十]+)\s*条(?:顶层)?评论(?:下(?:面)?)?的?(?:回复|楼中楼)/u.exec(text.trim());
     const threadIndex = requestedThread ? readingPageNumber(requestedThread[1]) : null;
-    const follow=episode===null && !links.length && previous && (requestedThread || followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage || episodeFollow);
+    const floorAuthorFollow = previous?.kind==='tieba' && /(?:这|那)(?:一)?(?:楼|层)(?:是)?谁(?:说|写|发|回)的/u.test(text);
+    const follow=episode===null && !links.length && previous && (requestedThread || followPattern.test(text) || (previous.kind==='bili' && wantsFrames) || mediaFollow || tiebaPage || floorAuthorFollow || episodeFollow);
     if(!kind && !follow){sessions.delete(session);return null;}
     if(follow){url=new URL(previous.url);kind=previous.kind;}
     const read=kind==='bili'?readBili:readTieba;
