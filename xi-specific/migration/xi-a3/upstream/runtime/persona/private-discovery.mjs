@@ -37,9 +37,9 @@ function topicMatcher(topic) {
 function topicOpinion(raw) {
   const text = raw.trim();
   if (!text || /[“”「」『』"？?]|(?:他说|她说|别人说|比如|假如|转述)/u.test(text)) return null;
-  const direct = /^我(?:现在|已经|最近|一直)?(?:也|又|就)?(?:特别|挺|很)?(没那么喜欢|不再喜欢|不太喜欢|不喜欢|喜欢|在研究|在学|迷上了)([\p{Script=Han}A-Za-z0-9· -]{2,24}?)了?$/u.exec(text);
+  const direct = /^我(?:现在|已经|最近|一直)?(?:也|又|就)?(?:特别|挺|很)?(没那么喜欢|不再喜欢|不太喜欢|不喜欢|喜欢|在研究|在学|迷上了)(\p{Script=Han}|[\p{Script=Han}A-Za-z0-9· -]{2,24}?)了?$/u.exec(text);
   if (direct) return {topic: direct[2].trim(), positive: !/^[不没]/u.test(direct[1])};
-  const interest = /^我(?:现在|已经|最近)?对([\p{Script=Han}A-Za-z0-9· -]{2,24}?)(?:也|又)?((?:特别|挺|很)?感兴趣|没那么感兴趣|不太感兴趣|不感兴趣|没有兴趣|没兴趣)了?$/u.exec(text);
+  const interest = /^我(?:现在|已经|最近)?对(\p{Script=Han}|[\p{Script=Han}A-Za-z0-9· -]{2,24}?)(?:也|又)?((?:特别|挺|很)?感兴趣|没那么感兴趣|不太感兴趣|不感兴趣|没有兴趣|没兴趣)了?$/u.exec(text);
   if (!interest) return null;
   return {topic: interest[1].trim(), positive: !/^(?:不|没)/u.test(interest[2])};
 }
