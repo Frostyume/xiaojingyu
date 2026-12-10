@@ -2833,7 +2833,11 @@ ${othersLine}拟回复：${reply}
   }
 
   async function keepDiscoveryForSelf(il, cs, interests, epoch) {
-    if(epoch.aborted || isPaused()) return {status:"skip"};
+    function skipped(reason) {
+      log('[inner] private-reading skip ' + reason);
+      return {status:'skip'};
+    }
+    if(epoch.aborted || isPaused()) return skipped('interrupted');
     const now = Date.now();
     if (typeof deps.reflectPrivateDiscovery !== 'function' || !(cs.fetchedAt > 0 && cs.fetchedAt <= now &&
         now - cs.fetchedAt <= (Number(il.curiosity.refreshMs) || DEFAULTS.curiosity.refreshMs))) return {status:'no-matching-audience'};
@@ -2889,9 +2893,9 @@ ${othersLine}拟回复：${reply}
         }
         if (!target && url.protocol==='https:' && typeof deps.readPrivateArticle==='function') {
           try { article=await readArticlePassage(key,cursor,epoch); } catch {}
-          if (!article && cursor) return {status:'skip'};
+          if (!article && cursor) return skipped('article-resume-unavailable');
         }
-        if(epoch.aborted || isPaused()) return {status:'skip'};
+        if(epoch.aborted || isPaused()) return skipped('interrupted');
         coverage = article ? 'public-article-passage' : detail ? (detail.platform==='bilibili'?'public-comment-sample':'public-floor-sample') : summary ? 'title-and-snippet' : 'title-only';
         const required = {topicIndex:'从 0 开始的整数',...(article?{}:{evidence:'从标题或摘要逐字摘出的 2–80 字，含匹配的兴趣词'}),
           ...(article?{articleQuoteId:'从 quoted.articleQuotes 选一个 Q 编号，写在此字段。reaction 写你对所选原话的感受。没有合适的就回 SKIP'}:{}),
@@ -2907,8 +2911,9 @@ ${othersLine}拟回复：${reply}
           '。event 和 feeling 取等号左侧一个英文值。读到正文时，也可附 publicLearning，仅在想形成长期兴趣、学到内容或想采用口头表达时，分别用 topic、learning 或 quirk 摘选所选正文引句的连续原文。不想采用就省略。不要 Markdown。\n'+JSON.stringify({interests:labels,quoted:{title,summary,
             ...(article?{articleText:article.text,articleQuotes:article.quotes.map(({text},i)=>({id:'Q'+(i+1),text}))}:{}),...(detail?{discussion:{...detail,rows:detail.rows.map((r,i)=>({...r,row:'R'+(i+1)}))}}:{})}});
         try { response = await deps.reflectPrivateDiscovery(prompt,{signal:epoch}); }
-        catch { return {status:'skip'}; }
-        if (epoch.aborted || isPaused() || typeof response !== 'string' || !response.trim()) return {status:'skip'};
+        catch { return skipped(epoch.aborted ? 'interrupted' : 'reflection-error'); }
+        if (epoch.aborted || isPaused()) return skipped('interrupted');
+        if (typeof response !== 'string' || !response.trim()) return skipped('empty-response');
       } finally {
         activePrivateReads.delete(key);
       }
@@ -2916,13 +2921,16 @@ ${othersLine}拟回复：${reply}
       // count against today's budget but the same reading can resume on a later heartbeat.
       const decided = privateJournal();
       decided.keys = [key, ...decided.keys.filter(existing => existing !== key)].slice(0,500);
-      const skipDecision = () => {
+      const skipDecision = reason => {
         writeJson(files.privateJournal,decided);
-        return {status:'skip'};
+        return skipped(reason);
       };
       let note;
-      try { note = JSON.parse(response.trim()); } catch { return article && response.trim() !== 'SKIP' ? {status:'skip'} : skipDecision(); }
-      if (!note || typeof note !== 'object') return {status:'skip'};
+      try { note = JSON.parse(response.trim()); } catch {
+        if (response.trim() === 'SKIP') return skipDecision('model-declined');
+        return article ? skipped('invalid-json') : skipDecision('invalid-json');
+      }
+      if (!note || typeof note !== 'object') return skipped('invalid-note');
       const idx = note?.topicIndex;
       const chosen = (Number.isInteger(idx) || (typeof idx === 'string' && /^[0-2]$/.test(idx))) ? matches[idx] : null;
       let evidence = typeof note?.evidence === 'string' ? note.evidence.trim() : '';
@@ -2954,22 +2962,22 @@ ${othersLine}拟回复：${reply}
       }
       const minimumEvidence = article && chosen?.fromQuery && /^\p{Script=Han}$/u.test(chosen.topic) ? 1 : 2;
       if (!chosen || evidence.length<minimumEvidence || evidence.length>80 || !(title.includes(evidence) || summary.includes(evidence)) ||
-        !chosen.anchors.some(word=>evidence.toLowerCase().includes(word))) return skipDecision();
+        !chosen.anchors.some(word=>evidence.toLowerCase().includes(word))) return skipDecision('topic-evidence');
       let articleReceipt;
       if (article) {
         const slot=typeof note.articleQuoteId==='string' && /^Q[1-9]\d{0,3}$/.test(note.articleQuoteId)
           ? article.quotes[Number(note.articleQuoteId.slice(1))-1] : null;
         const quote = note.articleQuoteId!==undefined ? slot?.text ?? '' : typeof note.articleQuote==='string' ? note.articleQuote.trim() : '';
         const index = slot?.offset ?? article.text.indexOf(quote);
-        if (quote.length<2 || quote.length>80 || index<0 || SENSITIVE_RE.test(quote)) return {status:'skip'};
+        if (quote.length<2 || quote.length>80 || index<0 || SENSITIVE_RE.test(quote)) return skipped('article-quote');
         const {revision,start,end,length}=article;
         articleReceipt={revision,start,end,length,quote,quoteStart:start+index};
       }
       const grounded=detail ? groundedPrivateReaction(detail,note) : null;
-      if(detail && !grounded)return skipDecision();
+      if(detail && !grounded)return skipDecision('discussion-evidence');
       const reaction=grounded?.reaction ?? (typeof note?.reaction === 'string' ? note.reaction.trim() : '');
       if (!privateEvents.has(note?.event) || !privateFeelings.has(note?.feeling) || !reaction || reaction.length > (detail ? 220 : 90) ||
-        /[\r\n]|https?:\/\//iu.test(reaction) || SENSITIVE_RE.test(reaction)) return skipDecision();
+        /[\r\n]|https?:\/\//iu.test(reaction) || SENSITIVE_RE.test(reaction)) return skipDecision('invalid-reaction');
       if (articleReceipt && articleReceipt.end < articleReceipt.length) {
         decided.keys=decided.keys.filter(existing=>existing!==key);
       }
