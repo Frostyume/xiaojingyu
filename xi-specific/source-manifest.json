@@ -541,8 +541,8 @@
     },
     {
       "path": "migration/xi-a3/deployment/start-owned.ps1",
-      "bytes": 2019,
-      "sha256": "1cb40e51e117cdeab8dfa975168ea9d69b0bfb0171685c3f108ca065096df2ad"
+      "bytes": 2617,
+      "sha256": "9663499d9b6b7c90fd293eafe3fbad628d2375a18a2fd6a677a765b69117b553"
     },
     {
       "path": "migration/xi-a3/deployment/stop-owned.ps1",
