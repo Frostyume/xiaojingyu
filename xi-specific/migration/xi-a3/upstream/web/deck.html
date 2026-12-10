@@ -4075,12 +4075,20 @@ button.active,.primary {
     </section>
 <section id="section-whitelist" data-page="access" class="card span-all">
       <h2>白名单 / 管理员</h2>
-      <label>允许的群号（逗号分隔）</label>
-      <input type="text" id="wlGroups" placeholder="100001, 100002">
+      <label for="wlQuickGroup">群号快速添加/移除（仅修改允许群号，不影响私聊/管理员/黑名单）</label>
+      <input type="text" id="wlQuickGroup" inputmode="numeric" placeholder="123456789" autocomplete="off">
+      <div class="row" style="margin-top:10px">
+        <button id="wlQuickAdd" type="button">添加群号</button>
+        <button id="wlQuickRemove" type="button">移除群号</button>
+      </div>
+      <div class="meta" id="wlQuickStatus" role="status" aria-live="polite"></div>
+      <div class="meta">保存后立即生效，无需重启服务。快速操作只修改允许的群号，不影响私聊、管理员与黑名单。保存前会重新读取最新配置，并核对保存结果；若期间有其他窗口同时修改，本次结果可能无法确认。</div>
+      <label for="wlGroups">允许的群号（逗号分隔）</label>
+      <input type="text" id="wlGroups" placeholder="123456789, 123456">
       <label>允许的私聊 QQ（逗号分隔）</label>
-      <input type="text" id="wlPrivate" placeholder="100001">
+      <input type="text" id="wlPrivate" placeholder="123456789">
       <label>管理员 QQ（ownerQQ，最高权限）</label>
-      <input type="text" id="ownerQQ" placeholder="100001">
+      <input type="text" id="ownerQQ" placeholder="123456789">
       <div class="meta">管理员是唯一可执行管理命令/审批/closed-agent 的 QQ；可留空清除（清除后无管理员，fail-closed）。</div>
       <label>拒绝的群号（黑名单，逗号分隔）</label>
       <input type="text" id="dnGroups" placeholder="">
@@ -4088,8 +4096,9 @@ button.active,.primary {
       <input type="text" id="dnPrivate" placeholder="">
       <div class="row" style="margin-top:10px">
         <button id="wlSave">保存白名单</button>
-        <span class="meta">保存后立即生效并写入 config.json</span>
+        <span class="meta">保存立即生效，无需重启；请避免同时在多个窗口修改</span>
       </div>
+      <div class="meta" id="wlSaveStatus" role="status" aria-live="polite"></div>
     </section>
 <section id="section-silent" data-page="overview" class="card">
       <h2>静默开关</h2>
@@ -4861,6 +4870,7 @@ async function refreshDshModel() {
   }
 }
 
+let whitelistRevisionAtLoad = null;
 async function refreshWhitelist() {
   try {
     const w = await api('/api/whitelist');
@@ -4869,6 +4879,7 @@ async function refreshWhitelist() {
     document.getElementById('ownerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
     document.getElementById('dnGroups').value = (w.deny.groups || []).join(', ');
     document.getElementById('dnPrivate').value = (w.deny.private || []).join(', ');
+    whitelistRevisionAtLoad = w.revision;
   } catch {}
 }
 
@@ -6494,16 +6505,234 @@ document.getElementById('dshEffortSave').addEventListener('click', async () => {
 });
 document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
 document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
-document.getElementById('wlSave').addEventListener('click', async () => {
-  const parse = (s) => s.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
-  const r = await api('/api/whitelist', 'POST', {
-    allow: { private: parse(document.getElementById('wlPrivate').value), groups: parse(document.getElementById('wlGroups').value) },
-    deny: { private: parse(document.getElementById('dnPrivate').value), groups: parse(document.getElementById('dnGroups').value) },
-    ownerQQ: document.getElementById('ownerQQ').value.trim()
-  });
-  if (r.ok) { refreshWhitelist(); refresh(); alert('白名单已保存并生效'); }
-  else alert(r.error || '保存失败');
-});
+(function () {
+  const wlEl = (id) => document.getElementById(id);
+  const wlSetStatus = (id, text, kind) => {
+    const el = wlEl(id);
+    if (!el) return;
+    el.textContent = text;
+    el.dataset.state = kind || '';
+  };
+  const wlButton = (id) => wlEl(id) || { set disabled(v) {}, get disabled() { return false; } };
+  const wlSetBusy = (busy) => {
+    ['wlQuickAdd', 'wlQuickRemove', 'wlSave'].forEach((id) => { wlButton(id).disabled = busy; });
+  };
+  const wlFail = (res) => !res || res.ok !== true;
+
+  // GET /api/whitelist returns the whitelist object itself (no ok field); only POST carries ok.
+  const wlFailedGet = (res) => !res || res.ok === false;
+
+  const WL_SIMPLE_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
+  const wlNormalizeId = (raw) => {
+    if (typeof raw === 'number') {
+      return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+    }
+    if (typeof raw !== 'string') return null;
+    const s = raw.trim();
+    if (!WL_SIMPLE_DECIMAL.test(s)) return null;
+    const n = Number(s);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+
+  const wlParseGroupsField = (value) => {
+    const parts = String(value == null ? '' : value).split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
+    const ids = [];
+    const bad = [];
+    for (const p of parts) {
+      const n = wlNormalizeId(p);
+      if (n === null) bad.push(p);
+      else if (!ids.includes(n)) ids.push(n);
+    }
+    return { ids, bad };
+  };
+
+  const wlNormalizeIdList = (value) => {
+    if (!Array.isArray(value)) return null;
+    const ids = [];
+    for (const raw of value) {
+      const n = wlNormalizeId(raw);
+      if (n === null) return null;
+      if (!ids.includes(n)) ids.push(n);
+    }
+    return ids;
+  };
+
+  const wlSameIdList = (actual, expected) => {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+    return expected.every((id, i) => actual[i] === id);
+  };
+
+  const wlNormalizeOwner = (raw) => {
+    if (raw == null) return '';
+    if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
+    if (typeof raw !== 'string') return null;
+    if (!raw.trim()) return '';
+    const n = wlNormalizeId(raw);
+    return n === null ? null : String(n);
+  };
+
+  // Actual /api/whitelist shape: ids are decimal strings; numbers and mixed lists are accepted too.
+  const wlReadWhitelist = async () => {
+    const r = await api('/api/whitelist');
+    if (wlFailedGet(r) || !r || typeof r !== 'object') return { error: '无法读取当前白名单' };
+    if (!r.allow || !r.deny) return { error: '读取到的白名单缺少允许/拒绝字段' };
+    const allowGroups = wlNormalizeIdList(r.allow.groups);
+    if (allowGroups === null) return { error: '允许的群号格式异常' };
+    const allowPrivate = wlNormalizeIdList(r.allow.private);
+    if (allowPrivate === null) return { error: '允许的私聊 QQ 格式异常' };
+    const denyGroups = wlNormalizeIdList(r.deny.groups);
+    if (denyGroups === null) return { error: '拒绝的群号格式异常' };
+    const denyPrivate = wlNormalizeIdList(r.deny.private);
+    if (denyPrivate === null) return { error: '拒绝的私聊 QQ 格式异常' };
+    const ownerQQ = wlNormalizeOwner(r.ownerQQ);
+    if (ownerQQ === null) return { error: '管理员 QQ 格式异常' };
+    return { allowGroups, allowPrivate, denyGroups, denyPrivate, ownerQQ };
+  };
+
+  let wlBusyOp = null;
+  const wlAcquire = (op) => {
+    if (wlBusyOp !== null) return false;
+    wlBusyOp = op;
+    wlSetBusy(true);
+    return true;
+  };
+  const wlRelease = () => {
+    wlBusyOp = null;
+    wlSetBusy(false);
+  };
+
+  const wlRunQuick = async (mode) => {
+    if (!wlAcquire('quick')) {
+      wlSetStatus('wlQuickStatus', '另一个操作尚未完成，请稍候…', 'pending');
+      return;
+    }
+    const label = mode === 'add' ? '添加' : '移除';
+    try {
+      const id = wlNormalizeId(wlEl('wlQuickGroup').value);
+      if (id === null) {
+        wlSetStatus('wlQuickStatus', '群号无效：请输入正整数（仅数字，安全整数范围内）的群号，未做任何修改。', 'error');
+        return;
+      }
+      wlSetStatus('wlQuickStatus', '正在读取最新白名单…', 'pending');
+      const current = await wlReadWhitelist();
+      if (current.error) {
+        wlSetStatus('wlQuickStatus', label + '失败：' + current.error + '，未做任何修改。', 'error');
+        return;
+      }
+      const groups = current.allowGroups;
+      const exists = groups.includes(id);
+      if (mode === 'add' && exists) {
+        wlSetStatus('wlQuickStatus', '群号 ' + id + ' 已在允许列表中，未写入。', 'info');
+        return;
+      }
+      if (mode === 'remove' && !exists) {
+        wlSetStatus('wlQuickStatus', '群号 ' + id + ' 不在允许列表中，未写入。', 'info');
+        return;
+      }
+
+      wlSetStatus('wlQuickStatus', '正在' + label + '…', 'pending');
+      const r = await api('/api/whitelist', 'POST', { groupChange: {action: mode, id} });
+      if (wlFail(r)) {
+        wlSetStatus('wlQuickStatus', label + '失败：' + (r && r.error ? r.error : '写入失败') + '；保存状态未确认。', 'error');
+        return;
+      }
+      wlSetStatus('wlQuickStatus', '正在回读校验…', 'pending');
+      const readback = await wlReadWhitelist();
+      if (!readback.error) await refreshWhitelist();
+      if (readback.error) {
+        wlSetStatus('wlQuickStatus', label + '结果未确认：保存后回读失败（' + readback.error + '），无法确认是否已生效；请刷新页面确认。', 'error');
+        return;
+      }
+      if (readback.allowGroups.includes(id) !== (mode === 'add')) {
+        wlSetStatus('wlQuickStatus', label + '结果未确认：回读的允许群号与预期不一致（可能已被外部修改），未自动覆盖；请刷新确认。', 'error');
+        return;
+      }
+      wlSetStatus('wlQuickStatus', (mode === 'add' ? '已添加群号 ' : '已移除群号 ') + id + '，已保存并立即生效，无需重启。', 'success');
+    } catch (e) {
+      wlSetStatus('wlQuickStatus', label + '失败：请求异常（' + (e && e.message ? e.message : String(e)) + '）；保存状态未确认。', 'error');
+    } finally {
+      wlRelease();
+    }
+  };
+
+  wlEl('wlQuickAdd').addEventListener('click', () => wlRunQuick('add'));
+  wlEl('wlQuickRemove').addEventListener('click', () => wlRunQuick('remove'));
+
+  const wlSave = async () => {
+    if (!wlAcquire('save')) {
+      wlSetStatus('wlSaveStatus', '另一个操作尚未完成，请稍候…', 'pending');
+      return;
+    }
+    try {
+      const groups = wlParseGroupsField(wlEl('wlGroups').value);
+      if (groups.bad.length) {
+        wlSetStatus('wlSaveStatus', '保存失败：允许的群号中存在无效 ID（' + groups.bad.slice(0, 5).join(', ') + (groups.bad.length > 5 ? ' …' : '') + '），仅允许安全整数范围内的正整数；未提交任何修改。', 'error');
+        return;
+      }
+      const priv = wlParseGroupsField(wlEl('wlPrivate').value);
+      const denyG = wlParseGroupsField(wlEl('dnGroups').value);
+      const denyP = wlParseGroupsField(wlEl('dnPrivate').value);
+      if (priv.bad.length) {
+        wlSetStatus('wlSaveStatus', '保存失败：允许的私聊 QQ 中存在无效 ID（' + priv.bad.slice(0, 5).join(', ') + '），未提交任何修改。', 'error');
+        return;
+      }
+      if (denyG.bad.length) {
+        wlSetStatus('wlSaveStatus', '保存失败：拒绝的群号中存在无效 ID（' + denyG.bad.slice(0, 5).join(', ') + '），未提交任何修改。', 'error');
+        return;
+      }
+      if (denyP.bad.length) {
+        wlSetStatus('wlSaveStatus', '保存失败：拒绝的私聊 QQ 中存在无效 ID（' + denyP.bad.slice(0, 5).join(', ') + '），未提交任何修改。', 'error');
+        return;
+      }
+      const ownerQQ = wlEl('ownerQQ').value.trim();
+      const normalizedOwner = ownerQQ ? wlNormalizeId(ownerQQ) : null;
+      if (ownerQQ && normalizedOwner === null) {
+        wlSetStatus('wlSaveStatus', '保存失败：管理员 QQ 无效（仅允许正整数），未提交任何修改。', 'error');
+        return;
+      }
+      if (!whitelistRevisionAtLoad) {
+        wlSetStatus('wlSaveStatus', '请先刷新页面读取当前名单，再保存。', 'error');
+        return;
+      }
+      const expectedOwner = normalizedOwner === null ? '' : String(normalizedOwner);
+      wlSetStatus('wlSaveStatus', '正在保存…', 'pending');
+      const r = await api('/api/whitelist', 'POST', {
+        expectedRevision: whitelistRevisionAtLoad,
+        allow: { private: priv.ids, groups: groups.ids },
+        deny: { private: denyP.ids, groups: denyG.ids },
+        ownerQQ
+      });
+      if (wlFail(r)) {
+        wlSetStatus('wlSaveStatus', '保存失败：' + (r && r.error ? r.error : '写入失败') + '；保存状态未确认。', 'error');
+        return;
+      }
+      wlSetStatus('wlSaveStatus', '正在回读校验…', 'pending');
+      const readback = await wlReadWhitelist();
+      if (!readback.error) await refreshWhitelist();
+      if (readback.error) {
+        wlSetStatus('wlSaveStatus', '保存结果未确认：保存后回读失败（' + readback.error + '），无法确认白名单是否已按预期生效；请刷新页面确认。', 'error');
+        return;
+      }
+      const mismatched = [];
+      if (!wlSameIdList(readback.allowGroups, groups.ids)) mismatched.push('允许的群号');
+      if (!wlSameIdList(readback.allowPrivate, priv.ids)) mismatched.push('允许的私聊 QQ');
+      if (!wlSameIdList(readback.denyGroups, denyG.ids)) mismatched.push('拒绝的群号');
+      if (!wlSameIdList(readback.denyPrivate, denyP.ids)) mismatched.push('拒绝的私聊 QQ');
+      if (readback.ownerQQ !== expectedOwner) mismatched.push('管理员 QQ');
+      if (mismatched.length) {
+        wlSetStatus('wlSaveStatus', '保存结果未确认：回读的' + mismatched.join('、') + '与提交内容不一致（可能已被外部修改），未自动覆盖；请刷新确认。', 'error');
+        return;
+      }
+      if (typeof refresh === 'function') refresh();
+      wlSetStatus('wlSaveStatus', '白名单已保存并立即生效，无需重启。', 'success');
+    } catch (e) {
+      wlSetStatus('wlSaveStatus', '保存失败：请求异常（' + (e && e.message ? e.message : String(e)) + '）；保存状态未确认。', 'error');
+    } finally {
+      wlRelease();
+    }
+  };
+  document.getElementById('wlSave').addEventListener('click', () => { wlSave(); });
+})();
 document.getElementById('tsSend').addEventListener('click', async () => {
   const r = await api('/api/test-send', 'POST', {
     kind: document.getElementById('tsKind').value,

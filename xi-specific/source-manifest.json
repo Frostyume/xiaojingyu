@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1081107,
-      "sha256": "59848b60ad7f6c7e59c35559a143521a79384c0deef50345a710867ab23cc792"
+      "bytes": 1082575,
+      "sha256": "45aaedb6dcc8bacfe99d454ac40b51ef5846b2aaf6550cfbe7a696dc7ab655bb"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1421,8 +1421,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/web/deck.html",
-      "bytes": 390442,
-      "sha256": "511ad2605cc4104e86d9f8a35794f62524e6a40e7080c814c3b04be26fee9e70"
+      "bytes": 401334,
+      "sha256": "5cc505827a4686181e34b1155882abec4edb9e73e18a445e4ae7e0e428a293a6"
     },
     {
       "path": "migration/xi-a3/upstream/web/live.html",

@@ -350,6 +350,13 @@ const readJsonSafe = coreReadJsonSafe;
  * 所以：不是普通对象就抛错，让调用方的 try/catch 返回 500（与各端点注释里
  * "配置文件损坏时直接 500，绝不回写" 的既有约定一致）。
  */
+function whitelistRevision(settings) {
+  const fields = [settings.allow?.groups, settings.allow?.private, settings.deny?.groups, settings.deny?.private];
+  const values = fields.map(list => (list ?? []).map(String));
+  values.push(String(settings.ownerQQ ?? ''));
+  return crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+
 function readConfigObject(file) {
   const parsed = readJsonSafe(file, null, true);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -8285,7 +8292,7 @@ export async function main(options = {}) {
         }
         // ── 白名单可视化编辑（写 config.json + 热更新内存） ───────────────────
         if (req.method === 'GET' && url.pathname === '/api/whitelist') {
-          sendJson({ allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
+          sendJson({ revision: whitelistRevision(cfg), allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/whitelist') {
@@ -8294,9 +8301,29 @@ export async function main(options = {}) {
           const configFile = CONFIG_FILE;
           // fail-fast：配置文件损坏时直接 500，绝不回写，避免把整个配置清成只剩 allow/deny/ownerQQ
           const file = readConfigObject(configFile);
+          if (Object.hasOwn(body, 'expectedRevision') && body.expectedRevision !== whitelistRevision(file)) {
+            sendJson({ok:false,error:'名单已被其他页面修改，请刷新后再保存。'},409);
+            return;
+          }
+          let groups = toNum(body.allow?.groups) ?? (file.allow?.groups ?? []);
+          if (Object.hasOwn(body, 'groupChange')) {
+            const change = body.groupChange;
+            if (!change || !['add','remove'].includes(change.action) ||
+                !Number.isSafeInteger(change.id) || change.id <= 0 || Object.keys(body).length !== 1) {
+              sendJson({ok:false,error:'无效的群名单操作'},400);
+              return;
+            }
+            const current = file.allow?.groups ?? [];
+            const includes = current.some(value => String(value) === String(change.id));
+            if (includes === (change.action === 'add')) {
+              sendJson({ok:true,changed:false});
+              return;
+            }
+            groups = change.action === 'add' ? [...current, change.id] : current.filter(value => String(value) !== String(change.id));
+          }
           const allow = {
             private: toNum(body.allow?.private) ?? (file.allow?.private ?? []),
-            groups: toNum(body.allow?.groups) ?? (file.allow?.groups ?? [])
+            groups
           };
           const deny = {
             private: toNum(body.deny?.private) ?? (file.deny?.private ?? []),
