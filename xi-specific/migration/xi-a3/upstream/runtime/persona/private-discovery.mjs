@@ -132,7 +132,12 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
          n.topics[0]===n.evidence && /^\p{Script=Han}$/u.test(n.evidence))) &&
       (String(n.title).includes(n.evidence)||String(n.summary||'').includes(n.evidence)));
   let selfChosen = null;
-  const keptUrls = new Set(readings.filter(note => note.ownerOffer === 'keep').map(note => normalizedDiscoveryUrl(note.url)));
+  const lastKeptAt = new Map();
+  for (const note of readings) {
+    if (note.ownerOffer !== 'keep') continue;
+    const url = normalizedDiscoveryUrl(note.url);
+    lastKeptAt.set(url, Math.max(lastKeptAt.get(url) ?? 0, note.at));
+  }
   for (const item of [...readings, ...(fresh && Array.isArray(cache.candidates)?cache.candidates:[])]) {
     if (!item?.title || !item.source || !/^https?:\/\//i.test(item.url) || item.url.length > 512) continue;
     const isReading = readings.includes(item);
@@ -181,7 +186,10 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
     if (isReading && item.evidence.length < 2 && basis !== 'self-chosen') continue;
     if (!topic) continue;
     const canonical = normalizedDiscoveryUrl(item.url);
-    if (!canonical || keptUrls.has(canonical)) continue;
+    if (!canonical) continue;
+    const heldAt = lastKeptAt.get(canonical);
+    if (heldAt !== undefined && !(ownerAudience && isReading && item.ownerOffer === 'consider-owner' &&
+        item.at > heldAt && quote && typeof item.reaction === 'string' && item.reaction.trim())) continue;
     const hash=value=>createHash('sha256').update(value).digest('hex');
     const id=hash(canonical);
     if ((state.privateDiscoverySeen || []).includes(hash(item.url))) continue;

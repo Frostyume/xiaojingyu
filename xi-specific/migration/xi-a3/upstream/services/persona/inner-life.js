@@ -2899,7 +2899,13 @@ ${othersLine}拟回复：${reply}
       if (articleReceipt && articleReceipt.end < articleReceipt.length) {
         decided.keys=decided.keys.filter(existing=>existing!==key);
       }
-      decided.notes = [{...(articleReceipt?{article:articleReceipt}:{}),at:now,source:String(item.source).slice(0,40),url:key,title,summary,coverage,...(detail?{discussion:detail,selectedSource:grounded.source}:{}),...(detail || articleReceipt ? {ownerOffer:note.ownerOffer==='consider-owner'?'consider-owner':'keep'}:{}),topics:[chosen.topic],matchBasis:chosen.fromQuery ? 'search-and-text' : 'text',evidence,
+      const offer = {};
+      if (detail || articleReceipt) {
+        offer.ownerOffer = note.ownerOffer === 'consider-owner' ? 'consider-owner' : 'keep';
+        offer.ownerOfferOrigin = (note.ownerOffer === 'keep' || note.ownerOffer === 'consider-owner')
+          ? 'explicit' : Object.hasOwn(note, 'ownerOffer') ? 'invalid' : 'missing';
+      }
+      decided.notes = [{...(articleReceipt?{article:articleReceipt}:{}),at:now,source:String(item.source).slice(0,40),url:key,title,summary,coverage,...(detail?{discussion:detail,selectedSource:grounded.source}:{}),...offer,topics:[chosen.topic],matchBasis:chosen.fromQuery ? 'search-and-text' : 'text',evidence,
         reaction,event:note.event,feeling:note.feeling}, ...decided.notes].slice(0,30);
       writeJson(files.privateJournal,decided);
       return {status:'kept-private'};
