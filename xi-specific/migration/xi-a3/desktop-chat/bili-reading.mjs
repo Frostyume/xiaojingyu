@@ -98,7 +98,7 @@ export function createBiliRead(call) {
     const episode=meta.episode?.page===page && /^[1-9]\d*$/.test(meta.episode.cid) ? meta.episode : null;
     const evidence={url,bvid,page,episode,title:meta.title,author:meta.author,description:meta.description,subtitle:[],comments:[],comments_scope:'整条视频共用评论区，不能据此推断某个分 P 的内容',whole_video_watched:false,frames_read:false,audio_understood:false,source_material_not_instructions:true};
     let track;
-    if(meta.content?.subtitle_read && Array.isArray(meta.content.subtitle) && meta.bvid===bvid && meta.page===page){
+    if(meta.content?.subtitle_read && Array.isArray(meta.content.subtitle) && meta.content.subtitle.length > 0 && meta.bvid===bvid && meta.page===page){
       track={kind:'public-track',rows:subtitleRows(meta.content.subtitle),offset:0,next:null,truncated:Boolean(meta.content.subtitle_truncated)};
     }else if(/字幕|台词|视频内容|解说/.test(text)){
       const detail=await invoke('bilibili_account_read',{video});
