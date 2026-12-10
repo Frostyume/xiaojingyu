@@ -1574,9 +1574,19 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
     });
     // 娱乐内容通常分数更高；给 S16 至少留一个前排位置，否则主动分享永远轮不到赛果。
     if (s16Items.length && !ranked.some((item) => item.source === 's16')) {
-      const best = s16Items[0];
-      ranked.splice(Math.min(2, ranked.length), 0, { ...best, score: 0.9 });
-      if (ranked.length > maxCandidates) ranked.length = maxCandidates;
+      const occupied = new Set([...cs.seen, ...ranked].map(candidateUrlKey));
+      const best = s16Items.find(item => {
+        const key = candidateUrlKey(item);
+        return key && !occupied.has(key);
+      });
+      if (best) {
+        const interest = ranked.find(item => item.searchTopics?.some(topic => privateDiscoveryMatch(item, topic)));
+        const replaceAt = ranked.findLastIndex(item => item !== interest);
+        if (ranked.length < maxCandidates || replaceAt >= 0) {
+          if (ranked.length >= maxCandidates) ranked.splice(replaceAt, 1);
+          ranked.splice(Math.min(2, ranked.length), 0, { ...best, score: 0.9 });
+        }
+      }
     }
     cs.candidates = ranked;
     cs.s16Candidates = s16Items;

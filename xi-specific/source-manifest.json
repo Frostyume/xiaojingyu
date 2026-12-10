@@ -1216,8 +1216,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 240352,
-      "sha256": "d69144a41fd987871d66f1abda02a554bab55797a142a1bc59d5faf3b20669e8"
+      "bytes": 240833,
+      "sha256": "f0c990215de28c575584a9d9e4c6979e62f1be9d9c406c3c2a4ab48aeb9323dd"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
