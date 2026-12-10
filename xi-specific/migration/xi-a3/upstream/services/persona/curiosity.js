@@ -327,6 +327,27 @@ function discoveryMatch(item, topic) {
 }
 
 export function privateDiscoveryMatch(item, topic) {
+  // Keep the subject of an observation interest intact when ICU splits a noun
+  // into single Han characters. Require corroboration for each part of it.
+  if (typeof topic === 'string' && /^[\p{Script=Han}]{2,12}观察$/u.test(topic) && item?.searchTopics?.includes(topic)) {
+    const subject = topic.slice(0, -2);
+    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 200) : '';
+    if (!title || /^https?:\/\//iu.test(title)) return null;
+    const anchors = [];
+    let singles = '';
+    for (const { segment } of discoveryWords.segment(subject)) {
+      if ([...segment].length === 1) { singles += segment; continue; }
+      if (singles) anchors.push(singles);
+      singles = '';
+      anchors.push(segment);
+    }
+    if (singles) anchors.push(singles);
+    if (anchors.every(word => word.length >= 2) && anchors.some(word => !broadWords.has(word))) {
+      const passages = [title, ...String(item.summary || '').slice(0, 300).split(/[。！？!?；;]/u)];
+      return passages.some(text => anchors.every(word => text.includes(word)))
+        ? { topic, anchors, fromQuery: true } : null;
+    }
+  }
   const match = discoveryMatch(item, topic);
   if (match) return match;
   // A short interest needs both its own search provenance and a literal title word.
