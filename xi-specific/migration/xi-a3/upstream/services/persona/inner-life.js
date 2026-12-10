@@ -1615,10 +1615,12 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
     cs.fetchedAt = Date.now();
     cs.lastError = [...res.errors, ...searched.errors].join(' | ').slice(0, 500);
     const maxCandidates = Number(il.curiosity.maxCandidates) || DEFAULTS.curiosity.maxCandidates;
+    const privateDecisions = new Set(privateJournal().keys);
     const ranked = rankCandidates({
       items: [...res.items, ...searched.items, ...s16Items],
       persona: loadPersona(),
       seen: cs.seen,
+      privateDecisions,
       max: maxCandidates
     });
     // 娱乐内容通常分数更高；给 S16 至少留一个前排位置，否则主动分享永远轮不到赛果。
@@ -1629,7 +1631,9 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
         return key && !occupied.has(key);
       });
       if (best) {
-        const interest = ranked.find(item => item.searchTopics?.some(topic => privateDiscoveryMatch(item, topic)));
+        const matchesInterest = item => item.searchTopics?.some(topic => privateDiscoveryMatch(item, topic));
+        const interest = ranked.find(item => !privateDecisions.has(candidateUrlKey(item)) && matchesInterest(item))
+          ?? ranked.find(matchesInterest);
         const replaceAt = ranked.findLastIndex(item => item !== interest);
         if (ranked.length < maxCandidates || replaceAt >= 0) {
           if (ranked.length >= maxCandidates) ranked.splice(replaceAt, 1);

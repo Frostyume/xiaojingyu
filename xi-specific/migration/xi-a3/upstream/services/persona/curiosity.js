@@ -392,7 +392,7 @@ function interestScore(item, persona) {
  * 过滤已看过的、按兴趣/新鲜度/热度排序。
  * seen: [{ url, title, at }]
  */
-export function rankCandidates({ items = [], persona = null, seen = [], max = 12, now = Date.now() } = {}) {
+export function rankCandidates({ items = [], persona = null, seen = [], privateDecisions = [], max = 12, now = Date.now() } = {}) {
   const seenUrls = new Set();
   const seenTitles = [];
   for (const entry of Array.isArray(seen) ? seen : []) {
@@ -448,7 +448,10 @@ export function rankCandidates({ items = [], persona = null, seen = [], max = 12
 
   accepted.sort((a, b) => b.score - a.score);
   const top = accepted.slice(0, Math.max(1, max));
-  const targetedItem = accepted.find(row=>row.searchTopics.some(topic=>privateDiscoveryMatch(row,topic)));
+  const decided = new Set(privateDecisions);
+  const matchesInterest = row => row.searchTopics.some(topic => privateDiscoveryMatch(row, topic));
+  const targetedItem = accepted.find(row => !decided.has(candidateUrlKey(row)) && matchesInterest(row))
+    ?? accepted.find(matchesInterest);
   if (targetedItem && !top.includes(targetedItem)) top[top.length-1]=targetedItem;
   return top;
 }
