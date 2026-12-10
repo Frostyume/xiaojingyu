@@ -23,7 +23,7 @@ import { createTurnCollector } from '../../channels/dsh/client.js';
 import { defaultPersonaState, normalizePersonaState, applyReflection, applyReflectionV3, applyMoodNudge, renderPersonaStateBlock, describePersonaState, MOOD_V3_DEFAULTS, targetEnergyAt, moodTierLabel } from './persona-state.js';
 import { appendMoodHistory, readMoodHistory, summarizeMoodHistory } from '../../runtime/persona/mood-history.js';
 import { derivePersonaMode, renderPersonaMode } from '../../runtime/persona/persona-mode.js';
-import { collectCandidates, rankCandidates, formatCandidatesForPrompt, extractUrls, candidateUrlKey, privateDiscoveryMatch } from './curiosity.js';
+import { collectCandidates, rankCandidates, formatCandidatesForPrompt, extractUrls, candidateUrlKey, privateDiscoveryMatch, titleSimilarity } from './curiosity.js';
 import { classifyCoverSource } from './resolve-cover.mjs';
 import { webSearch } from '../social/web-search.js';
 import { safeFetch, safeFetchBuffer } from '../social/safe-fetch.js';
@@ -115,6 +115,35 @@ function rand(min, max) {
   return Math.floor(a + Math.random() * (b - a));
 }
 
+
+
+export function summarizeInterestSearch(items, seen, ranked) {
+  const seenUrls = new Set(seen.map(candidateUrlKey).filter(Boolean));
+  const retained = new Set(ranked
+    .filter(item => item.searchTopics?.some(topic => privateDiscoveryMatch(item, topic)))
+    .map(candidateUrlKey).filter(Boolean));
+  const matches = new Set();
+  const report = {
+    results: items.length, noMatch: 0, missingUrl: 0, repeatedMatchingUrl: 0,
+    previouslyReadUrl: 0, previouslyReadTitle: 0, matchingUrlsInPool: 0,
+    otherFiltered: 0, finalInterestUrls: retained.size
+  };
+  for (const hit of items) {
+    const url = candidateUrlKey(hit);
+    if (!hit.searchTopics?.some(topic => privateDiscoveryMatch(hit, topic))) {
+      report.noMatch++;
+      continue;
+    }
+    if (!url) { report.missingUrl++; continue; }
+    if (matches.has(url)) { report.repeatedMatchingUrl++; continue; }
+    matches.add(url);
+    if (retained.has(url)) report.matchingUrlsInPool++;
+    else if (seenUrls.has(url)) report.previouslyReadUrl++;
+    else if (seen.some(entry => entry.title && titleSimilarity(entry.title, hit.title) >= 0.82)) report.previouslyReadTitle++;
+    else report.otherFiltered++;
+  }
+  return report;
+}
 export function createInnerLife(deps) {
   const postQzone = deps.postQzone ?? defaultPostQzone;
   const {
@@ -1608,6 +1637,7 @@ ${SHARE_VOICE_BLOCK}${timeBlock}${toneBlock}\n【候选见闻】\n${formatCandid
         }
       }
     }
+    log("[inner] interest-search counts " + JSON.stringify(summarizeInterestSearch(searched.items, cs.seen, ranked)));
     cs.candidates = ranked;
     cs.s16Candidates = s16Items;
     saveCuriosity(cs);
