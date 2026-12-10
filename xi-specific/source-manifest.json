@@ -1216,13 +1216,13 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/curiosity.js",
-      "bytes": 19292,
-      "sha256": "88c0f1f7dff641844d3310f5f63d8da76e90af3e83531bdb29b7a8fde95951b6"
+      "bytes": 19311,
+      "sha256": "65de590ce8117ef66e8e9f3d53215a7bf33922b6dfde007f8e370c1ddba82942"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 244984,
-      "sha256": "14a15384c265191e09fc7776c5fe7cf23f07fbdddcb811d34f9df391970bc06d"
+      "bytes": 245144,
+      "sha256": "cf477c028d5aaf5050d470d8ade1a68f5f9084802790d38d386fc2307a491aac"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",

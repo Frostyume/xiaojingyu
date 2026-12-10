@@ -2936,7 +2936,8 @@ ${othersLine}拟回复：${reply}
           for (const anchor of match.anchors) {
             const word = Array.from(segmenter.segment(passage)).find(part => part.segment.toLowerCase() === anchor);
             // Compact Han names may match literally when ICU splits each character.
-            const literal = anchor === chosen.topic && /^[\p{Script=Han}]{2,4}$/u.test(anchor) &&
+            const observationAnchor = match.fromQuery && chosen.topic.endsWith('观察') && chosen.topic.slice(0, -2).includes(anchor);
+            const literal = (anchor === chosen.topic || observationAnchor) && /^[\p{Script=Han}]{2,12}$/u.test(anchor) &&
               Array.from(segmenter.segment(anchor)).every(part => part.segment.length === 1);
             const at = word?.index ?? (literal ? passage.indexOf(anchor) : -1);
             if (at < 0) continue;

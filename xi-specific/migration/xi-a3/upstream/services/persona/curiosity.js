@@ -343,7 +343,7 @@ export function privateDiscoveryMatch(item, topic) {
     }
     if (singles) anchors.push(singles);
     if (anchors.every(word => word.length >= 2) && anchors.some(word => !broadWords.has(word))) {
-      const passages = [title, ...String(item.summary || '').slice(0, 300).split(/[。！？!?；;]/u)];
+      const passages = [title, String(item.summary || '').slice(0, 300)].flatMap(text => text.split(/[。！？!?；;]/u));
       return passages.some(text => anchors.every(word => text.includes(word)))
         ? { topic, anchors, fromQuery: true } : null;
     }
