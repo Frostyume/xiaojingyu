@@ -45,6 +45,9 @@ export function createTiebaReading(call) {
     }
     evidence.comments = rows.filter(row => row.floor > (previousLast ?? 0))
       .map(({ floor, author, content }) => ({ floor, author, content }));
+    const opening = page === 1 ? evidence.comments.find(row => row.floor === 1) : null;
+    if (opening?.author) evidence.thread_opener = {author:opening.author, floor:1, page:1};
+    else if (page > 1 && prior?.thread_opener) evidence.thread_opener = prior.thread_opener;
     evidence.note = '仅当前页可见楼层。作者是该楼发言人；没有明确引用时不能推断回复对象。';
     return evidence;
   };
