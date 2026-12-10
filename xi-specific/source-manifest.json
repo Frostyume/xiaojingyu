@@ -756,8 +756,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/app/whale.js",
-      "bytes": 1081104,
-      "sha256": "d8246c9171df8f5280f9be96fae01daf5b5b2b670531c5a5407d9f9297676e11"
+      "bytes": 1081107,
+      "sha256": "59848b60ad7f6c7e59c35559a143521a79384c0deef50345a710867ab23cc792"
     },
     {
       "path": "migration/xi-a3/upstream/channels/dsh/client.js",
@@ -1210,14 +1210,19 @@
       "sha256": "d57e683baf1af74804b7fe9a3cf30860e18a400417025c0054d242800c90835b"
     },
     {
+      "path": "migration/xi-a3/upstream/services/persona/article-learning.mjs",
+      "bytes": 1792,
+      "sha256": "d1397d512a2d7e839b9593a85d355368ba50d040a7f1974dd586a68ad44e145d"
+    },
+    {
       "path": "migration/xi-a3/upstream/services/persona/curiosity.js",
       "bytes": 18159,
       "sha256": "4a22180bea523656bef9b067f08f990f5618fc29b2c88a3298dbb71805dfcd35"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/inner-life.js",
-      "bytes": 240833,
-      "sha256": "f0c990215de28c575584a9d9e4c6979e62f1be9d9c406c3c2a4ab48aeb9323dd"
+      "bytes": 243653,
+      "sha256": "0e597537cca9504914ba7f7b0b4167d8cfc1294eba16afbb659a6c4d73a2d960"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/persona-state.js",
@@ -1253,6 +1258,16 @@
       "path": "migration/xi-a3/upstream/services/persona/role-card.js",
       "bytes": 4441,
       "sha256": "36cc35167bccdb811246345e21858f9b43543e8c26f13f80d2305393fe1967e9"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/persona/scoped-sources.mjs",
+      "bytes": 2460,
+      "sha256": "2638c7e49a6a7c34942d5f8edd6d5ab36a6e82f18b96bc5564eaf51d534da70e"
+    },
+    {
+      "path": "migration/xi-a3/upstream/services/persona/shared-mood-input.mjs",
+      "bytes": 1270,
+      "sha256": "2483f6cc3c568309cf58ceec38c1183ddfe546d3c9d8d4c7e758f90616f0c73d"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/simulation-wait.js",

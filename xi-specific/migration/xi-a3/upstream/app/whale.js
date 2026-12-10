@@ -16362,7 +16362,7 @@ export async function main(options = {}) {
       roleUpdateLine = `【角色卡已更新】这是当前最新完整角色卡（优先于上下文里旧的角色卡）。\n${xiLayers ? xiLayers.styleReset : '【风格重置】从这条起，之前偏冷、偏硬的说话惯性作废；按新卡的语气，先软后硬，被夸/被哄时先接住好意。'}\n\n${roleSnapshot.card}\n\n`;
     }
     const identityLine = selfIdentityText();
-    const personaText = innerLife?.personaBlock?.() || '';
+    const personaText = innerLife?.personaBlock?.(key) || '';
     const personaLine = personaText ? `${personaText}\n\n` : '';
     const tokenLine = `【会话令牌】${st.agentToken}（调用仿真状态工具时请在参数中带上此令牌）\n\n`;
     const memoryText = formatMemory(st);
