@@ -127,7 +127,9 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
     }
   }
   const readings = notes.filter(n => n && n.at > 0 && n.at <= now && now-n.at<=48*HOUR &&
-      typeof n.title==='string' && typeof n.url==='string' && Array.isArray(n.topics) && typeof n.evidence==='string' && n.evidence.length>=2 &&
+      typeof n.title==='string' && typeof n.url==='string' && Array.isArray(n.topics) && typeof n.evidence==='string' && (n.evidence.length>=2 ||
+        (ownerAudience && n.matchBasis==='search-and-text' && n.topics.length===1 &&
+         n.topics[0]===n.evidence && /^\p{Script=Han}$/u.test(n.evidence))) &&
       (String(n.title).includes(n.evidence)||String(n.summary||'').includes(n.evidence)));
   let selfChosen = null;
   const keptUrls = new Set(readings.filter(note => note.ownerOffer === 'keep').map(note => normalizedDiscoveryUrl(note.url)));
@@ -172,9 +174,11 @@ export function choosePrivateDiscovery(key, state, cache, now, notes = [], owner
     }
     if (!topic && ownerAudience && isReading && quote && item.ownerOffer==='consider-owner' &&
         typeof item.reaction==='string' && item.reaction.trim()) {
-      topic=item.topics.find(t=>typeof t==='string' && t.length>=2 && relevant(t));
+      topic=item.topics.find(t=>typeof t==='string' && (t.length>=2 ||
+        (item.matchBasis==='search-and-text' && item.topics.length===1 && /^\p{Script=Han}$/u.test(t))) && relevant(t));
       basis='self-chosen';
     }
+    if (isReading && item.evidence.length < 2 && basis !== 'self-chosen') continue;
     if (!topic) continue;
     const canonical = normalizedDiscoveryUrl(item.url);
     if (!canonical || keptUrls.has(canonical)) continue;
