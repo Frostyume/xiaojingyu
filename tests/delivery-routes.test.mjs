@@ -7026,7 +7026,8 @@ test('ordered inbox: releasing a live head promptly drains only its followers an
   const { h } = await fixture(t, {
     setTimeout(fn, ms) {
       if (ms === 50) { rapid.push(fn); return { unref() {} }; }
-      const timer = setTimeout(fn, ms).unref();
+      // Keep awaited delays alive even when this is the only active fixture.
+      const timer = setTimeout(fn, ms);
       timers.push(timer);
       return timer;
     }

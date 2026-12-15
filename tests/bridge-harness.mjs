@@ -93,6 +93,8 @@ import * as outerWorldSubtitle from '../services/social/outer-world/media/subtit
 import { workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector } from '../channels/dsh/client.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+// Compile once per test process. All mutable state and paths belong to the fresh VM below.
+let bridgeScript;
 export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {}, guarded = false } = {}) {
   // Restore checks require a canonical directory even when Windows TMP uses an 8.3 alias.
   const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-bridge-')));
@@ -200,7 +202,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     acc.out.push(line);
     return acc;
   }, { out: [], droppingImport: false }).out.join('\n');
-  source = source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(path.join(temp, 'app/whale.js')).href));
+  source = source.replaceAll('import.meta.url', '__fixtureEntryUrl');
   source = source.slice(0, source.indexOf("process.on('SIGINT'"));
   // The fixture mux is a finite async iterable. Never reconnect after its final frame.
   if (!source.includes('      await sleep(retryMs);')) throw new Error('Mux boundary not found');
@@ -292,6 +294,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
   const context = vm.createContext({
+    __fixtureEntryUrl: pathToFileURL(path.join(temp, 'app/whale.js')).href,
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     // 固定桩掉：测试不应该真去 netstat 宿主机。
@@ -386,7 +389,8 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   // should see the same prototypes as real bridge messages, just as in Node.
   const modelViewSource = fs.readFileSync(path.join(root, 'services/social/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData }; })());`, context);
-  vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
+  bridgeScript ??= new vm.Script(source + '\nglobalThis.auditReady = main();');
+  bridgeScript.runInContext(context);
   let bridge;
   try { bridge = await context.auditReady; }
   catch (error) {

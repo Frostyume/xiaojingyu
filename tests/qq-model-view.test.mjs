@@ -157,6 +157,7 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
       'services/social/qq-model-view.js',
       'runtime/kernel/sensitive.js',
       'runtime/kernel/state-file.js',
+      'runtime/kernel/state-acl.mjs',
       'runtime/control/feature-switches.js',
       'runtime/persona/tts-busy-retry.js',
       'runtime/persona/voice-delivery.js',
