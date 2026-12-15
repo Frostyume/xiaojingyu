@@ -94,7 +94,8 @@ import { workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {}, guarded = false } = {}) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-bridge-'));
+  // Restore checks require a canonical directory even when Windows TMP uses an 8.3 alias.
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-bridge-')));
   fs.mkdirSync(path.join(temp, 'src'));
   fs.mkdirSync(path.join(temp, 'state'));
   const mergedConfig = {
