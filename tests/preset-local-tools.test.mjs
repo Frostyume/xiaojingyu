@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
-import { collectDshToolNames as collectDshToolNamesShared } from '../tools/dsh-tool-names.mjs';
+import { compareRestrictedNames, collectDshToolNames as collectDshToolNamesShared } from '../tools/dsh-tool-names.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PRESETS_DIR = path.join(ROOT, 'integrations', 'dsh', 'presets');
@@ -79,6 +79,10 @@ const LOCAL_EXECUTION_TOOLS = [
   'subagent_codex', 'subagent_claude_code',
   'spawn_teammate', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'plugin_manager',
+  // DSH 0.2.1-rc.2: plugin catalog, session history and interactive terminals.
+  'plugin_market',
+  'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
+  'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
 ];
 
@@ -94,11 +98,9 @@ const LOCAL_EXECUTION_TOOLS = [
  * 现在只保留一条实现，两边不可能再漂移。
  */
 function collectDshToolNames() {
-  const { names } = collectDshToolNamesShared();
-  return names.size === 0 ? null : new Set(names.keys());
+  const catalog = collectDshToolNamesShared();
+  return catalog.names.size === 0 ? null : catalog;
 }
-/** 允许出现在名单里、但不属于"本地执行"语义的名字（开发/注入器）。 */
-const DEV_TOOL_PREFIX = /^dev_/;
 
 /** 允许出现的 MCP 命名空间前缀（QQ 动作面）。 */
 const EXPECTED_SAFE_PREFIXES = [
@@ -197,29 +199,40 @@ test('守卫导出的名单与本测试的清单一致（防两份名单各自�
   }
 });
 
-test('守卫名单里的每个名字都是 DSH 真实注册的工具（防拼错假名静默失效）', async (t) => {
+test('DSH catalog checks distinguish optional names from typos and missing core tools', () => {
+  const restricted = ['read', 'terminal_open', 'dsh_snapshot', 'terminal_opne'];
+  const names = new Set(['terminal_open']);
+  const current = compareRestrictedNames(restricted, { version: '0.2.1-rc.2', names });
+  assert.deepEqual(current.unavailable, ['dsh_snapshot']);
+  assert.deepEqual(current.unknown, ['read', 'terminal_opne']);
+  const old = compareRestrictedNames(restricted, { version: '0.2.0-rc.2', names: new Set(['read', 'dsh_snapshot']) });
+  assert.deepEqual(old.unavailable, ['terminal_open']);
+  assert.deepEqual(old.unknown, ['terminal_opne']);
+  assert.deepEqual(compareRestrictedNames(restricted, { names }).unknown, ['read', 'dsh_snapshot', 'terminal_opne']);
+});
+
+test('DSH tool names match the installed catalog or a documented compatibility entry', async (t) => {
   // 为什么必须测：`tools.restrict()` 对未知名字会**抛错**，而守卫逐个 try/catch
   // 只打日志 ⇒ 拼错的名字 = **静默 no-op**。这正是本名单初版的真实缺陷：
   // pwsh_persistent / bash_persistent / cordis / goal_write / goal_read 五个假名
   // 让整批限制悄悄少生效，而套件当时全绿。
   // 找不到 DSH 时必须报 skip（而不是 return 当通过）：干净 clone 里这条用例没执行，
   // 不能和「已核对过工具名」混为一谈。
-  let dshNames = null;
+  let catalog = null;
   try {
-    dshNames = collectDshToolNames();
+    catalog = collectDshToolNames();
   } catch (error) {
     t.skip(`无法定位 DSH 工具包（${error?.message ?? error}）；设 DSH_INSTALL_MODULES 指向 <DSH>/node_modules 可启用`);
     return;
   }
-  if (dshNames === null) {
+  if (catalog === null) {
     t.skip('未找到 DSH 工具包（设 DSH_TOOL_PACKAGES 指向 @deepseek-ai 目录即可启用）');
     return;
   }
   for (const id of SIMULATION_PRESETS) {
     const { dir } = readPreset(id);
     const mod = await import(pathToFileURL(path.join(dir, 'qq-tool-restrict.mjs')).href);
-    const fabricated = mod.RESTRICTED_TOOL_NAMES
-      .filter((n) => !DEV_TOOL_PREFIX.test(n) && !dshNames.has(n));
+    const { unknown: fabricated } = compareRestrictedNames(mod.RESTRICTED_TOOL_NAMES, catalog);
     assert.deepEqual(fabricated, [],
       `${id}: 以下名字在 DSH 已安装的工具包里找不到 ⇒ restrict 会抛错并被吞掉，`
       + `限制静默失效：${fabricated.join(', ')}`);

@@ -19,12 +19,13 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  collectDshToolNames, dshPackagesDir, DANGER_TOOL_RE, SAFE_MODEL_TOOLS, TOOL_NAME_RE,
+  collectDshToolNames, dshPackagesDir, DANGER_TOOL_RE, SAFE_MODEL_TOOLS, compareRestrictedNames,
 } from './dsh-tool-names.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const { names, packages } = collectDshToolNames();
+const catalog = collectDshToolNames();
+const { names, packages } = catalog;
 const guardPath = path.join(ROOT, 'integrations', 'dsh', 'agent-presets', 'qq-tool-restrict.mjs');
 const guard = await import(pathToFileURL(guardPath).href);
 const guarded = new Set(guard.RESTRICTED_TOOL_NAMES);
@@ -36,9 +37,9 @@ console.log(`DSH 包目录：${dshPackagesDir()}`);
 console.log(`扫描包数：${packages.length}；抽到工具名候选：${sorted.length}\n`);
 
 /** ① 守卫名单里的名字必须真实存在，否则 restrict 抛错被吞、限制静默失效。 */
-const fabricated = [...guarded]
-  .filter((n) => TOOL_NAME_RE.test(n) && !n.startsWith('dev_') && !names.has(n));
-console.log('=== ① 守卫名单里、但安装包中找不到的名字（restrict 会抛错并静默失效） ===');
+const { unknown: fabricated, unavailable } = compareRestrictedNames(guarded, catalog);
+if (unavailable.length) console.log('Compatibility entries absent in this version (still denied):', unavailable.join(', '));
+console.log('=== Unknown names in the restriction list ===');
 console.log(fabricated.length ? fabricated.map((n) => `  ${n}`).join('\n') : '  (无)');
 
 /** ② 安装包里有、守卫没覆盖的危险语义名字（可能是新版本新增的能力）。 */

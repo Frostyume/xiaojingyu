@@ -109,7 +109,12 @@ export function collectDshToolNames({ packagesDir, pluginDirs } = {}) {
       }
     }
   }
-  return { names, packages };
+  let version = null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'dsh-web-app', 'package.json'), 'utf8'));
+    if (manifest.name === '@deepseek-ai/dsh-web-app') version = manifest.version ?? null;
+  } catch { /* A partial or unversioned catalog gets strict checks. */ }
+  return { names, packages, version };
 }
 
 /** 便利包装：只要名字集合。 */
@@ -128,3 +133,27 @@ export const DANGER_TOOL_RE = /(pwsh|bash|shell|exec|spawn|process|terminal|pty|
 
 /** 明确无害、允许出现在仿真会话 schema 里的模型侧工具。 */
 export const SAFE_MODEL_TOOLS = new Set(['ask_user_question', 'todo_write']);
+
+// Keep both generations denied at runtime. Only classify an absent name as
+// version-specific for a known catalog. Unknown versions and typos fail closed.
+const optionalByVersion = new Map([
+  ['0.2.1-rc.2', new Set([
+    'dsh_snapshot', 'dsh_rollback', 'incident_resolved', 'subagent_codex', 'subagent_claude_code',
+  ])],
+  ['0.2.0-rc.2', new Set([
+    'plugin_market',
+    'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
+    'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
+  ])],
+]);
+
+export function compareRestrictedNames(restricted, { names, version }) {
+  const unavailable = [], unknown = [];
+  const optional = optionalByVersion.get(version);
+  for (const name of restricted) {
+    if (name.startsWith('dev_') || names.has(name)) continue;
+    if (optional?.has(name)) unavailable.push(name);
+    else unknown.push(name);
+  }
+  return { unavailable, unknown };
+}
