@@ -601,8 +601,8 @@
     },
     {
       "path": "migration/xi-a3/dsh/owned/adapter.mjs",
-      "bytes": 18625,
-      "sha256": "9d4c30dc33ccfd18e174afa0c4059f590fe93ab933a8dc42cf564f3637a820ad"
+      "bytes": 18878,
+      "sha256": "878d4b557e94dd6facb161ba02ee8f2544b3e304b8a8f9d79c081679fe0490c5"
     },
     {
       "path": "migration/xi-a3/dsh/owned/mcp-entry.mjs",
@@ -1236,8 +1236,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/private-discussion.mjs",
-      "bytes": 5865,
-      "sha256": "b93bf9e7afa0841c603def85255af7329f14a69cafda1de42f290a365f5326ed"
+      "bytes": 6157,
+      "sha256": "a1d43c85efe87b6f31d99341ecf35b0fef1bacb320c85ff648f6fab818118bb9"
     },
     {
       "path": "migration/xi-a3/upstream/services/persona/private-reading-recall.mjs",
@@ -1356,8 +1356,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/episodes.js",
-      "bytes": 29762,
-      "sha256": "bc6c47067a7c4ec238ee1fb34894ce5933d6f6b295cdedba2db919c4b7a92892"
+      "bytes": 29825,
+      "sha256": "3424ddfa2256b4c05b15915871c4332db964d42faba76dcc43791a45e8b221de"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/experience.js",
@@ -1396,8 +1396,8 @@
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/reviewed-topics.js",
-      "bytes": 4181,
-      "sha256": "74fac84d7668f5f550325645cfebada8e82b1f71fbfc526aab3f4f6721e86c87"
+      "bytes": 5378,
+      "sha256": "44beb3df5a19fb8a078b8a30502386c05f8bdee6812f494cf106dcdbf211fb26"
     },
     {
       "path": "migration/xi-a3/upstream/vendor-social/services/social/social-context.js",
@@ -1481,8 +1481,8 @@
     },
     {
       "path": "migration/xi-a3/web-runtime/browser/tieba-browser.mjs",
-      "bytes": 43792,
-      "sha256": "6b6939f987545f05db13946b33c7e03a43ba7e63c5e252608ca23e938b2896fd"
+      "bytes": 44622,
+      "sha256": "3ce57ac33dff23fe2b086691c16a26be8a9c54cd8bbfb39178d8a3802bf25a8e"
     },
     {
       "path": "migration/xi-a3/web-runtime/browser/tieba-reply.mjs",

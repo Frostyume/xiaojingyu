@@ -11,7 +11,7 @@
 // 所有入口都不直接 import bridge / relationship-model，调用方传结构化事件即可。
 
 import crypto from 'node:crypto';
-import {reviewTopic} from './reviewed-topics.js';
+import {reviewTopic, upgradeExistingTopicCards} from './reviewed-topics.js';
 import { ensureSocialSchema } from './social-schema.js';
 
 export const EPISODE_LIMITS = Object.freeze({
@@ -298,6 +298,7 @@ export class EpisodeStore {
     this.graph = socialGraph || graph || null;
     this.memoryStrengthEnabled = memoryStrength === true || memoryStrength?.enabled === true;
     ensureEpisodeStrengthSchema(db);
+    upgradeExistingTopicCards(db);
   }
 
   _linkParticipants(episodeId, participants) {

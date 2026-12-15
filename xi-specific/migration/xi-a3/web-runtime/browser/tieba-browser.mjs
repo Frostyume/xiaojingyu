@@ -495,29 +495,43 @@ async function extractPage(page, kind) {
     async function tiebaCollectThreadComments(doc, opts) {
       const maxCount = Number(opts.maxComments) > 0 ? Math.floor(Number(opts.maxComments)) : 0;
       const seen = new Map();
+      const conflicts = new Set();
       const harvest = () => {
         for (const item of doc.querySelectorAll('div.pb-comment-item[data-id]')) {
           const id = item.getAttribute('data-id');
-          if (!id || !/^\d+$/.test(id) || seen.has(id)) continue;
+          if (!id || !/^\d+$/.test(id) || conflicts.has(id)) continue;
           if (tiebaHasLzlAncestor(item)) continue; // 楼中楼不混入顶层
           if (!tiebaIsRendered(item)) continue;
           const contentEl = tiebaFloorContent(item);
           if (!contentEl) continue;
           const content = tiebaVisibleText(contentEl).trim();
           if (!content) continue;
-          seen.set(id, { author: tiebaFloorAuthor(item), content, floor: tiebaFloorNumber(item) });
-          if (maxCount > 0 && seen.size >= maxCount) return true;
+          const author = tiebaFloorAuthor(item), floor = tiebaFloorNumber(item);
+          const previous = seen.get(id);
+          if (previous) {
+            if ((author && previous.author && author !== previous.author) ||
+                (floor != null && previous.floor != null && floor !== previous.floor) ||
+                content !== previous.content) {
+              conflicts.add(id);
+              seen.delete(id);
+            } else {
+              if (!previous.author && author) previous.author = author;
+              if (previous.floor == null && floor != null) previous.floor = floor;
+            }
+          } else if (maxCount <= 0 || seen.size < maxCount) {
+            seen.set(id, {author, content, floor});
+          }
         }
-        return false;
+        return maxCount > 0 && seen.size >= maxCount;
       };
       let capped = harvest();
       const scroller = doc.querySelector('div.thread-container');
-      if (seen.size === 0 && !scroller) return { comments: [], truncated: false, totalReplies: tiebaReportedReplyTotal(doc) }; // 未 hydrate：不滚动
+      if (seen.size === 0 && !scroller && !tiebaFirstFloor(doc)) return { comments: [], truncated: conflicts.size > 0, totalReplies: tiebaReportedReplyTotal(doc) }; // 未 hydrate：不滚动
       if (scroller) {
         // 先回顶，避免一进页就停在中间楼层而漏掉最前几楼
         scroller.scrollTop = 0;
         await new Promise((resolve) => setTimeout(resolve, 200));
-        capped = harvest() || capped;
+        capped = harvest();
       }
       const firstFloor = tiebaFirstFloor(doc);
       let stagnant = 0;
@@ -535,14 +549,15 @@ async function extractPage(page, kind) {
       }
 
       const rows = [...seen.values()];
-      if (firstFloor && !rows.some((row) => row.content === firstFloor.content)) rows.unshift(firstFloor);
+      if (firstFloor && !rows.some((row) => row.floor === 1 && row.content === firstFloor.content && row.author === firstFloor.author)) rows.unshift(firstFloor);
       rows.sort((a, b) => (a.floor ?? Number.MAX_SAFE_INTEGER) - (b.floor ?? Number.MAX_SAFE_INTEGER));
 
       const comments = [];
-      let truncated = false;
+      let truncated = conflicts.size > 0;
       let charsLeft = Number(opts.maxCommentChars) > 0 ? Math.floor(Number(opts.maxCommentChars)) : 0;
       const maxAuthorChars = Number(opts.maxAuthorChars) > 0 ? Math.floor(Number(opts.maxAuthorChars)) : 0;
       for (const row of rows) {
+        if (maxCount > 0 && comments.length >= maxCount) { truncated = true; break; }
         let author = row.author;
         if (maxAuthorChars > 0 && author.length > maxAuthorChars) {
           author = author.slice(0, maxAuthorChars);

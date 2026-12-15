@@ -20,16 +20,22 @@ export function discussionEvidence(target, result) {
   if (bili ? result.status !== 'ok' || result.bvid !== target.id || result.read_scope?.page !== 1 || result.read_scope?.kind !== 'root-comments' :
     result.status !== 'page-read' || actual?.platform !== 'tieba' || actual.id !== target.id ||
     (actual.page ?? 1) !== page || result.page !== page || result.page_clamped) return null;
-  const rows = [], seen = new Set();
+  const byId = new Map(), conflicting = new Set();
   const authorName = v => typeof v === 'string' ? v.trim().slice(0,64) : '';
   for (const c of result.comments) {
-    if (rows.length >= 4) break;
     const id = bili ? c?.id : c?.floor, author = authorName(bili ? c?.author?.name : c?.author), body = bili ? c?.text : c?.content;
-    if (!author || typeof body !== 'string' || !body.trim() || seen.has(id)) continue;
+    if (!author || typeof body !== 'string' || !body.trim()) continue;
     if (bili && (typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id) || typeof c.parent_id !== 'string' || !/^\d{1,20}$/.test(c.parent_id))) continue;
     if (!bili && (!Number.isSafeInteger(id) || id < 1)) continue;
-    seen.add(id);
-    rows.push({...bili ? {id,parent_id:c.parent_id} : {floor:id}, author, text:body.trim().slice(0,150)});
+    const row = {...bili ? {id,parent_id:c.parent_id} : {floor:id}, author, text:body.trim().slice(0,150)};
+    const previous = byId.get(id);
+    if (!previous) byId.set(id,row);
+    else if (previous.author !== row.author || previous.text !== row.text || previous.parent_id !== row.parent_id) conflicting.add(id);
+  }
+  const rows = [];
+  for (const [id,row] of byId) {
+    if (!conflicting.has(id)) rows.push(row);
+    if (rows.length === 4) break;
   }
   if (!rows.length) return null;
   return {platform:target.platform,id:target.id,page,scope:bili?'评论区首屏摘录，未读画面或音频；父评论未在摘录中时不推测其作者':`帖子第${page}页可见楼层摘录，未核实楼主身份或回复对象`,rows};

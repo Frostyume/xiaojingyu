@@ -65,8 +65,16 @@ export function createOwnedDshAdapter({ root, installation, port, providerSpec, 
   async function callUnary(method, payload, signal) {
     const endpoint = String(method).replace(/\./g, '/');
     if (!REQUEST.has(endpoint) && !OTHER.has(endpoint) && !Object.hasOwn(WRAPPERS, endpoint)) throw new Error('OWNED_DSH_RPC_NOT_SUPPORTED');
-    if (endpoint === 'session/prompt' && !modelActive) throw new Error('OWNED_DSH_MODEL_NOT_ACTIVATED');
-    await auth(signal);
+    if (endpoint === 'session/prompt') {
+      try {
+        if (!modelActive) throw new Error('OWNED_DSH_MODEL_NOT_ACTIVATED');
+        await auth(signal);
+      } catch (cause) {
+        throw Object.assign(new Error(cause instanceof Error ? cause.message : 'OWNED_DSH_PROMPT_PREPARATION_FAILED', {cause}), {beforeWire:true});
+      }
+    } else {
+      await auth(signal);
+    }
     const body = endpoint === 'session/prompt' ? { ...payload, requestId: payload?.requestId ?? randomUUID() } : payload ?? {};
     const args = REQUEST.has(endpoint) ? { request: body } : WRAPPERS[endpoint] === null ? {} : WRAPPERS[endpoint] ? { [WRAPPERS[endpoint]]: body } : body;
     const rpcId = randomUUID();
