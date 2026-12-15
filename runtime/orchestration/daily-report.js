@@ -60,7 +60,7 @@ function extractUrls(text) {
 export function buildDailyReport({ key = '', messages = [], topics = [], mood = '', now = Date.now(), maxItems = 8 } = {}) {
   const since = now - 24 * 3600 * 1000;
   const list = (Array.isArray(messages) ? messages : [])
-    .filter((m) => m && Number(m.time) >= since)
+    .filter((m) => m && Number(m.time) >= since && Number(m.time) <= now)
     .sort((a, b) => Number(a.time) - Number(b.time));
   const selfMessages = list.filter((m) => m.isSelf);
   const human = list.filter((m) => !m.isSelf);
@@ -79,6 +79,7 @@ export function buildDailyReport({ key = '', messages = [], topics = [], mood = 
     if (links.length >= 5) break;
   }
   const topicTexts = (Array.isArray(topics) ? topics : [])
+    .filter(t => t?.lastMentionAt == null || (Number(t.lastMentionAt) >= since && Number(t.lastMentionAt) <= now))
     .slice(-6)
     .map((t) => String(t?.text ?? '').trim())
     .filter(Boolean);
@@ -89,13 +90,12 @@ export function buildDailyReport({ key = '', messages = [], topics = [], mood = 
 
   const date = localDateKey(now);
   const lines = [`【群日报 ${date}】`];
-  lines.push(`消息 ${human.length} 条，你参与 ${selfMessages.length} 条${human.length ? `，${speakers.size} 位群友说话` : ''}`);
+  lines.push(`近 24 小时保留的记录中，群友发了 ${human.length} 条，我发了 ${selfMessages.length} 条${human.length ? `，共 ${speakers.size} 个群友昵称` : ''}`);
   if (topSpeakers.length) lines.push(`活跃：${topSpeakers.map(([name, count]) => `${name}(${count})`).join('、')}`);
   if (topicTexts.length) lines.push(`在聊：${topicTexts.join('；')}`);
   if (links.length) lines.push(`链接：\n${links.slice(0, 3).join('\n')}`);
   if (highlights.length) lines.push(`摘录：\n${highlights.map((l) => `· ${l}`).join('\n')}`);
   if (mood) lines.push(`你当时的心情：${truncate(mood, 30)}`);
-  if (!human.length && !selfMessages.length) lines.push('过去 24 小时群里很安静');
 
   return {
     text: lines.join('\n'),

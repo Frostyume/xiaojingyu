@@ -19,6 +19,27 @@ export function dayStartMs(at = Date.now()) {
   return localMidnightUtc - 8 * 3600 * 1000;
 }
 
+function sampleCharge({ key, sessionId, turn, step, retry, model, provider, buckets, t: at, cost, tier, repairOf }) {
+  return { key, sessionId, turn, step, retry, model, provider, at,
+    tokensIn: buckets.cacheMiss + buckets.cacheHit + buckets.cacheWrite,
+    tokensOut: buckets.output, cost, tier, replaceSample: true, repairOf };
+}
+
+const readCharge = (db, dedupe) => db.get('SELECT * FROM usage_ledger WHERE dedupe_key=?', dedupe);
+
+// Both recovery checks and the writer use the same identity, old-value and time checks.
+// The retry coordinate is part of dedupe_key, not a separate column.
+function classifyCharge(row, { key, sessionId, turn, step, model, provider, tokensIn, tokensOut, cost, tier, at, repairOf }, verifyQuote = true) {
+  if (!row) return 'missingCharges';
+  if (row.session_id !== (sessionId || null) || row.turn !== turn || row.step !== step) return 'conflicts';
+  if ((!key || row.key === key) && (!model || row.model === model) && (!provider || row.provider === provider)
+      && row.tokens_in === tokensIn && row.tokens_out === tokensOut && row.created_at === at
+      && (!verifyQuote || (row.cost === cost && row.tier === (tier || null)))) return 'matched';
+  if (repairOf && row.created_at <= at && row.created_at === repairOf.at && row.key === (repairOf.key || null)
+      && row.tokens_in === repairOf.input && row.tokens_out === repairOf.output) return 'replacements';
+  return 'conflicts';
+}
+
 export class BudgetStore {
   constructor({ db, now = () => Date.now(), logger = () => {} } = {}) {
     if (!db) throw new Error('BudgetStore 需要 db');
@@ -27,44 +48,81 @@ export class BudgetStore {
     this.logger = logger;
   }
 
-  record({ key = '', sessionId = '', turn = null, step = null, retry = null, model = '', provider = '', tokensIn = 0, tokensOut = 0, cost = 0, tier = '', at = null, dedupeKey = '' } = {}) {
-    const atMs = Number(at) || this.now();
-    const dedupe = dedupeKey || (sessionId && Number.isFinite(Number(turn)) && Number.isFinite(Number(step))
-      ? `${sessionId}:${turn}:${step}:${retry ?? 0}` : '');
+  recordSample(sample) {
+    return this.record(sampleCharge(sample));
+  }
+
+  reviewSample(sample) {
+    const { sessionId, turn, step, retry } = sample;
+    const row = readCharge(this.db, [sessionId, turn, step, retry].join(':'));
+    // A successful live correction carries only its original buckets and time.
+    // A retry also preserves the quoted price, which must match exactly.
+    return classifyCharge(row, sampleCharge(sample), sample.cost !== undefined);
+  }
+
+  record({ key = '', sessionId = '', turn = null, step = null, retry = null, model = '', provider = '', tokensIn = 0, tokensOut = 0, cost = 0, tier = '', at = null, dedupeKey = '', replaceSample = false, repairOf = undefined } = {}) {
+    const atMs = at != null && Number.isFinite(Number(at)) ? Number(at) : this.now();
+    const coord = value => value != null && String(value).trim() && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    const t = coord(turn), s = coord(step), r = coord(retry ?? 0);
+    const dedupe = dedupeKey || (sessionId && t != null && s != null && r != null
+      ? `${sessionId}:${t}:${s}:${r}` : '');
+    // Only the ledger can authorize a replacement after folding retry and sequence.
+    const conflict = replaceSample ? [
+      'DO UPDATE SET key = COALESCE(excluded.key, usage_ledger.key),',
+      'model = COALESCE(excluded.model, usage_ledger.model), provider = COALESCE(excluded.provider, usage_ledger.provider),',
+      'tokens_in = excluded.tokens_in, tokens_out = excluded.tokens_out, cost = excluded.cost,',
+      'tier = excluded.tier, created_at = excluded.created_at WHERE excluded.created_at >= usage_ledger.created_at',
+      'AND usage_ledger.session_id IS excluded.session_id AND usage_ledger.turn IS excluded.turn AND usage_ledger.step IS excluded.step'
+    ].join(' ') : 'DO NOTHING';
     if (!dedupe) return false;
     try {
-      const result = this.db.run(
-        `INSERT OR IGNORE INTO usage_ledger(key, session_id, turn, step, model, provider, tokens_in, tokens_out, cost, tier, dedupe_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        key || null, sessionId || null, Number.isFinite(Number(turn)) ? Number(turn) : null,
-        Number.isFinite(Number(step)) ? Number(step) : null,
+      const input = Math.max(0, Number(tokensIn) || 0), output = Math.max(0, Number(tokensOut) || 0);
+      const amount = Math.max(0, Number(cost) || 0);
+      const values = [key || null, sessionId || null, t, s,
         model || null, provider || null,
-        Math.max(0, Number(tokensIn) || 0), Math.max(0, Number(tokensOut) || 0),
-        Math.max(0, Number(cost) || 0), tier || null, dedupe, atMs
+        input, output, amount, tier || null, dedupe, atMs];
+      const write = () => this.db.run(
+        `INSERT INTO usage_ledger(key, session_id, turn, step, model, provider, tokens_in, tokens_out, cost, tier, dedupe_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dedupe_key) ${conflict}`, ...values
       );
-      return result.changes > 0;
-    } catch (error) {
-      this.logger(`预算记账失败（忽略）：${error?.message ?? error}`);
+      if (!replaceSample) return write().changes > 0;
+      // The journal may retire a pending charge only after verifying the
+      // persisted result. A trigger can discard the row after a successful SQL write.
+      const charge = { key, sessionId, turn: t, step: s, model, provider,
+        tokensIn: input, tokensOut: output, cost: amount, tier, at: atMs, repairOf };
+      const compare = () => classifyCharge(readCharge(this.db, dedupe), charge);
+      return this.db.transaction(() => {
+        if (repairOf !== undefined) {
+          const state = compare();
+          if (state === 'matched') return true;
+          if (state === 'conflicts') return false;
+        }
+        if (write().changes !== 1 || compare() !== 'matched') throw new Error('预算记录未能核实');
+        return true;
+      });
+    } catch {
+      if (repairOf === undefined) this.logger('预算记录尚未确认，请检查用量账本');
       return false;
     }
   }
 
-  usageSince(since, { key = '' } = {}) {
-    const row = key
-      ? this.db.get(
-        'SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost, COUNT(*) AS turns FROM usage_ledger WHERE created_at >= ? AND key = ?',
-        since, key
-      )
-      : this.db.get(
-        'SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost, COUNT(*) AS turns FROM usage_ledger WHERE created_at >= ?',
-        since
-      );
-    return { tokens: Number(row?.tokens ?? 0), cost: Number(row?.cost ?? 0), turns: Number(row?.turns ?? 0) };
+  usageSince(since, { key = '', until = null } = {}) {
+    const filters = ['created_at >= ?'];
+    const args = [since];
+    if (until != null) { filters.push('created_at < ?'); args.push(until); }
+    if (key) { filters.push('key = ?'); args.push(key); }
+    const row = this.db.get(
+      'SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost, ' +
+      'COUNT(DISTINCT CASE WHEN session_id IS NULL OR turn IS NULL THEN id ELSE json_array(session_id,turn) END) AS turns, ' +
+      'COUNT(*) AS steps FROM usage_ledger WHERE ' + filters.join(' AND '), ...args
+    );
+    return { tokens: Number(row?.tokens ?? 0), cost: Number(row?.cost ?? 0), turns: Number(row?.turns ?? 0), steps: Number(row?.steps ?? 0) };
   }
 
   dayUsage({ key = '', at = null } = {}) {
-    const atMs = Number(at) || this.now();
-    return { day: shanghaiDayKey(atMs), ...this.usageSince(dayStartMs(atMs), { key }) };
+    const atMs = at != null && Number.isFinite(Number(at)) ? Number(at) : this.now();
+    const start = dayStartMs(atMs);
+    return { day: shanghaiDayKey(atMs), ...this.usageSince(start, { key, until: start + 86400000 }) };
   }
 
   /**
@@ -90,12 +148,12 @@ export class BudgetStore {
 
   stats() {
     const day = this.dayUsage();
-    return { day: day.day, tokens: day.tokens, cost: Number(day.cost.toFixed(6)), turns: day.turns };
+    return { day: day.day, tokens: day.tokens, cost: Number(day.cost.toFixed(6)), turns: day.turns, steps: day.steps };
   }
 
   recent({ limit = 20 } = {}) {
     return this.db.all(
-      'SELECT key, session_id, model, provider, tokens_in, tokens_out, cost, tier, created_at FROM usage_ledger ORDER BY id DESC LIMIT ?',
+      'SELECT key, session_id, model, provider, tokens_in, tokens_out, cost, tier, created_at FROM usage_ledger ORDER BY created_at DESC, id DESC LIMIT ?',
       Math.min(200, Math.max(1, Number(limit) || 20))
     ).map((r) => ({
       key: r.key,

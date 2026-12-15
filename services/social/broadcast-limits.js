@@ -21,6 +21,75 @@ function parseAuditLine(raw) {
   }
 }
 
+// A reservation holds the limit until DSH definitely rejects the request.
+// Its timestamp and target stay fixed when a receipt arrives after midnight.
+// Legacy decisions predate receipts. Preserve their quota, never infer acceptance.
+export function reviewBroadcastAudit(lines, day) {
+  const entries = [], claims = new Map();
+  let reviewRequired = !Array.isArray(lines);
+  for (const raw of lines ?? []) {
+    const row = parseAuditLine(raw);
+    if (!row || !Number.isSafeInteger(row.at) || row.at < 1 || row.at > 8640000000000000 || !row.key) {
+      reviewRequired = true;
+      continue;
+    }
+    if (row.decision === 'skip') {
+      entries.push(row);
+      continue;
+    }
+    const id = row.reservationId;
+    if (row.decision === 'broadcast' && id === undefined) {
+      entries.push({ ...row, decision: 'legacy' });
+      continue;
+    }
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) {
+      reviewRequired = true;
+      continue;
+    }
+    const claim = claims.get(id);
+    if (row.decision === 'reserved' && !claim) {
+      const pending = { ...row };
+      claims.set(id, pending);
+      entries.push(pending);
+    } else if (claim?.decision === 'reserved' && claim.key === row.key && claim.at === row.at
+        && (row.decision === 'released' || row.decision === 'broadcast' || row.decision === 'rejected')) {
+      claim.decision = row.decision;
+    } else {
+      reviewRequired = true;
+    }
+  }
+  const active = entries.filter(r => ['broadcast', 'legacy', 'reserved'].includes(r.decision));
+  const current = day ? active.filter(r => shanghaiDayKey(r.at) === day) : active;
+  // Definite terminal refusals prevent another submission of the match
+  // without taking up one of the day's accepted or unresolved slots.
+  const refused = entries.filter(r => r.decision === 'rejected' && (!day || shanghaiDayKey(r.at) === day));
+  function summary(key = null) {
+    const rows = key === null ? current : current.filter(r => r.key === key);
+    const accepted = rows.filter(r => r.decision === 'broadcast');
+    return {
+      count: accepted.length,
+      rejected: key === null ? refused.length : refused.filter(r => r.key === key).length,
+      unconfirmed: rows.length - accepted.length,
+      lastTitle: String(accepted.at(-1)?.title || ''),
+      reviewRequired
+    };
+  }
+  return { entries, active, current, summary, reviewRequired, usage: key => usedBroadcastSlots(current, key) };
+}
+
+// Keep both halves of a claim together. Today's limit evidence must survive
+// even a flood of skipped refreshes. Only older history can fall off the cap.
+export function pruneBroadcastJournal(lines, now, maxLines = 5000) {
+  const day = shanghaiDayKey(now);
+  if (reviewBroadcastAudit(lines, day).reviewRequired) return lines;
+  const cutoff = now - 30 * 86400000;
+  const recent = lines.map(raw => ({ raw, row: parseAuditLine(raw) })).filter(({ row }) => row.at >= cutoff);
+  const cut = Math.max(0, recent.length - maxLines);
+  const ids = new Set(recent.slice(cut).map(({ row }) => row.reservationId).filter(Boolean));
+  return recent.filter(({ row }, i) => i >= cut || ids.has(row.reservationId)
+    || (row.decision !== 'skip' && shanghaiDayKey(row.at) >= day)).map(({ raw }) => raw);
+}
+
 /** 同一场赛果的稳定标识：日期 + 两队（不分主客）。队名不足两支时返回 ''。 */
 export function resultMatchKey({ day = '', teams = [] } = {}) {
   const list = (Array.isArray(teams) ? teams : []).map((t) => String(t || '').toUpperCase()).filter(Boolean);
@@ -28,18 +97,19 @@ export function resultMatchKey({ day = '', teams = [] } = {}) {
   return `${String(day || '')}|${list.slice(0, 2).sort().join('|')}`;
 }
 
-/** 审计行 → 当日、同 key 的真实播报次数、最近一次时间（毫秒）与已播对局 key。损坏行跳过。 */
+/** 审计行 → 当日、同 key 的已用或预留额度、最近一次时间（毫秒）与已播对局 key。损坏行跳过。 */
 export function dayStatsFromAudit(lines = [], { key = '', day = '' } = {}) {
+  return reviewBroadcastAudit(lines, day).usage(key);
+}
+
+function usedBroadcastSlots(rows, key) {
   let count = 0;
   let lastAt = 0;
   const matchKeys = new Set();
-  for (const raw of Array.isArray(lines) ? lines : []) {
-    const row = parseAuditLine(raw);
-    if (!row || row.decision !== 'broadcast') continue;
+  for (const row of rows) {
     if (String(row.key ?? '') !== String(key ?? '')) continue;
     const at = Number(row.at) || 0;
     if (!at) continue;
-    if (day && shanghaiDayKey(at) !== String(day)) continue;
     count += 1;
     if (at > lastAt) lastAt = at;
     const matchKey = String(row.matchKey ?? '');

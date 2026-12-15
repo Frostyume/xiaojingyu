@@ -17,6 +17,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // —— 1+3：真实仓库基线 ——
 const base = analyzeConfigReach({ root });
+for (const field of ['checkIntervalMinMs', 'checkIntervalMaxMs']) {
+  assert.ok(base.reachableKeys.includes('simulation.proactive.' + field), 'missing proactive interval read: ' + field);
+}
+// The delivery-routes suite exercises this limit on approval and queue replay.
+const moduleCap = 'simulation.shareModules.limits.moduleMaxPerDay';
+assert.ok(!base.suppressed.some(item => item.key === moduleCap));
+assert.ok(base.reachableKeys.includes(moduleCap) || base.advisory.some(item => item.key === moduleCap));
 assert.ok(base.files > 50, `扫描到的源文件太少（${base.files}），像是源码目录配置错了`);
 assert.deepEqual(base.hard, [], `真实仓库里不该有硬问题：\n${formatReport({ ...base, advisory: [], suppressed: [] })}`);
 assert.ok(base.reachableKeys.includes('simulation.sticker.enabled'), 'simulation.sticker.enabled 运行期有人读，必须判可达');
@@ -53,4 +60,51 @@ for (const item of lockCases) {
   assert.ok(hit, `防腐锁应拦「${item.label}」：${JSON.stringify(problems)}`);
   assert.ok(hit.includes(item.entries[0].key), `报错要点名 ${item.entries[0].key}：${hit}`);
 }
-// __CHUNK__
+// A fully qualified path on a different object is not proof of consumption.
+const matchedPath = 'auditSettings.retention.rawDays';
+for (const [input, expected] of [
+  ['const retention = manifest.retention; use(retention.rawDays);', false],
+  ['use(cfg.otherFeature.retention.rawDays);', false],
+  ['const local = cfg.auditSettings.retention; use(local.rawDays);', true],
+  ['use(cfg.auditSettings.retention.rawDays);', true]
+]) {
+  const result = analyzeConfigReach({
+    root, sources: new Map([['feature.js', input]]), extraVisibleKeys: [matchedPath]
+  });
+  assert.equal(result.reachableKeys.includes(matchedPath), expected, input);
+  if (!expected) assert.ok(result.advisory.some(item => item.key === matchedPath), input);
+}
+
+// An alias in one module cannot redirect an identically named variable in another.
+const modules = [
+  ['first.js', 'const limits = cfg.auditAlpha; use(limits.firstCap);'],
+  ['second.js', 'const limits = cfg.auditBeta; use(limits.secondCap);']
+];
+const probes = ['auditAlpha.firstCap', 'auditBeta.secondCap', 'auditAlpha.secondCap', 'auditBeta.firstCap'];
+for (const order of [modules, modules.slice().reverse()]) {
+  const checked = analyzeConfigReach({ root, sources: new Map(order), extraVisibleKeys: probes });
+  assert.equal(checked.files, 2);
+  assert.deepEqual(checked.reachableKeys.filter(k => probes.includes(k)).sort(), probes.slice(0, 2));
+  for (const key of probes.slice(2)) {
+    assert.ok(checked.advisory.some(item => item.key === key && item.levels.includes('parent')), key);
+  }
+}
+
+// Keep the real-catalog checks independent of the small, in-memory alias cases.
+const neverRead = 'simulation.unusedProbe.missingSwitch';
+const parentOnly = 'simulation.reminders.missingLeaf';
+const probesResult = analyzeConfigReach({ root, extraVisibleKeys: [neverRead, parentOnly] });
+assert.deepEqual(probesResult.hard.map(item => item.key), [neverRead]);
+assert.ok(probesResult.advisory.some(item => item.key === parentOnly && item.levels.includes('parent')));
+assert.equal(probesResult.reachableKeys.includes(parentOnly), false);
+const suppressedProbe = analyzeConfigReach({
+  root, extraVisibleKeys: [neverRead], allowlistEntries: [{ key: neverRead, reason: 'isolated fixture' }]
+});
+assert.deepEqual(suppressedProbe.hard, []);
+assert.ok(suppressedProbe.suppressed.some(item => item.key === neverRead && item.reason === 'isolated fixture'));
+const visible = collectVisibleKeys();
+assert.ok(visible.some(item => item.key === 'simulation.sticker.enabled' && item.kinds.includes('card-switch')));
+assert.ok(visible.some(item => item.kinds.includes('card-advanced')));
+assert.ok(visible.some(item => item.kinds.includes('card-cover')));
+
+console.log('config reach checks passed', base.files, base.reachable, base.stats);

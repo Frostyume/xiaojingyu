@@ -157,21 +157,84 @@ function errorText(value, fallback) {
   return fallback;
 }
 
+function sendToolError(error, prefix) {
+  const detail = prefix + String(error?.message ?? error);
+  const text = error?.deliveryPending
+    ? serializeModelData({ ok: false, deliveryPending: true, error: detail })
+    : error?.deliveryRejected
+      ? serializeModelData({ ok: false, sent: 0, failed: 1, error: detail })
+      : detail;
+  return { content: [{ type: 'text', text }], isError: true };
+}
+
 async function agentApi(path, init = {}) {
   const timeoutMs = init.timeoutMs || 15000;
   const { timeoutMs: _omit, ...rest } = init;
   const headers = agentHeaders(rest.headers);
-  const res = await fetch(`${agentApiBase()}${path}`, { ...rest, headers, signal: AbortSignal.timeout(timeoutMs) });
+  const textDelivery = /\/(?:send-(?:message|burst)|send\/(?:private|group|reply))$/.test(path);
+  const media = /\/send-(?:image|voice|sticker)$/.test(path);
+  // Only text has durable deduplication. Never promise automatic recovery for direct media.
+  const delivery = textDelivery || media;
+  const remark = path.endsWith('/sticker-remark');
+  const stickerEdit = remark || path.endsWith('/sticker-note');
+  const editUnknown = () => new Error(remark
+    ? 'QQ 备注修改结果未确认，请先核对，勿重复修改' : '本地表情标注未确认，请核对后再操作');
+  if (textDelivery) headers['x-delivery-id'] ??= crypto.randomUUID();
+  const unconfirmed = message => Object.assign(new Error(media
+    ? '媒体投递结果待核对，请先查看 QQ 聊天记录，勿重复发送' : message), { deliveryPending: true });
+  let res;
+  try {
+    res = await fetch(`${agentApiBase()}${path}`, { ...rest, headers, ...(delivery || stickerEdit ? { redirect: 'manual' } : {}), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    if (stickerEdit) throw editUnknown();
+    if (delivery) throw unconfirmed('未收到桥接投递回执，请先核对发件箱，勿重复发送');
+    throw error;
+  }
   let body = null;
   try { body = await res.json(); } catch { body = null; }
+  if (stickerEdit) {
+    const redirect = res.redirected || (res.status >= 300 && res.status < 400);
+    if (redirect) throw editUnknown();
+    if (remark && body?.remoteUpdated === true && (!res.ok || body.ok !== true)) {
+      throw new Error('QQ 已确认修改备注，本地未同步，请重新同步，勿重复修改');
+    }
+    const refused = body?.ok === false && typeof body.error === 'string' && body.error.trim()
+      && (!remark || body.remoteUpdated === false
+      || (res.status >= 400 && res.status < 500 && res.status !== 408));
+    if (!refused && (!res.ok || body?.ok !== true || typeof body.sticker?.id !== 'string'
+        || !body.sticker.id.trim())) throw editUnknown();
+  }
+  // A redirect, partial reply or contradictory denial may follow a successful send.
+  // Preserve this distinction across the MCP boundary, including legacy routes.
+  if (delivery && (res.redirected || (res.status >= 300 && res.status < 400)
+      || res.status >= 500 || res.status === 408
+      || (!res.ok && !body) || body?.deliveryPending || body?.queued || body?.uncertain
+      || ((body?.sent > 0 || body?.messageId != null) && (!res.ok || body?.ok !== true || body?.failed)))) {
+    throw unconfirmed(errorText(body?.error, '投递未全部确认，请先核对发件箱，勿重复发送'));
+  }
   if (!res.ok) {
-    throw new Error(errorText(body?.error, `桥接 API HTTP ${res.status}`));
+    const error = new Error(errorText(body?.error, `桥接 API HTTP ${res.status}`));
+    if (delivery && body?.ok === false) error.deliveryRejected = true;
+    throw error;
   }
   // 桥接的部分端点会用 200 + {ok:false,error} 表达业务失败（例如发送被审计拦截）。
   // 不检查 body.ok 会把「被拦截」当成「发送成功」上报给模型 —— 模型据此认为消息已发出，
   // 于是不再重试也不告诉用户，是典型的静默错误。
   if (body && typeof body === 'object' && body.ok === false) {
-    throw new Error(errorText(body.error, '桥接 API 返回 ok:false（未说明原因）'));
+    const error = new Error(errorText(body.error, '桥接 API 返回 ok:false（未说明原因）'));
+    if (delivery) error.deliveryRejected = true;
+    throw error;
+  }
+  if (media) {
+    const id = body?.messageId;
+    if (body?.ok !== true || body.failed || (typeof id !== 'string' && !Number.isSafeInteger(id))
+        || !/^-?[1-9]\d*$/.test(String(id))) {
+      throw unconfirmed();
+    }
+  }
+  if (textDelivery && (body?.ok !== true || !Number.isSafeInteger(body.sent) || body.sent <= 0
+      || body.failed || body.queued || body.uncertain)) {
+    throw unconfirmed('投递回执不完整，请先核对发件箱，勿重复发送');
   }
   return body;
 }
@@ -586,7 +649,7 @@ server.tool(
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
-      return { content: [{ type: 'text', text: `发送失败：${error?.message ?? error}` }], isError: true };
+      return sendToolError(error, '发送失败：');
     }
   }
 );
@@ -610,7 +673,7 @@ server.tool(
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
-      return { content: [{ type: 'text', text: `发送失败：${error?.message ?? error}` }], isError: true };
+      return sendToolError(error, '发送失败：');
     }
   }
 );
@@ -634,7 +697,7 @@ server.tool(
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
-      return { content: [{ type: 'text', text: `发送失败：${error?.message ?? error}` }], isError: true };
+      return sendToolError(error, '发送失败：');
     }
   }
 );
@@ -829,7 +892,7 @@ server.tool(
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
-      return { content: [{ type: 'text', text: `分条发送失败：${error?.message ?? error}` }], isError: true };
+      return sendToolError(error, '分条发送失败：');
     }
   }
 );
@@ -875,7 +938,7 @@ server.tool(
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
-      return { content: [{ type: 'text', text: `发送失败：${error?.message ?? error}` }], isError: true };
+      return sendToolError(error, '发送失败：');
     }
   }
 );
@@ -1402,7 +1465,7 @@ if (cfg.simulation?.sticker?.enabled !== false && cfg.simulation?.tools?.sendSti
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
-        return { content: [{ type: 'text', text: `发送表情失败：${error?.message ?? error}` }], isError: true };
+        return sendToolError(error, error?.deliveryPending ? '' : '发送表情失败：');
       }
     }
   );
@@ -1482,7 +1545,7 @@ if (cfg.simulation?.imageLibrary?.enabled !== false && cfg.simulation?.tools?.se
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
-        return { content: [{ type: 'text', text: `发送图片失败：${error?.message ?? error}` }], isError: true };
+        return sendToolError(error, error?.deliveryPending ? '' : '发送图片失败：');
       }
     }
   );
@@ -1598,7 +1661,7 @@ if (cfg.simulation?.voice?.enabled !== false && cfg.simulation?.tools?.sendVoice
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
-        return { content: [{ type: 'text', text: `发送语音失败：${error?.message ?? error}` }], isError: true };
+        return sendToolError(error, error?.deliveryPending ? '' : '发送语音失败：');
       }
     }
   );
@@ -1995,6 +2058,7 @@ if (ttsCfg().enabled === true) {
           }]
         };
       } catch (error) {
+        if (error?.deliveryPending) return sendToolError(error, '');
         const detail = String(error?.message ?? error);
         const fallback = String(text ?? '').trim().slice(0, 60);
         // 合成失败：语音肯定没发出，明确告诉模型改用文字，避免它反复重试同一个 TTS。
@@ -2004,7 +2068,8 @@ if (ttsCfg().enabled === true) {
             ? '这是权限问题，不是音频问题：跨群发语音需要主人在目标群刚说过话，或由主人在私聊直接让你发；不要反复重试'
             : '语音可能已送达但未确认，先不要补发文字；只有对方明确说没收到时再改用文字')
           : `语音没有发出：请直接用文字把这句话发出去「${fallback}」，不要重复调用 qq_speak`;
-        return { content: [{ type: 'text', text: `发语音失败（${stage}）：${detail}。${hint}` }], isError: true };
+        const message = `发语音失败（${stage}）：${detail}。${hint}`;
+        return sendToolError({ message, deliveryRejected: stage !== '发送语音' || error?.deliveryRejected === true }, '');
       }
     }
   );
@@ -2635,7 +2700,7 @@ if (cfg.simulation?.sticker?.enabled !== false && cfg.simulation?.tools?.setStic
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
-        return { content: [{ type: 'text', text: `修改表情备注失败：${error?.message ?? error}` }], isError: true };
+        return { content: [{ type: 'text', text: `表情备注处理结果：${error?.message ?? error}` }], isError: true };
       }
     }
   );

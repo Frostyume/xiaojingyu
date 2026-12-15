@@ -11,7 +11,7 @@ import { ensureSocialSchema } from './social-schema.js';
 // 本模块只按 person_id 读取并拼成控制台/提示词需要的视图；除主人编辑的
 // impression_json / owner_note 与别名历史外不写任何“档案副本”。
 
-import { SocialGraph, makeSocialViewer, canViewSocial } from './social-graph.js';
+import { SocialGraph, makeSocialViewer, canViewSocial, canViewRecentState } from './social-graph.js';
 import { EpisodeStore } from './episodes.js';
 import { axisWords, stageLabel as relationshipStageLabel } from '../../runtime/persona/relationship-model.js';
 import { canView } from './memory-policy.js';
@@ -214,9 +214,9 @@ export class PersonDossier {
     } catch {
       return { qqs, rows: [] };
     }
-    if (!isOwner(viewer) && key) {
-      const inSession = rows.filter((row) => row.key === key);
-      if (inSession.length) return { qqs, rows: [inSession[0]] };
+    if (!isOwner(viewer)) {
+      const local = sessionKeyOf(viewer);
+      return { qqs, rows: local && local === key ? rows.filter(row => row.key === local).slice(0, 1) : [] };
     }
     if (isOwner(viewer) && key) {
       const preferred = rows.find((row) => row.key === key);
@@ -365,14 +365,14 @@ export class PersonDossier {
     };
   }
 
-  _relationshipView(relation, personId, key, viewer) {
+  _relationshipView(relation, personId, key, viewer, profileOnly) {
     const row = relation.rows[0] || null;
     if (!row) {
       return {
         stageLabel: '',
         axes: null,
         recentChange: null,
-        openItems: this._openItems(personId, key, viewer)
+        openItems: profileOnly ? [] : this._openItems(personId, key, viewer)
       };
     }
     const ownerRelation = Boolean(this.ownerQQ) && String(row.user_id) === this.ownerQQ;
@@ -393,7 +393,7 @@ export class PersonDossier {
       interactions: Math.max(0, Number(row.interaction_count) || 0),
       lastInteraction: Number(row.last_interaction_at) || 0,
       recentChange: this._recentRelationChange(relation.qqs, key, viewer),
-      openItems: this._openItems(personId, key, viewer)
+      openItems: profileOnly ? [] : this._openItems(personId, key, viewer)
     };
   }
 
@@ -617,7 +617,7 @@ export class PersonDossier {
     };
   }
 
-  getPersonDossier({ personId, viewer, key = '', now = this.now() } = {}) {
+  getPersonDossier({ personId, viewer, key = '', now = this.now(), profileOnly = false } = {}) {
     const id = personIdOf(personId);
     if (!id) return null;
     if (!this.db.get('SELECT id FROM persons WHERE id = ?', id)) return null;
@@ -629,22 +629,24 @@ export class PersonDossier {
         preferences: visibleProfileItems(parseJson(profileRow.preferences_json, []), viewer, now),
         boundaries: visibleProfileItems(parseJson(profileRow.boundaries_json, []), viewer, now),
         style: visibleProfileItems(parseJson(profileRow.style_json, []), viewer, now),
-        recentState: parseJson(profileRow.recent_state_json, null),
+        recentState: profileOnly ? null : parseJson(profileRow.recent_state_json, null),
         updatedAt: Number(profileRow.updated_at) || 0
       }
       : null;
     if (profile?.recentState) {
       const state = profile.recentState;
       const alive = !isExpired(state, now);
-      const visible = viewer ? canViewSocial(state.visibility, viewer) : true;
+      const visible = canViewRecentState(this.db, state, viewer, now);
       if (!alive || !visible) profile.recentState = null;
     }
     const relation = this._relationRows(id, String(key ?? ''), viewer);
     const aliasRows = this._aliasRows(id, viewer);
     const identity = this._identityView(id, viewer, profileRow, relation, aliasRows);
-    const relationship = this._relationshipView(relation, id, String(key ?? ''), viewer);
-    const memories = this._memoryView(id, viewer, relation.qqs);
-    const experiences = this._experienceView(id, String(key ?? ''), viewer);
+    const relationship = this._relationshipView(relation, id, String(key ?? ''), viewer, profileOnly);
+    // Apply this before deriving impressions. Prompt facts and episodes
+    // have their own visibility, confidence, expiry and budget checks.
+    const memories = profileOnly ? { total: 0, topics: [], recent: [] } : this._memoryView(id, viewer, relation.qqs);
+    const experiences = profileOnly ? [] : this._experienceView(id, String(key ?? ''), viewer);
     const facets = this._derivedFacets({
       profile,
       relationView: relationship,
@@ -797,7 +799,7 @@ export class PersonDossier {
   buildPromptCard({ personId, key = '', viewer, maxChars = DOSSIER_LIMITS.promptChars, now = this.now() } = {}) {
     let dossier;
     try {
-      dossier = this.getPersonDossier({ personId, key, viewer, now });
+      dossier = this.getPersonDossier({ personId, key, viewer, now, profileOnly: true });
     } catch (error) {
       this.logger(`人物档案 prompt 生成失败（忽略）：${error?.message ?? error}`);
       return '';
@@ -810,13 +812,6 @@ export class PersonDossier {
     if (stage) lines.push(`· 关系：${stage}`);
     const impression = clean(dossier.impression?.summary, 90);
     if (impression) lines.push(`· 印象：${impression}`);
-    const memories = dossier.memories.recent.slice(0, 2).map((item) => clean(item.fact, 50));
-    if (memories.length) lines.push(`· 记得：${memories.join('；')}`);
-    const experience = dossier.experiences
-      .filter((item) => item.summary)
-      .slice(0, 1)
-      .map((item) => clean(item.summary, 50));
-    if (experience.length) lines.push(`· 最近一起：${experience[0]}`);
     const boundaries = dossier.boundaries.slice(0, 2).map((item) => clean(item.text, 40)).filter(Boolean);
     if (boundaries.length) lines.push(`· 边界：${boundaries.join('；')}`);
     if (!lines.length) return '';

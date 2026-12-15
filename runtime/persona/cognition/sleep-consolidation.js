@@ -44,12 +44,12 @@ export function sleepSettings(raw = {}) {
     enabled: c.enabled === true,
     hour: clampNum(c.hour, 0, 23, SLEEP_DEFAULTS.hour),
     idleMs: clampNum(c.idleMs, 60 * 1000, 24 * SLEEP_HOUR_MS, SLEEP_DEFAULTS.idleMs),
-    maxEpisodes: clampNum(c.maxEpisodes, 1, 200, SLEEP_DEFAULTS.maxEpisodes),
-    maxLlmCalls: clampNum(c.maxLlmCalls, 0, 20, SLEEP_DEFAULTS.maxLlmCalls),
+    maxEpisodes: Math.floor(clampNum(c.maxEpisodes, 0, 200, SLEEP_DEFAULTS.maxEpisodes)),
+    maxLlmCalls: Math.floor(clampNum(c.maxLlmCalls, 0, 20, SLEEP_DEFAULTS.maxLlmCalls)),
     quoteChars: clampNum(c.quoteChars, 20, 400, SLEEP_DEFAULTS.quoteChars),
     summaryChars: clampNum(c.summaryChars, 20, 400, SLEEP_DEFAULTS.summaryChars),
     forgetBelow: clampNum(c.forgetBelow, 0, 0.5, SLEEP_DEFAULTS.forgetBelow),
-    maxProposals: clampNum(c.maxProposals, 0, 50, SLEEP_DEFAULTS.maxProposals)
+    maxProposals: Math.floor(clampNum(c.maxProposals, 0, 50, SLEEP_DEFAULTS.maxProposals))
   };
 }
 
@@ -75,6 +75,34 @@ export function isIdleSince(lastIncomingAt, now = Date.now(), idleMs = SLEEP_DEF
 
 function shortHash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 32);
+}
+
+// Content identity excludes recall counters. A recall invalidates a deletion
+// decision but does not invalidate the summary of an unchanged experience.
+function sourceStamp(row) {
+  return shortHash(JSON.stringify([
+    row.id, row.created_at, row.occurred_at, row.dedupe_key, row.topic, row.summary,
+    row.scope_key,
+    row.valence, row.energy, row.outcome
+  ]));
+}
+
+function proposalIdentity(row) {
+  return shortHash(JSON.stringify([
+    'experience', sourceStamp(row), row.strength, row.recall_count, row.last_recalled_at, row.expires_at
+  ]));
+}
+
+function effectiveStrength(row, at) {
+  return effectiveExperienceStrength({
+    occurredAt: Number(row.occurred_at), strength: row.strength, valence: row.valence,
+    topic: row.topic, outcome: row.outcome, summary: row.summary
+  }, { now: at });
+}
+
+function canPropose(row, at, settings) {
+  return row?.observed_at != null && at - Number(row.occurred_at) >= 180 * SLEEP_DAY_MS
+    && effectiveStrength(row, at) < settings.forgetBelow;
 }
 
 function cleanText(value, limit) {
@@ -114,6 +142,9 @@ export function ensureSleepSchema(db) {
       UNIQUE(target_kind, target_id)
     );
     CREATE INDEX IF NOT EXISTS idx_cog_proposals_status ON cognition_deletion_proposals(status, created_at);
+    CREATE TABLE IF NOT EXISTS cognition_proposal_cursor (
+      slot INTEGER PRIMARY KEY CHECK (slot = 1), occurred_at INTEGER NOT NULL, target_id TEXT NOT NULL
+    );
   `);
   const columns = db.all('PRAGMA table_info(cognition_experiences)').map((c) => String(c.name));
   if (columns.length && !columns.includes('observed_at')) {
@@ -151,7 +182,7 @@ export function buildObservations(rows = [], {
       topic: topic === '-' ? null : topic,
       scopeKey: scopeKey === '-' ? null : scopeKey,
       episodeIds: ids,
-      batchHash: shortHash(ids.join(',')),
+      batchHash: shortHash(JSON.stringify([obsKey, ordered.map(sourceStamp).sort()])),
       quote: cleanText(latest.summary, quoteChars),
       summary: cleanText(ordered.map((r) => String(r.summary)).filter(Boolean).join('；'), summaryChars),
       valence: latest.valence ?? null,
@@ -208,18 +239,20 @@ export class SleepConsolidator {
    * 单次睡眠巩固。budget 只能收紧、不能放宽配置上限。
    * 关闭态：不建表、不查库、不写审计，返回 disabled。
    */
-  async run({ now = null, reason = 'sleep', limit = null, maxLlmCalls = null, lastIncomingAt = null } = {}) {
+  async run({ now = null, reason = 'sleep', limit = null, maxLlmCalls = null, lastIncomingAt = null, canContinue = () => true } = {}) {
     const settings = { ...this.settings };
     const tighten = (value, key) => {
       if (value === null || value === undefined) return;
       const n = Number(value);
       if (!Number.isFinite(n)) return;
-      settings[key] = Math.min(settings[key], Math.max(0, n));
+      settings[key] = Math.min(settings[key], Math.max(0, Math.floor(n)));
     };
     tighten(limit, 'maxEpisodes');
     tighten(maxLlmCalls, 'maxLlmCalls');
     const zero = { done: false, reason: 'disabled', processed: 0, observations: 0, refined: 0, proposals: 0, llmCalls: 0, skipped: 0 };
     if (!settings.enabled) return zero;
+    if (!canContinue()) return { ...zero, reason: 'interrupted' };
+    if (!settings.maxEpisodes) return { ...zero, reason: 'budget' };
     if (reason === 'idle' && settings.idleMs > 0
       && !isIdleSince(lastIncomingAt, now || this.now(), settings.idleMs)) {
       return { ...zero, done: false, reason: 'busy' };
@@ -230,8 +263,8 @@ export class SleepConsolidator {
     ensureSleepSchema(this.db);
     const rows = this.db.all(
       `SELECT * FROM cognition_experiences WHERE observed_at IS NULL
-       ORDER BY occurred_at ASC LIMIT ?`,
-      Math.min(1000, Math.max(1, Math.round(settings.maxEpisodes)))
+       ORDER BY occurred_at ASC, id ASC LIMIT ?`,
+      settings.maxEpisodes
     );
     const runId = shortHash(`${at}:${reason}`);
     const audit = [];
@@ -240,45 +273,72 @@ export class SleepConsolidator {
     let refined = 0;
     let skipped = 0;
 
+    const pending = [];
+    let proposals = 0;
     for (const group of buildObservations(rows, settings)) {
+      const oldHash = shortHash(group.episodeIds.join(','));
+      if (this.db.get(
+        `SELECT id FROM cognition_observations WHERE batch_hash = ?
+         OR (batch_hash = ? AND obs_key = ? AND source_episode_ids = ?) LIMIT 1`,
+        group.batchHash, oldHash, group.obsKey, JSON.stringify(group.episodeIds)
+      )) {
+        skipped += 1;
+        continue;
+      }
+      if (!canContinue()) return { ...zero, reason: 'interrupted', llmCalls };
       let summary = group.summary;
       if (this.generate && llmCalls < settings.maxLlmCalls) {
         llmCalls += 1;
         try {
-          const text = await this.generate({ ...group, reason, now: at });
+          const text = await this.generate({ ...group, reason, now: at, canContinue });
           const cleaned = cleanText(text, settings.summaryChars);
           if (cleaned) summary = cleaned;
         } catch (error) {
           this.logger(`睡眠巩固摘要失败（退回拼接摘要）：${error?.message ?? error}`);
         }
       }
-      // refine 只新增行并指向旧行；旧 observation 的 summary/quote 一个字节都不改。
-      const prev = this.db.get(
-        `SELECT id, proof_count FROM cognition_observations WHERE obs_key = ?
-         ORDER BY created_at DESC, id ASC LIMIT 1`,
-        group.obsKey
-      );
-      const id = shortHash(`obs:${group.batchHash}`);
-      const inserted = this.db.run(
-        `INSERT OR IGNORE INTO cognition_observations(
-           id, obs_key, person_id, topic, summary, quote, proof_count, source_episode_ids,
-           batch_hash, refines_id, visibility, last_evidence_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, group.obsKey, group.personId, group.topic, summary, group.quote,
-        (prev ? Number(prev.proof_count) || 0 : 0) + group.episodeIds.length,
-        JSON.stringify(group.episodeIds), group.batchHash, prev?.id ?? null,
-        group.visibility, group.lastEvidenceAt || at, at
-      );
-      if (!Number(inserted?.changes)) { skipped += 1; continue; }
-      if (prev) refined += 1; else observations += 1;
-      audit.push(auditLine({ at, run: runId, action: prev ? 'refine' : 'observe', id }));
+      pending.push({ group, summary });
     }
-
-    // 整批都算“已经看过”：包括摘要为空、被跳过的行，否则它们会一直占着下次预算。
-    for (const row of rows) {
-      this.db.run('UPDATE cognition_experiences SET observed_at = ? WHERE id = ? AND observed_at IS NULL', at, String(row.id));
-    }
-    const proposals = this._propose({ at, rows, runId, audit, settings });
+    // Do not hold a write transaction during model calls. Claim all sources from
+    // the exact snapshot, then commit observations and proposal progress together.
+    if (!canContinue()) return { ...zero, reason: 'interrupted', llmCalls };
+    const committed = this.db.transaction(() => {
+      for (const row of rows) {
+        const current = this.db.get('SELECT * FROM cognition_experiences WHERE id = ?', row.id);
+        if (!current || current.observed_at != null || sourceStamp(current) !== sourceStamp(row)) return false;
+      }
+      for (const { group, summary } of pending) {
+        // refine 只新增行并指向旧行；旧 observation 的 summary/quote 一个字节都不改。
+        const prev = this.db.get(
+          `SELECT id, proof_count FROM cognition_observations WHERE obs_key = ?
+           ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          group.obsKey
+        );
+        const id = shortHash(`obs:${group.batchHash}`);
+        const inserted = this.db.run(
+          `INSERT INTO cognition_observations(
+             id, obs_key, person_id, topic, summary, quote, proof_count, source_episode_ids,
+             batch_hash, refines_id, visibility, last_evidence_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(batch_hash) DO NOTHING`,
+          id, group.obsKey, group.personId, group.topic, summary, group.quote,
+          (prev ? Number(prev.proof_count) || 0 : 0) + group.episodeIds.length,
+          JSON.stringify(group.episodeIds), group.batchHash, prev?.id ?? null,
+          group.visibility, group.lastEvidenceAt || at, at
+        );
+        if (!Number(inserted?.changes)) { skipped += 1; continue; }
+        if (prev) refined += 1; else observations += 1;
+        audit.push(auditLine({ at, run: runId, action: prev ? 'refine' : 'observe', id }));
+      }
+      for (const row of rows) {
+        const marked = this.db.run('UPDATE cognition_experiences SET observed_at = ? WHERE id = ? AND observed_at IS NULL', at, row.id);
+        if (Number(marked.changes) !== 1) throw new Error('未能保存观察进度');
+      }
+      if (settings.maxProposals) {
+        proposals = this._propose({ at, rows: this._proposalPage(at), runId, audit, settings });
+      }
+      return true;
+    });
+    if (!committed) return { ...zero, reason: 'source-changed', llmCalls };
 
     if (this.auditFile && audit.length) {
       try { appendAudit(this.auditFile, audit); } catch (error) {
@@ -292,35 +352,55 @@ export class SleepConsolidator {
     };
   }
 
+  // Continue through long runs of retained, ineligible or already reviewed entries.
+  // At most one bounded page is inspected per sweep, even when no matches exist.
+  _proposalPage(at) {
+    const after = this.db.get('SELECT occurred_at, target_id FROM cognition_proposal_cursor WHERE slot = 1');
+    const rows = this.db.all(
+      `SELECT e.*, p.id AS pending_id FROM cognition_experiences e
+       LEFT JOIN cognition_deletion_proposals p ON p.target_kind = 'experience' AND p.target_id = e.id
+       WHERE e.observed_at IS NOT NULL AND e.occurred_at <= ?
+         AND (e.occurred_at, e.id) > (?, ?) AND (p.id IS NULL OR p.status = 'pending')
+       ORDER BY e.occurred_at, e.id LIMIT 1000`,
+      at - 180 * SLEEP_DAY_MS, after?.occurred_at ?? Number.MIN_SAFE_INTEGER, after?.target_id ?? ''
+    );
+    if (rows.length === 1000) {
+      const tail = rows.at(-1);
+      this.db.run('INSERT OR REPLACE INTO cognition_proposal_cursor(slot, occurred_at, target_id) VALUES (1, ?, ?)',
+        tail.occurred_at, tail.id);
+    } else if (after && after.target_id) {
+      this.db.run("UPDATE cognition_proposal_cursor SET occurred_at = ?, target_id = '' WHERE slot = 1", Number.MIN_SAFE_INTEGER);
+    }
+    return rows;
+  }
+
   /**
    * 只出提案，绝不执行删除：写 cognition_deletion_proposals(status='pending')。
    * UNIQUE(target_kind,target_id) 兜底，同一目标不重复提。
    */
   _propose({ at, rows, runId, audit, settings }) {
-    const cap = Math.max(0, Math.round(settings.maxProposals));
+    const cap = Math.floor(settings.maxProposals);
     if (!cap || !rows.length) return 0;
-    const strengthOf = (row) => effectiveExperienceStrength({
-      occurredAt: Number(row.occurred_at),
-      strength: Number(row.strength),
-      valence: row.valence ?? null,
-      topic: row.topic ?? null
-    }, { now: at });
-    const ordered = [...rows].sort((a, b) => strengthOf(a) - strengthOf(b));
+    const ordered = rows.filter(row => canPropose(row, at, settings))
+      .map(row => ({ row, strength: effectiveStrength(row, at) }))
+      .sort((a, b) => a.strength - b.strength);
     let created = 0;
-    for (const row of ordered) {
+    for (const { row, strength } of ordered) {
       if (created >= cap) break;
-      const ageDays = Math.max(0, (at - Number(row.occurred_at || at)) / SLEEP_DAY_MS);
-      // 还没到 180 天保留期的不提：睡眠期无权提前判“该忘了”。
-      if (ageDays < 180) continue;
-      const strength = strengthOf(row);
-      if (!(strength < settings.forgetBelow)) continue;
-      const id = shortHash(`prop:experience:${row.id}`);
+      const ageDays = Math.floor((at - Number(row.occurred_at)) / SLEEP_DAY_MS);
+      const id = proposalIdentity(row);
+      if (row.pending_id === id) continue;
+      // Refresh stale pending proposals with a NEW id. A final rejection or
+      // approval stays final and no previous consent transfers to a new version.
       const inserted = this.db.run(
-        `INSERT OR IGNORE INTO cognition_deletion_proposals(
+        `INSERT INTO cognition_deletion_proposals(
            id, target_kind, target_id, reason, evidence, status, created_at)
-         VALUES (?, 'experience', ?, 'sleep_consolidation', ?, 'pending', ?)`,
+         VALUES (?, 'experience', ?, 'sleep_consolidation', ?, 'pending', ?)
+         ON CONFLICT(target_kind, target_id) DO UPDATE SET
+           id = excluded.id, evidence = excluded.evidence, created_at = excluded.created_at
+         WHERE status = 'pending' AND id <> excluded.id`,
         id, String(row.id),
-        `effective_strength=${strength.toFixed(4)};age_days=${Math.floor(ageDays)}`, at
+        `effective_strength=${strength.toFixed(4)};age_days=${ageDays}`, at
       );
       if (!Number(inserted?.changes)) continue;
       created += 1;
@@ -394,11 +474,12 @@ export class SleepConsolidator {
    * 关闭态、表不存在、id 不存在、目标类型不是 experience：一律不删、不建表。
    */
   decideProposal({ id, decision, at = null, runId = '' } = {}) {
-    const action = PROPOSAL_AUDIT_ACTIONS[String(decision ?? '').trim()];
+    const choice = typeof decision === 'string' ? decision.trim() : '';
+    const action = Object.hasOwn(PROPOSAL_AUDIT_ACTIONS, choice) ? PROPOSAL_AUDIT_ACTIONS[choice] : null;
     if (!action) return { ok: false, error: 'decision 只能是 approve 或 reject' };
     if (!this.settings.enabled) return { ok: false, error: '睡眠巩固未启用' };
-    const pid = String(id ?? '').trim();
-    if (!pid) return { ok: false, error: '缺少提案 id' };
+    const pid = typeof id === 'string' ? id.trim() : '';
+    if (!pid) return { ok: false, error: '提案 id 必须是非空字符串' };
     if (!tableExists(this.db, 'cognition_deletion_proposals')) {
       return { ok: false, error: `提案不存在：${pid}` };
     }
@@ -417,13 +498,22 @@ export class SleepConsolidator {
     let deleted = 0;
     try {
       this.db.transaction(() => {
+        // Check and consume the exact reviewed version under the same write lock.
+        if (action === 'approve_delete') {
+          const source = this.db.get('SELECT * FROM cognition_experiences WHERE id = ?', row.target_id);
+          if (!source) throw new Error('目标记录已不存在，未删除任何记忆');
+          if (pid !== proposalIdentity(source) || !canPropose(source, stamp, this.settings)) {
+            throw new Error('提案版本或记忆状态已变化，请重新核对待审列表');
+          }
+        }
         const changed = this.db.run(
-          'UPDATE cognition_deletion_proposals SET status = ?, decided_at = ? WHERE id = ? AND status = \'pending\'',
-          action === 'approve_delete' ? 'approved' : 'rejected', stamp, pid
+          "UPDATE cognition_deletion_proposals SET status = ?, decided_at = ? WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'",
+          action === 'approve_delete' ? 'approved' : 'rejected', stamp, pid, row.target_kind, row.target_id
         );
         if (!Number(changed?.changes)) throw new Error('提案状态已变化，未执行删除');
         if (action === 'approve_delete') {
-          deleted = Number(this.db.run('DELETE FROM cognition_experiences WHERE id = ?', String(row.target_id))?.changes) || 0;
+          deleted = Number(this.db.run('DELETE FROM cognition_experiences WHERE id = ?', row.target_id)?.changes);
+          if (deleted !== 1) throw new Error('未确认删除目标记录');
         }
       });
     } catch (error) {
@@ -441,12 +531,45 @@ export class SleepConsolidator {
   }
 
   /** 观察条目（只读）。表没建时返回空列表。 */
+  ownerSummaries({ key, owner, limit = 5 } = {}) {
+    if (!this.settings.enabled || !owner || key !== 'private:' + owner ||
+        !tableExists(this.db, 'cognition_observations')) return [];
+    const visible = [];
+    const seen = new Set();
+    const recent = this.db.all(
+      'SELECT batch_hash, summary, quote, source_episode_ids, created_at FROM cognition_observations ORDER BY created_at DESC, rowid DESC LIMIT 30'
+    );
+    for (const row of recent) {
+      let ids;
+      try { ids = JSON.parse(row.source_episode_ids); } catch { continue; }
+      if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || !ids.every(id => typeof id === 'string')) continue;
+      const sources = this.db.all(
+        'SELECT * FROM cognition_experiences WHERE id IN (SELECT value FROM json_each(?)) ORDER BY occurred_at, id',
+        JSON.stringify(ids)
+      );
+      if (sources.length !== ids.length || sources.some(r => r.observed_at == null)) continue;
+      // Old batches had only an id hash. Require the original quote and dates
+      // as well, without rewriting any existing observation.
+      if (row.batch_hash === shortHash(ids.join(','))) {
+        if (sources.some(r => r.created_at > row.created_at) || !row.quote
+            || !cleanText(sources.at(-1).summary, 400).startsWith(row.quote)) continue;
+      } else if (!buildObservations(sources).some(group => group.batchHash === row.batch_hash)) continue;
+      const text = String(row.summary || '').replace(/[\r\n\t]+/g, ' ').replace(/\[CQ:/gi, '［CQ：').trim().slice(0, 140);
+      if (text && !seen.has(text)) {
+        visible.push(text);
+        seen.add(text);
+      }
+      if (visible.length >= Math.min(5, Math.max(1, Number(limit) || 5))) break;
+    }
+    return visible;
+  }
+
   listObservations({ limit = 20 } = {}) {
     if (!tableExists(this.db, 'cognition_observations')) return [];
     return this.db.all(
       `SELECT id, obs_key, person_id, topic, summary, quote, proof_count, source_episode_ids,
               refines_id, visibility, created_at
-       FROM cognition_observations ORDER BY created_at DESC, id ASC LIMIT ?`,
+       FROM cognition_observations ORDER BY created_at DESC, rowid DESC LIMIT ?`,
       Math.min(100, Math.max(1, Number(limit) || 20))
     );
   }

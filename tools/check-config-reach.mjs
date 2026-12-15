@@ -68,7 +68,7 @@ const GENERIC_SEGMENT_RE = /^(cfg|config|configs|data|obj|object|item|items|valu
 const CONFIG_ROOTS = new Set(['cfg', 'config', 'conf', 'rawConfig', 'fileConfig', 'runtimeConfig']);
 
 const STRONG_LEVELS = new Set(['full', 'tail', 'string', 'feature-call', 'feature-map']);
-const WEAK_LEVELS = new Set(['similar', 'tail-generic', 'line', 'alias', 'parent']);
+const WEAK_LEVELS = new Set(['similar', 'tail-generic', 'tail-context', 'line', 'alias', 'parent']);
 
 const ACCESS_RE = /\?\.\s*([A-Za-z_$][A-Za-z0-9_$]*)|\.\s*([A-Za-z_$][A-Za-z0-9_$]*)|\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]/g;
 const DOTTED_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/;
@@ -459,18 +459,20 @@ export function validateAllowlist(entries, { schemaKeys = [], reachableKeys = []
   return problems;
 }
 
-function buildIndex(root, files) {
+function buildIndex(root, files, sources) {
   const chains = [];
   const literals = new Map();
   const calls = [];
   const featureIds = new Set();
   const words = new Map(); // 「父级名 + 叶子名 同行共现」兜底用
   const accessWords = new Map(); // 只做属性访问（.leaf / ?.leaf / [leaf]）的行号索引
-  const expandCache = new Map();
   for (const rel of files) {
+    // Alias and function tables are local to a source file. Never reuse
+    // another module's expansion just because the variable has the same name.
+    const expandCache = new Map();
     const abs = path.join(root, ...rel.split('/'));
-    if (!fs.existsSync(abs)) continue;
-    const text = fs.readFileSync(abs, 'utf8');
+    if (!sources && !fs.existsSync(abs)) continue;
+    const text = sources ? sources.get(rel) : fs.readFileSync(abs, 'utf8');
     const starts = lineStarts(text);
     const lines = text.split(/\r?\n/);
     const { code, keep, strings } = scanSource(text);
@@ -552,7 +554,11 @@ function evidenceFor(key, index) {
       hits.push({ level: 'full', file: chain.file, line: chain.line, read: chain.read, text: chain.lineText });
     } else if (segments.length >= 2 && chain.paths.some((tokens) => containsPath(tokens, [parent, leaf]))) {
       hits.push({
-        level: GENERIC_SEGMENT_RE.test(parent) ? 'tail-generic' : 'tail',
+        // A short parameter such as limits.perGroupPerDay has no known
+        // origin. If a qualifier is present, a different object's suffix
+        // (e.g. manifest.retention.rawDays) is only weak evidence.
+        level: GENERIC_SEGMENT_RE.test(parent) ? 'tail-generic'
+          : chain.paths.some(tokens => tokens[0] === parent && tokens[1] === leaf) ? 'tail' : 'tail-context',
         file: chain.file,
         line: chain.line,
         read: chain.read,
@@ -600,9 +606,9 @@ function evidenceFor(key, index) {
   return hits;
 }
 
-export function analyzeConfigReach({ root = ROOT, extraVisibleKeys = [], allowlistEntries = null, allowlistFile = DEFAULT_ALLOWLIST } = {}) {
-  const files = listSourceFiles(root);
-  const index = buildIndex(root, files);
+export function analyzeConfigReach({ root = ROOT, sources = null, extraVisibleKeys = [], allowlistEntries = null, allowlistFile = DEFAULT_ALLOWLIST } = {}) {
+  const files = sources ? [...sources.keys()] : listSourceFiles(root);
+  const index = buildIndex(root, files, sources);
   const extra = extraVisibleKeys.map((item) => (typeof item === 'string'
     ? { key: item, kinds: ['card-switch'], cards: [] }
     : { key: item.key, kinds: [item.kind ?? 'card-switch'], cards: item.cards ?? [] }));
@@ -696,7 +702,9 @@ export function formatReport(result) {
   return lines.join('\n');
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// A Windows junction can give argv and the ESM loader different drive letters.
+const isMain = import.meta.main ?? (process.argv[1] && fs.existsSync(process.argv[1])
+  && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)));
 if (isMain) {
   const args = process.argv.slice(2);
   const traceAt = args.indexOf('--trace');
@@ -726,6 +734,6 @@ if (isMain) {
         console.log(...fmtList(result.reachableKeys.map((key) => ({ key, cards: [], kind: 'reachable' }))));
       }
     }
-    if (args.includes('--check') && (result.hard.length || result.allowlistProblems.length)) process.exitCode = 1;
+    if (args.includes('--check') && (!result.files || result.hard.length || result.allowlistProblems.length)) process.exitCode = 1;
   }
 }

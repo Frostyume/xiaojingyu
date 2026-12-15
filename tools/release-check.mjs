@@ -5,76 +5,78 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { deliveryClosure, deliveryInputs, inspectRelease, regularFile } from './release-files.mjs';
+import { scanWorkspace } from './privacy-scan.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const failures = [];
 
-function fail(message) {
-  failures.push(message);
-  console.error(`  ✗ ${message}`);
-}
-
-function ok(message) {
-  console.log(`  ✓ ${message}`);
-}
-
-function run(script) {
-  const res = spawnSync(process.execPath, [script], { cwd: ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
-  return res.status === 0;
-}
-
-function git(args) {
-  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-  if (res.error || res.status !== 0) return null;
-  return (res.stdout ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
-}
-
-console.log('[release-check] 1/4 敏感文件');
-const tracked = git(['ls-files']);
-if (!tracked) {
-  fail('无法读取 git 跟踪文件（不在 git 仓库或 git 不可用）');
-} else {
-  const forbidden = tracked.filter((file) => (
-    file === 'config.json'
-    || file.startsWith('state/')
-    || file.startsWith('audio/')
-    || /\.(log|bak)$/i.test(file)
-    || /(^|\/)\.env(\.|$)/i.test(file)
-  ));
-  if (forbidden.length) fail(`以下敏感/运行文件已被 git 跟踪：${forbidden.slice(0, 8).join(', ')}${forbidden.length > 8 ? '…' : ''}`);
-  else ok(`已跟踪文件 ${tracked.length} 个，未发现 config/state/audio/日志/备份`);
-}
-
-console.log('[release-check] 2/4 .gitignore 基线');
-let ignore = '';
-try { ignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8'); } catch { fail('缺少 .gitignore'); }
-for (const rule of ['config.json', 'state/', 'audio/']) {
-  if (ignore && !ignore.split(/\r?\n/).some((line) => line.trim() === rule || line.trim() === `/${rule}`)) {
-    fail(`.gitignore 缺少 ${rule}`);
-  }
-}
-if (ignore) ok('config.json / state/ / audio/ 均在 .gitignore');
-
-console.log('[release-check] 3/4 配置模板');
-for (const file of ['config.example.json', 'tools/privacy-rules.example.json']) {
+export function checkCandidate(root, { spawn } = {}) {
+  const failures = [];
+  const read = name => fs.readFileSync(regularFile(root, name), 'utf8').replace(/^\uFEFF/, '');
+  const inspect = () => inspectRelease(root, JSON.parse(read('package.json')), spawn);
+  let snapshot;
   try {
-    JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/^\uFEFF/, ''));
-    ok(`${file} 可解析`);
-  } catch (error) {
-    fail(`${file} 无法解析：${error?.message ?? error}`);
+    snapshot = inspect();
+    const { forbidden, missing, untracked, unstaged } = snapshot;
+    if (forbidden) failures.push('Git 已跟踪禁入文件 ' + forbidden + ' 个');
+    if (missing.length) failures.push('索引缺少交付文件 ' + missing.length + ' 个');
+    if (untracked) failures.push('未跟踪的交付文件 ' + untracked + ' 个');
+    if (unstaged) failures.push('工作树与索引不同的文件 ' + unstaged + ' 个');
+  } catch {
+    failures.push('无法确认 Git 索引，请检查 Git、合并冲突、链接或跳过检查的文件');
   }
+  try {
+    const rules = read('.gitignore').split(/\r?\n/).map(line => line.trim().replace(/^\//, ''));
+    for (const rule of ['config.json', 'state/', 'audio/', 'tools/privacy-rules.json']) {
+      if (!rules.includes(rule)) failures.push('.gitignore 缺少 ' + rule);
+    }
+  } catch {
+    failures.push('无法读取 .gitignore');
+  }
+  for (const file of ['config.example.json', 'tools/privacy-rules.example.json']) {
+    try { JSON.parse(read(file)); }
+    catch { failures.push(file + ' 缺失或无法解析'); }
+  }
+
+  if (failures.length) return failures;
+  try {
+    const inputs = deliveryInputs(JSON.parse(read('package.json')));
+    deliveryClosure(root, inputs, snapshot.paths);
+  } catch (error) {
+    failures.push(error.message === 'vm-required'
+      ? '请使用 npm run release:check 启用模块解析'
+      : '发布入口、静态依赖或贴纸资源不完整，请核对索引并执行 npm run test:release');
+    return failures;
+  }
+  const checkScan = result => {
+    if (result.source !== 'git ls-files' || result.incomplete.length) failures.push('隐私扫描未完整执行');
+    if (result.findings.length) failures.push('隐私扫描命中 ' + result.findings.length + ' 处，请在本机复核');
+  };
+  const options = { spawn, expected: snapshot.paths };
+  const scan = scanWorkspace(root, options);
+  checkScan(scan);
+  // Local exemptions must never weaken the clean-checkout rules.
+  if (scan.rulesFromFile) checkScan(scanWorkspace(root, { ...options, localRules: false }));
+  try {
+    const after = inspect();
+    if (after.fingerprint !== snapshot.fingerprint || after.unstaged || after.untracked || after.missing.length) {
+      failures.push('扫描期间候选版本发生变化，请重新检查');
+    }
+  } catch {
+    failures.push('无法复核候选版本');
+  }
+  return failures;
 }
 
-console.log('[release-check] 4/4 隐私扫描');
-if (!run('tools/privacy-scan.mjs')) fail('隐私扫描未通过（见上方命中）');
-else ok('隐私扫描通过');
-
-if (failures.length) {
-  console.error(`\n[release-check] 硬检查失败 ${failures.length} 项，禁止发布/推送`);
-  process.exitCode = 1;
-} else {
+function main() {
+  const failures = checkCandidate(ROOT);
+  if (failures.length) {
+    for (const failure of failures) console.error('  ✗ ' + failure);
+    console.error('[release-check] 检查失败，禁止发布或推送');
+    process.exitCode = 1;
+    return;
+  }
   console.log('\n[release-check] 硬检查通过。发布前仍需人工完成：');
   console.log('  1. 轮换 QQ 密码、SnowLuma 访问令牌、DSH 令牌、搜索 API Key');
   console.log('  2. 替换 config.example.json 里的 ownerQQ/群号/路径为占位值');
@@ -82,3 +84,5 @@ if (failures.length) {
   console.log('  4. 用全新 clone 跑一次 npm ci && npm run verify，确认不依赖本机状态');
   console.log('  5. 确认 git 历史里没有曾经提交过 config.json/state/真实凭据');
 }
+
+if (import.meta.main ?? (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) main();

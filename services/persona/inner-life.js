@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { createTurnCollector } from '../../channels/dsh/client.js';
+import { workspaceIdFromCreate, sessionIdFromCreate, createTurnCollector } from '../../channels/dsh/client.js';
 import { defaultPersonaState, normalizePersonaState, applyReflection, applyReflectionV3, applyMoodNudge, renderPersonaStateBlock, describePersonaState, MOOD_V3_DEFAULTS, MOOD_EVENT_TYPES, EVENT_INTENSITY_GUIDE, targetEnergyAt, moodTierLabel, previewPersonaState } from './persona-state.js';
 import { collectAutoMoodEvents } from '../../runtime/persona/mood-events.js';
 import { appendMoodHistory, readMoodHistory, summarizeMoodHistory } from '../../runtime/persona/mood-history.js';
@@ -31,13 +31,14 @@ import { SENSITIVE_RE } from '../../runtime/kernel/sensitive.js';
 import { parseBlacklistIntentOutput } from '../../runtime/control/blacklist.js';
 import { cleanMoodVoiceTail, MOOD_VOICE_TAIL_MAX_CHARS } from '../media/mood-voice-cadence.js';
 import { AI_TIP_CATEGORIES, categoryById, inWindow, isDuplicateTip, nextSlotAt, pickCategory, pickTipLinks, parseTipOutput, rollDailyTarget } from '../../runtime/persona/ai-tips.js';
-import { normalizeShareConfig, normalizeShareModule, moduleFacets, engineFacets, hasEngineFacets, facetRuntime, pickShareFacet, parseShareOutput, validateShareOutput, verificationPending, moduleDayTarget, nextFacetAt, inWindowAt, topicTooSimilar, recentShareUrls, urlAlreadyShared, SHARE_TEMPLATES } from '../../runtime/share/share-modules.js';
-import { loadShareState, saveShareState, groupBudgetCheck, recordGroupSend, recordModuleSend, recordModuleFailure, setVerification, migrateAiTipsState, localDayKey as shareDayKey, globalBudgetCheck, recordGlobalSend, nextGlobalWindowAt } from '../../runtime/share/share-state.js';
+import { normalizeShareConfig, normalizeShareModule, moduleFacets, engineFacets, hasEngineFacets, facetRuntime, pickShareFacet, parseShareOutput, validateShareOutput, verificationPending, moduleDailyCap, moduleDayTarget, nextFacetAt, inWindowAt, topicTooSimilar, recentShareUrls, urlAlreadyShared, SHARE_TEMPLATES } from '../../runtime/share/share-modules.js';
+import { loadShareState, saveShareState, shareQuotaView, groupBudgetCheck, recordGroupSend, recordModuleSend, recordModuleFailure, resetShareFailures, setVerification, migrateAiTipsState, localDayKey as shareDayKey, globalBudgetCheck, recordGlobalSend, nextGlobalWindowAt } from '../../runtime/share/share-state.js';
 import { buildShareTask } from '../../runtime/share/share-prompts.js';
 import { formatShareCaption, formatShareLinksText, formatAiTipLinks, formatTipCaption, splitShareComments, stripShareUrls } from '../../runtime/share/share-format.js';
 import { featureEnabled, featureForInnerJob, featureForShareModule, shareEngineEnabled, shareModuleEnabled } from '../../runtime/control/feature-switches.js';
 import { ANIME_SCENE_STICKER_DIR, SCENE_STICKER_DIR, loadSceneStickers, pickSceneSticker } from '../media/scene-stickers.js';
 import { normalizeStickerStyle } from '../media/pixel-stickers.js';
+import { shareDeliveryGuard, shareDraftMatches, validateCommentState } from '../../runtime/persona/share-guard.js';
 import { normalizeLifeShareConfig, nextLifeShareAt, pickLifeScene, pickLifeShareTarget, resolveLifeShareLine, buildLifeShareDraft, normalizePendingLifeShare, normalizeLifeShareState, lifeShareTargetKind, LIFE_SHARE_LINE_MAX } from '../../runtime/persona/life-share.js';
 
 const DEFAULTS = {
@@ -124,8 +125,9 @@ export function createInnerLife(deps) {
     log,
     stateDir,
     sendToQQ,
+    retireShareDelivery,
+    shareQuotaReceipts = () => [],
     onebotSend,
-    lastSendSucceeded,
     getSimulationState,
     sendSceneSticker,
     getEsportsFeed,
@@ -161,7 +163,7 @@ export function createInnerLife(deps) {
   const innerSessions = new Set();
   const collectors = new Map();
   const waiters = new Map();
-  let innerSessionId = null;
+  let innerSessionId = null, innerSessionPreset = null;
   let timer = null;
   let taskChain = Promise.resolve();
   let started = false;
@@ -243,7 +245,7 @@ export function createInnerLife(deps) {
     return targets[0] || '';
   }
 
-  function pickShareTarget(il, state, now = Date.now()) {
+  function pickShareTarget(il, state, quota, now = Date.now()) {
     const targets = shareTargets(il);
     if (!targets.length) return '';
     const minGap = Math.max(0, Number(il.groupShare?.minGapMs) || 0);
@@ -252,7 +254,7 @@ export function createInnerLife(deps) {
     let best = '';
     let bestAt = Number.POSITIVE_INFINITY;
     for (const key of targets) {
-      const last = Number(lastMap[key]) || 0;
+      const last = Math.max(Number(lastMap[key]) || 0, quota?.groupLastAt.get(key) || 0);
       if (minGap > 0 && last && now - last < minGap) continue;
       let st;
       try {
@@ -330,8 +332,27 @@ export function createInnerLife(deps) {
     writeJson(files.curiosity, state);
   }
 
+  function readLegacyTipState() {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(files.aiTips, 'utf8').replace(/^\uFEFF/, ''));
+    } catch (error) {
+      if (error?.code === 'ENOENT') return {};
+      throw new Error('旧版 AI 知识记录读取失败，已保留原文件并停止迁移');
+    }
+    const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    const count = v => v == null || (Number.isSafeInteger(v) && v >= 0);
+    if (!object(raw) || (raw.paused != null && typeof raw.paused !== 'boolean')
+        || !count(raw.sentToday) || !count(raw.dailyTarget) || !count(raw.lastSentAt)
+        || (raw.history != null && (!Array.isArray(raw.history) || !raw.history.every(object)))
+        || (raw.lastPreview != null && (!object(raw.lastPreview) || !Array.isArray(raw.lastPreview.items)))) {
+      throw new Error('旧版 AI 知识记录结构异常，已保留原文件并停止迁移');
+    }
+    return raw;
+  }
+
   function loadAiTips() {
-    const raw = readJson(files.aiTips, {}) || {};
+    const raw = readLegacyTipState();
     const day = localDayKey();
     const state = {
       version: 1,
@@ -386,8 +407,38 @@ export function createInnerLife(deps) {
     writeJson(files.aiTips, state);
   }
 
-  function loadInner() {
-    const raw = readJson(files.inner, {}) || {};
+  // A job awaiting model or gateway I/O may hold an older copy of this shared file.
+  const approvalFields = { pendingDraft: 'qzone', pendingShare: 'curiosity' };
+  const approvalVersions = new WeakMap();
+  const approvalStats = ['qzone.approvedCount', 'qzone.auto', 'qzone.paused', 'history.qzonePosts',
+    'counts.qzone', 'lastQzoneAt', 'history.groupShares', 'counts.groupShare', 'lastShareAt', 'lastShareByTarget'];
+
+  function approvalVersion(state) {
+    const fields = {};
+    for (const field of [...Object.keys(approvalFields), ...approvalStats]) {
+      const [name, key] = field.split('.');
+      fields[field] = draftIdentity(key ? state[name][key] : state[name]);
+    }
+    return fields;
+  }
+
+  const lifeVersions = new WeakMap();
+  function lifeVersion(state) {
+    return draftIdentity([normalizePendingLifeShare(state.pendingLifeShare), normalizeLifeShareState(state.lifeShare)]);
+  }
+
+  function loadInner(strict = false) {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(files.inner, 'utf8'));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid inner state');
+      if (strict === true && raw.pendingLifeShare?.delivery !== undefined && !normalizePendingLifeShare(raw.pendingLifeShare)) {
+        throw new Error('invalid life share delivery record');
+      }
+    } catch (error) {
+      if (strict === true && error.code !== 'ENOENT') throw error;
+      raw = {};
+    }
     const day = localDayKey();
     const counts = raw.counts && typeof raw.counts === 'object' ? raw.counts : {};
     const next = raw.next && typeof raw.next === 'object' ? raw.next : {};
@@ -432,11 +483,39 @@ export function createInnerLife(deps) {
       state.day = day;
       state.counts = { curiosity: 0, groupShare: 0, qzone: 0, lifeShare: 0 };
     }
+    approvalVersions.set(state, approvalVersion(state));
+    lifeVersions.set(state, lifeVersion(state));
     return state;
   }
 
   function saveInner(state) {
+    const latest = loadInner(true);
+    const before = lifeVersions.get(state);
+    if (before !== lifeVersions.get(latest)) {
+      if (before !== lifeVersion(state)) throw new Error('life share draft changed');
+      state.pendingLifeShare = latest.pendingLifeShare;
+      state.lifeShare = latest.lifeShare;
+      state.next.lifeShare = latest.next.lifeShare;
+    }
+    // Never let an earlier asynchronous job resurrect, replace or clear a
+    // different approved draft, including a delivery awaiting reconciliation.
+    for (const [field, job] of Object.entries(approvalFields)) {
+      const previous = approvalVersions.get(state)?.[field];
+      if (previous === approvalVersions.get(latest)[field]) continue;
+      if (previous !== draftIdentity(state[field])) throw new Error('content draft changed');
+      state[field] = latest[field];
+      state.next[job] = latest.next[job];
+    }
+    const local = approvalVersion(state);
+    for (const field of approvalStats) {
+      if (approvalVersions.get(state)?.[field] !== local[field]) continue;
+      const [name, key] = field.split('.');
+      if (key) state[name][key] = latest[name][key];
+      else state[name] = latest[name];
+    }
     writeJson(files.inner, state);
+    approvalVersions.set(state, approvalVersion(state));
+    lifeVersions.set(state, lifeVersion(state));
   }
 
   function isQuiet(il, date = new Date()) {
@@ -621,34 +700,48 @@ export function createInnerLife(deps) {
     return topics;
   }
 
-  async function ensureInnerSession() {
+  async function ensureInnerSession(waitFor) {
+    const readPreset = () => resolvePresetName(cfg.simulation?.agentPreset || cfg.agentPreset, { strict: true });
+    const preset = readPreset();
+    const checkPreset = () => {
+      if (!preset || readPreset() !== preset) {
+        throw Object.assign(new Error('内心生活会话缺少安全 preset'), { code: 'INNER_PRESET_UNAVAILABLE' });
+      }
+    };
+    checkPreset();
+    if (innerSessionId && innerSessionPreset !== preset) invalidateInnerSession();
     if (innerSessionId) {
       innerSessions.add(innerSessionId);
       try { api.events.follow(innerSessionId); } catch {}
       return innerSessionId;
     }
-    const preset = resolvePresetName(cfg.simulation?.agentPreset || cfg.agentPreset, { strict: true });
-    if (!preset) throw new Error('内心生活会话缺少安全 preset');
     const saved = readJson(files.session, null);
-    if (saved?.sessionId && saved.preset === preset) {
+    if (typeof saved?.sessionId === 'string' && saved.sessionId.trim() && saved.preset === preset) {
+      innerSessionPreset = preset;
       innerSessionId = String(saved.sessionId);
       innerSessions.add(innerSessionId);
       try { api.events.follow(innerSessionId); } catch {}
-      const applied = await ensureChatModel(innerSessionId);
+      const applied = await waitFor(ensureChatModel(innerSessionId));
+      checkPreset();
       if (applied !== 'not-found') return innerSessionId;
       invalidateInnerSession();
     }
     const dir = path.join(stateDir, 'inner-agent');
     fs.mkdirSync(dir, { recursive: true });
-    const wsValue = unwrap(await api.workspace.create({ path: dir }), 'inner workspace.create');
+    const wsValue = unwrap(await waitFor(api.workspace.create({ path: dir })), 'inner workspace.create');
+    const workspaceId = workspaceIdFromCreate(wsValue);
     if (wsValue.created) {
-      try { await api.workspace.rename({ workspaceId: wsValue.workspaceId, title: `${getRoleName?.() || '小鲸鱼'}的内心生活` }); } catch {}
+      await waitFor(Promise.resolve().then(() => api.workspace.rename({ workspaceId, title: `${getRoleName?.() || '小鲸鱼'}的内心生活` })).catch(() => {}));
     }
-    const value = unwrap(await api.sessions.create({ workspaceId: wsValue.workspaceId, agentPreset: preset }), 'inner session.create');
-    innerSessionId = value.sessionId;
+    checkPreset();
+    const value = unwrap(await waitFor(api.sessions.create({ workspaceId, agentPreset: preset })), 'inner session.create');
+    checkPreset();
+    innerSessionId = sessionIdFromCreate(value, preset);
+    innerSessionPreset = preset;
     innerSessions.add(innerSessionId);
     api.events.follow(innerSessionId);
-    await ensureChatModel(innerSessionId);
+    await waitFor(ensureChatModel(innerSessionId));
+    checkPreset();
     writeJson(files.session, { sessionId: innerSessionId, preset });
     log(`[inner] 内心会话已创建：${innerSessionId}`);
     return innerSessionId;
@@ -657,31 +750,32 @@ export function createInnerLife(deps) {
   function invalidateInnerSession() {
     const old = innerSessionId;
     innerSessionId = null;
-    if (old) innerSessions.delete(old);
-    try { fs.rmSync(files.session, { force: true }); } catch {}
+    innerSessionPreset = null;
+    if (old) {
+      innerSessions.delete(old);
+      collectors.delete(old);
+      try { fs.rmSync(files.session, { force: true }); } catch {}
+    }
   }
 
-  function waitTurn(sessionId, timeoutMs) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const arr = waiters.get(sessionId) ?? [];
-        const idx = arr.findIndex((w) => w.timer === timer);
-        if (idx >= 0) arr.splice(idx, 1);
-        if (arr.length === 0) waiters.delete(sessionId);
-        reject(new Error(`内心会话 turn 超时(${timeoutMs}ms)`));
-      }, timeoutMs);
-      const arr = waiters.get(sessionId) ?? [];
-      arr.push({ resolve, reject, timer });
-      waiters.set(sessionId, arr);
+  // The provider may finish a turn before prompt() resolves. Register one owner first.
+  let turnChain = Promise.resolve();
+  let pendingTurns = 0;
+  let pendingTasks = 0;
+  function waitTurn(sessionId) {
+    const waiter = {};
+    waiter.result = new Promise((resolve, reject) => {
+      waiter.resolve = resolve;
+      waiter.reject = reject;
     });
+    waiters.set(sessionId, waiter);
+    return waiter;
   }
 
   function cancelWaiter(sessionId, waiter) {
-    const arr = waiters.get(sessionId) ?? [];
-    const idx = arr.findIndex((w) => w.timer === waiter.timer);
-    if (idx >= 0) arr.splice(idx, 1);
-    if (arr.length === 0) waiters.delete(sessionId);
-    clearTimeout(waiter.timer);
+    if (waiters.get(sessionId) !== waiter) return;
+    waiters.delete(sessionId);
+    collectors.delete(sessionId);
   }
 
   function isInnerSession(sessionId) {
@@ -690,7 +784,7 @@ export function createInnerLife(deps) {
 
   function handleEvent(sessionId, event) {
     const id = String(sessionId);
-    if (!innerSessions.has(id)) return;
+    if (!innerSessions.has(id) || !waiters.has(id)) return;
     let collector = collectors.get(id) ?? null;
     if (!collector && event?.type === 'turn/start') {
       collector = createTurnCollector();
@@ -699,11 +793,8 @@ export function createInnerLife(deps) {
     const ended = collector ? collector.push(event) : null;
     if (!ended) return;
     collectors.delete(id);
-    const arr = waiters.get(id) ?? [];
-    const waiter = arr.shift();
-    if (arr.length === 0) waiters.delete(id);
-    if (!waiter) return;
-    clearTimeout(waiter.timer);
+    const waiter = waiters.get(id);
+    waiters.delete(id); // Keep the submission deadline until both promises settle.
     if (ended.reason?.kind === 'completed' && String(ended.text || '').trim()) waiter.resolve(ended.text);
     else {
       const reason = ended.reason || {};
@@ -712,36 +803,53 @@ export function createInnerLife(deps) {
     }
   }
 
-  async function runTurn(promptText, timeoutMs = 180000, images = []) {
-    let sessionId = await ensureInnerSession();
+  function runTurn(promptText, timeoutMs = 180000, images = [], options = {}) {
+    pendingTurns++;
+    // One budget covers queueing, session creation, model setup and both prompt attempts.
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('内心会话 turn 超时(' + timeoutMs + 'ms)')), timeoutMs);
+    });
+    const waitFor = task => Promise.race([task, deadline]);
+    const next = waitFor(turnChain)
+      .then(() => submitInnerTurn(promptText, waitFor, images, options))
+      .finally(() => { pendingTurns--; clearTimeout(timer); });
+    // A queued request expiring must not release the slot held by its predecessor.
+    turnChain = Promise.allSettled([turnChain, next]).then(() => {});
+    return next;
+  }
+
+  async function submitInnerTurn(promptText, waitFor, images, { canSubmit, retryMissingSession = true }) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const waiter = waitTurn(sessionId, timeoutMs);
+      if (canSubmit && !canSubmit()) throw new Error('任务已暂停或取消');
+      let sessionId, waiter;
       try {
+        // Each external await in setup shares the deadline. A late create result never
+        // resumes the setup function to overwrite a newer session or its saved id.
+        sessionId = await ensureInnerSession(waitFor);
+        waiter = waitTurn(sessionId);
         const content = [{ type: 'text', text: promptText }];
         for (const img of Array.isArray(images) ? images.slice(0, 3) : []) {
           if (img?.buffer && img.buffer.length > 0) {
             content.push({ type: 'image', mediaType: img.mimeType || 'image/jpeg', data: img.buffer.toString('base64'), name: img.name || 'qzone-image' });
           }
         }
-        const accepted = await api.sessions.prompt({
-          sessionId,
-          mode: 'queue',
-          content
+        const submit = Promise.resolve().then(async () => {
+          if (canSubmit && !canSubmit()) throw Object.assign(new Error('任务已暂停或取消'), { code: 'TURN_CANCELLED_BEFORE_SUBMIT' });
+          const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content });
+          if (!accepted.result.ok) {
+            throw new Error(`内心会话拒绝 prompt：${accepted.result.error?.code}: ${accepted.result.error?.message}`);
+          }
         });
-        if (!accepted.result.ok) {
-          cancelWaiter(sessionId, waiter);
-          throw new Error(`内心会话拒绝 prompt：${accepted.result.error?.code}: ${accepted.result.error?.message}`);
-        }
-        return await waiter;
+        const [, reply] = await waitFor(Promise.all([submit, waiter.result]));
+        return reply;
       } catch (error) {
-        cancelWaiter(sessionId, waiter);
-        const message = String(error?.message ?? error);
-        if (attempt === 0 && /not.?found|404|不存在/i.test(message)) {
-          invalidateInnerSession();
-          sessionId = await ensureInnerSession();
-          continue;
-        }
+        // A timed-out submission can still complete. Never reuse its session for the next request.
+        if (error?.code !== 'TURN_CANCELLED_BEFORE_SUBMIT' && error?.code !== 'INNER_PRESET_UNAVAILABLE') invalidateInnerSession();
+        if (retryMissingSession && sessionId && attempt === 0 && /not.?found|404|不存在/i.test(String(error?.message ?? error))) continue;
         throw error;
+      } finally {
+        if (waiter) cancelWaiter(sessionId, waiter);
       }
     }
     throw new Error('内心会话重试后仍失败');
@@ -894,6 +1002,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     if (!abs.startsWith(dir + path.sep) || !fs.existsSync(abs)) return empty;
     try {
       const buffer = fs.readFileSync(abs);
+      if (scene?.sceneDigest && crypto.createHash('sha256').update(buffer).digest('hex') !== scene.sceneDigest) return empty;
       const maxBytes = Number(cfg.simulation?.imageLibrary?.maxBytes) || 20 * 1024 * 1024;
       if (buffer.length > maxBytes) return empty;
       return { images: [`base64://${buffer.toString('base64')}`], name: `场景：${scene.sceneLabel || scene.scene}` };
@@ -1309,6 +1418,74 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     return text;
   }
 
+  // Re-read the original approval at dispatch, including after a process restart.
+  function canDeliverShare(key, guard) {
+    try {
+      if (!guard || !/^[a-f0-9-]{36}$/i.test(guard.deliveryId) || typeof guard.force !== 'boolean') return false;
+      const { source, moduleId, force } = guard;
+      const matches = draft => shareDraftMatches(key, guard, draft)
+        && (draft.delivery.automatic === true || Date.now() < Number(draft.expiresAt));
+      if (source === 'module') {
+        const state = loadShareModulesState({ readOnly: true });
+        const m = state.modules[moduleId];
+        if (!matches(m?.pending) || shareBlock(moduleId, key, state, force, true)) return false;
+        return !m.pending.delivery.automatic || !verificationPending(shareModulesConfig().modules[moduleId], m);
+      }
+      const state = loadInner(true);
+      if (source === 'life') {
+        const draft = state.pendingLifeShare;
+        return matches(draft) && !lifeShareBlocked(draft, state) && lifeShareAssetMatches(draft);
+      }
+      if (source !== 'group' || !matches(state.pendingShare) || contentBlocked('share', state.pendingShare, state)) return false;
+      const il = ilCfg();
+      const { delivery } = state.pendingShare;
+      if (groupShareBlocked(state, il, { delivery, target: delivery.automatic ? key : '', force })) return false;
+      if (delivery.automatic) {
+        if (!shareTargets(il).includes(key)) return false;
+        const idleMs = Number(il.groupShare.idleMs) || 0;
+        if (idleMs > 0 && Date.now() - getSimulationState(key).lastIncomingAt < idleMs) return false;
+        if (il.groupShare.requireApproval || !il.curiosity.enabled || (!force && isQuiet(il))) return false;
+        if (Date.now() >= state.pendingShare.expiresAt) return false;
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  const activeShareDeliveries = new Set();
+
+  async function withShareDelivery(guard, run) {
+    activeShareDeliveries.add(guard.deliveryId);
+    try { return await run(); }
+    finally { activeShareDeliveries.delete(guard.deliveryId); }
+  }
+
+  function closeModuleReview(id, reviewId) {
+    const state = loadShareModulesState();
+    const module = shareModulesConfig().modules[id];
+    const m = state.modules[id];
+    if (!module || !m?.pending?.delivery || reviewId !== draftIdentity([id, m.pending])) {
+      return { ok: false, status: 'draft-changed', error: '待核对记录已变，请刷新后重新核对。' };
+    }
+    if (!retireDraftDelivery(m.pending)) return { ok: false, status: 'busy', error: '分享正在投递，暂时无法关闭核对记录。' };
+    m.pending = null;
+    m.nextAt = m.paused || !module.enabled ? 0 : nextShareModuleAt(module, m, Date.now());
+    saveShareModulesState(state);
+    scheduleNext();
+    return { ok: true, status: 'reviewed', message: '已关闭核对记录并取消未发送的排队文字。已送达的消息无法撤回。' };
+  }
+
+  function retireDraftDelivery(draft, life = false) {
+    if (activeShareDeliveries.has(draft.delivery?.id)) return false;
+    if (draft.target === 'qzone' || !retireShareDelivery) return true;
+    const legacy = life ? 'lifeShare:' + draft.target + ':' + draft.createdAt : '';
+    return retireShareDelivery(draft.target, draft.delivery?.id, legacy) === true;
+  }
+
+  async function sendShareText(key, text, shareGuard) {
+    const sent = await sendToQQ(key, text, { shareGuard });
+    return sent === true;
+  }
+
   async function sendOwner(text) {
     if (!cfg.ownerQQ) return null;
     try {
@@ -1319,15 +1496,12 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     }
   }
 
-  async function sendGroupShare(key, text, candidates, { force = false } = {}) {
+  async function sendGroupShare(key, text, candidates, { force = false, canContinue = null, shareGuard = null } = {}) {
     const il = ilCfg();
-    const state = loadInner();
+    let state = loadInner();
     const now = Date.now();
     if (!il.groupShare.enabled) return false;
-    if (state.counts.groupShare >= il.groupShare.maxPerDay) return false;
-    // 节奏按“每个群”计算：发完 A 群后可以轮到 B 群，不会因为全局间隔把别的群也卡住。
-    const lastByTarget = state.lastShareByTarget?.[key] || 0;
-    if (!force && lastByTarget && now - lastByTarget < il.groupShare.minGapMs) return false;
+    if (groupShareBlocked(state, il, { target: key, force })) return false;
     if (!force && isQuiet(il)) return false;
     if (!isSessionAllowedInCurrentMode(key)) return false;
     const st = getSimulationState(key);
@@ -1345,43 +1519,234 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       saveInner(state);
       return false;
     }
-    if (naturalShareEnabled()) {
-      const leadUrl = String(candidates?.[0]?.url || '').trim();
-      const res = await sendNaturalShare(key, { text: shareText, title: '', sourceUrl: leadUrl }, { links: leadUrl ? [{ title: '来源', url: leadUrl }] : [] });
-      if (res.failed) {
-        log(`[inner] 群分享发送失败（${key}），不记账`);
-        return false;
-      }
-    } else {
-      await sendToQQ(key, shareText);
-      if (lastSendSucceeded && lastSendSucceeded(key) === false) {
-        log(`[inner] 群分享发送失败（${key}），不记账`);
-        return false;
-      }
+    const automatic = !shareGuard;
+    if (automatic) {
+      if (state.pendingShare || il.groupShare.requireApproval || contentBlocked('share', { target: key }, state)) return false;
+      const draft = {
+        text: shareText, target: key, createdAt: now, expiresAt: now + il.approvalTimeoutMs,
+        delivery: { id: crypto.randomUUID(), startedAt: now, automatic: true }
+      };
+      state.pendingShare = draft;
+      state.next.curiosity = 0;
+      saveInner(state);
+      shareGuard = shareDeliveryGuard('group', draft, '', force);
+      canContinue = () => canDeliverShare(key, shareGuard);
     }
-    try { await sendSceneSticker?.(key, shareText); } catch {}
-    state.counts.groupShare += 1;
-    state.lastShareAt = now;
-    state.lastShareByTarget = { ...(state.lastShareByTarget || {}), [key]: now };
-    state.history.groupShares.unshift({ at: now, text: shareText, url: candidates?.[0]?.url ?? '', target: key, source: candidates?.[0]?.source ?? '' });
-    state.history.groupShares = state.history.groupShares.slice(0, 60);
-    saveInner(state);
-    if (appendActivity) {
-      try { appendActivity(`${key} [inner] 主动分享：${shareText.slice(0, 80)}`); } catch {}
-    }
-    log(`[inner] 已分享到 ${key}：${shareText.slice(0, 120)}`);
-    return true;
+    return withShareDelivery(shareGuard, async () => {
+      if (canContinue && !canContinue()) return false;
+      if (naturalShareEnabled()) {
+        const leadUrl = String(candidates?.[0]?.url || '').trim();
+        const res = await sendNaturalShare(key, { text: shareText, title: '', sourceUrl: leadUrl }, { canContinue, shareGuard, links: leadUrl ? [{ title: '来源', url: leadUrl }] : [] });
+        if (res.failed) {
+          log(`[inner] 群分享发送失败（${key}），不记账`);
+          return false;
+        }
+      } else {
+        if (!await sendShareText(key, shareText, shareGuard)) {
+          log(`[inner] 群分享发送失败（${key}），不记账`);
+          return false;
+        }
+      }
+      if (canContinue && !canContinue()) return false;
+      try { await sendSceneSticker?.(key, shareText); } catch {}
+      if (canContinue && !canContinue()) return false;
+      state = loadInner(true);
+      if (automatic) state.pendingShare = null;
+      state.counts.groupShare += 1;
+      state.lastShareAt = now;
+      state.lastShareByTarget = { ...(state.lastShareByTarget || {}), [key]: now };
+      state.history.groupShares.unshift({ at: now, text: shareText, url: candidates?.[0]?.url ?? '', target: key, source: candidates?.[0]?.source ?? '' });
+      state.history.groupShares = state.history.groupShares.slice(0, 60);
+      saveInner(state);
+      recordLegacyShareSend(Date.now(), shareGuard.deliveryId);
+      if (appendActivity) {
+        try { appendActivity(`${key} [inner] 主动分享：${shareText.slice(0, 80)}`); } catch {}
+      }
+      log(`[inner] 已分享到 ${key}：${shareText.slice(0, 120)}`);
+      return true;
+    });
+
   }
 
-  function recordLegacyShareSend(now = Date.now()) {
+  const publishingContent = new Set();
+  let editingQzone = false;
+
+  function getContentReview(kind, draft) {
+    const visibility = kind === 'qzone' ? Number(ilCfg().qzone.visibility) || 1 : null;
+    return {
+      // Invalidate controls rendered by versions that clipped the review text.
+      draftId: draft ? draftIdentity(['full-text', kind, visibility, draft]) : '',
+      ...(kind === 'qzone' && { visibility, visibilityLabel: qzoneVisibilityLabel(visibility),
+        previewPending: Boolean(draft && (Object.hasOwn(draft, 'previewPending') || Object.hasOwn(draft, 'previewId'))) }),
+      deliveryPending: Boolean(draft && Object.hasOwn(draft, 'delivery'))
+    };
+  }
+
+  // Private-chat approval must refer to the content and audience in the
+  // acknowledged preview, even if settings change before the owner replies.
+  function qzonePreviewDigest(draft, visibility, owner) {
+    const { previewDigest, ...shown } = draft;
+    return draftIdentity([String(owner), visibility, shown]);
+  }
+
+  function imageSourceDigest(ref) {
+    try {
+      const lib = imageLibraryDep();
+      const entry = ref && lib?.find(ref);
+      if (!entry) return '';
+      const file = lib.pathFor(entry);
+      const limit = Number(cfg.simulation?.imageLibrary?.maxBytes) || 20 * 1024 * 1024;
+      if (!file || fs.statSync(file).size > limit) return '';
+      return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    } catch { return ''; }
+  }
+
+  function ownerPreviewConfirmed(receipt) {
+    const id = receipt?.message_id ?? receipt?.messageId;
+    return (typeof id === 'string' || Number.isSafeInteger(id)) && /^-?[1-9]\d*$/.test(String(id));
+  }
+
+  function contentBlocked(kind, draft, state) {
+    const il = ilCfg();
+    if (il.dryRun) return { status: 'dryRun', error: '演练模式下没有发送。' };
+    if (getMode() !== 'simulation' || isPaused()) return { status: 'paused', error: '当前状态不允许发送。' };
+    if (!il.enabled || !featureEnabled(cfg, kind)) return { status: 'disabled', error: '功能已关闭。' };
+    if (kind === 'qzone') {
+      if (!il.qzone.enabled || state.qzone.paused) return { status: 'disabled', error: '空间发布已关闭或暂停。' };
+      if ((draft.imageRef || draft.imageDigest || draft.imageName) && (!draft.imageRef || !draft.imageDigest || imageSourceDigest(draft.imageRef) !== draft.imageDigest)) {
+        return { status: 'asset-changed', error: '无法核实审核时的配图，请放弃后重新生成。' };
+      }
+    } else {
+      if (!shareEngineEnabled(cfg) || !il.groupShare.enabled) return { status: 'disabled', error: '群分享已关闭。' };
+      if (!/^group:\d+$/.test(draft.target || '') || !isSessionAllowedInCurrentMode(draft.target)
+          || !cfg.allow?.groups?.some?.(value => 'group:' + String(value).replace(/^group:/, '') === draft.target)) {
+        return { status: 'not-allowed', error: '目标群未设置或已不在白名单中。' };
+      }
+    }
+    return null;
+  }
+
+  // A console action is scoped to one type. It must never fall back to the
+  // private-chat shorthand that selects another outstanding draft.
+  async function reviewContentDraft(kind, action, expectedId) {
+    const reject = (status, error) => ({ ok: false, status, error });
+    const uncertain = () => reject('delivery-unconfirmed', '投递待核对，请查看目标和发件队列，暂勿重发。');
+    if (!['share', 'qzone'].includes(kind) || !['approve', 'cancel', 'reviewed'].includes(action)) {
+      return reject('invalid', '无效的审批操作。');
+    }
+    if (publishingContent.has(kind)) return reject('busy', '正在发送，请等待结果。');
+    const qzone = kind === 'qzone';
+    const field = qzone ? 'pendingDraft' : 'pendingShare';
+    const job = approvalFields[field];
+    const il = ilCfg();
+    let reserved = false;
+    try {
+      const state = loadInner(true);
+      const draft = state[field];
+      if (!draft) return reject('no-draft', '没有该类型的待审草稿。');
+      const review = getContentReview(kind, draft);
+      if (!expectedId || expectedId !== review.draftId) return reject('draft-changed', '草稿或发布设置已变，请刷新后重新核对。');
+      if (review.deliveryPending && action !== 'reviewed') return uncertain();
+      if (review.previewPending && action === 'approve') {
+        return reject('preview-pending', '改稿预览尚未确认，暂不能发布。请回复「重看说说草稿」或放弃。');
+      }
+      if (review.deliveryPending && !qzone && !retireDraftDelivery(draft)) {
+        return reject('busy', '仍有投递正在处理，暂时无法关闭核对记录。');
+      }
+      if (!review.deliveryPending && action === 'reviewed') return reject('invalid', '没有待核对的记录。');
+      const expired = !Number.isFinite(Number(draft.expiresAt)) || Date.now() >= Number(draft.expiresAt);
+      if (action !== 'approve' || expired) {
+        const status = action === 'reviewed' ? 'reviewed' : expired ? 'expired' : 'rejected';
+        if (qzone) {
+          state.history.qzonePosts.unshift({
+            at: Number(draft.createdAt) || Date.now(), text: draft.text, image: draft.imageName || '', status
+          });
+          state.history.qzonePosts = state.history.qzonePosts.slice(0, 60);
+        } else if (draft.item) markSeen(draft.item);
+        state[field] = null;
+        state.next[job] = Date.now() + rand(10 * 60 * 1000, 30 * 60 * 1000);
+        saveInner(state);
+        scheduleNext();
+        if (status === 'expired') return reject('expired', '草稿已过期，本次未发送。');
+        return { ok: true, status, message: status === 'reviewed' ? '核对记录已关闭，已取消对应的待发文字。没有补发或计入成功。' : '已放弃这条草稿。' };
+      }
+      const blocked = contentBlocked(kind, draft, state);
+      if (blocked) return { ok: false, ...blocked };
+      if (!String(draft.text || '').trim()) return reject('invalid', '草稿内容为空。');
+      if (!qzone && groupShareBlocked(state, il)) {
+        return reject('daily-limit', '今日群分享已达上限。');
+      }
+      publishingContent.add(kind);
+      draft.delivery = { id: crypto.randomUUID(), startedAt: Date.now() };
+      state.next[job] = 0;
+      saveInner(state);
+      reserved = true;
+      const heldId = getContentReview(kind, draft).draftId;
+      const owns = current => getContentReview(kind, current[field]).draftId === heldId;
+      const canContinue = () => {
+        const latest = loadInner(true);
+        return owns(latest) && !contentBlocked(kind, draft, latest);
+      };
+      let message;
+      if (qzone) {
+        const result = await postQzoneNow(draft.text, { imageRef: draft.imageRef || '', notify: false, canContinue });
+        if (result.status !== 'posted') return uncertain();
+        message = '已发空间（' + qzoneVisibilityLabel(il.qzone.visibility) + '）。';
+      } else {
+        const sent = await sendGroupShare(draft.target, draft.text, draft.item ? [draft.item] : [], {
+          force: true, canContinue, shareGuard: shareDeliveryGuard('group', draft)
+        });
+        if (!sent || !canContinue()) return uncertain();
+        if (draft.item) {
+          markSeen(draft.item);
+          try {
+            const cover = await buildVideoCover(draft.item);
+            if (cover && canContinue()) await imageLibrary.sendToKey(draft.target, cover.id, { caption: '' });
+          } catch { log('[inner] 分享正文已发，配图未确认'); }
+        }
+        message = '已发到 ' + draft.target + '。';
+      }
+      const latest = loadInner(true);
+      if (!owns(latest)) return uncertain();
+      latest[field] = null;
+      if (qzone) {
+        latest.qzone.approvedCount += 1;
+        latest.next.qzone = Date.now() + (Number(il.qzone.minGapMs) || DEFAULTS.qzone.minGapMs)
+          + rand(30 * 60 * 1000, 3 * 3600 * 1000);
+        if (il.qzone.requireApproval !== false) message += '之后每条说说仍需审核。';
+        else if (latest.qzone.approvedCount >= (Number(il.qzone.approvalFirst) || DEFAULTS.qzone.approvalFirst)) {
+          latest.qzone.auto = true;
+          message += '已达到自动发布条件，之后无需逐条审批。发「关说说」可暂停。';
+        }
+      } else latest.next.curiosity = Date.now() + rand(30 * 60 * 1000, 90 * 60 * 1000);
+      saveInner(latest);
+      scheduleNext();
+      return { ok: true, status: qzone ? 'posted' : 'sent', message };
+    } catch {
+      return reserved ? uncertain() : reject('state-error', '无法保存或读取审批状态，本次未发送。');
+    } finally {
+      publishingContent.delete(kind);
+    }
+  }
+
+  function recordLegacyShareSend(now = Date.now(), deliveryId = '') {
     const shareState = loadShareModulesState();
-    recordGlobalSend(shareState, now, shareModulesConfig().limits);
+    recordGlobalSend(shareState, now, shareModulesConfig().limits, deliveryId);
     saveShareModulesState(shareState);
+  }
+
+  async function previewQzoneImage(ref, digest, owner) {
+    if (!ref || !digest || imageSourceDigest(ref) !== digest) return false;
+    try {
+      const receipt = await imageLibraryDep().sendToKey(`private:${owner}`, ref, { caption: '空间说说配图预览' });
+      return ownerPreviewConfirmed(receipt) && imageSourceDigest(ref) === digest;
+    } catch { return false; }
   }
 
   async function sendQzoneDraft(text, image = null) {
     const il = ilCfg();
-    const state = loadInner();
+    const state = loadInner(true);
+    if (state.pendingDraft) return { status: 'pending-approval' };
     const imageName = image ? (image.note || image.name || '') : '';
     if (il.dryRun) {
       log(`[inner][dryRun] 空间说说草稿：${text}${imageName ? `（配图：${imageName}）` : ''}`);
@@ -1394,59 +1759,101 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       log('[inner] 未配置 ownerQQ，空间草稿无人可审，跳过');
       return { status: 'skipped' };
     }
-    const lib = imageLibraryDep();
-    if (image && lib && typeof lib.sendToKey === 'function') {
-      try {
-        await lib.sendToKey(`private:${cfg.ownerQQ}`, image.id, { caption: '空间说说配图预览' });
-      } catch (error) {
-        log(`[inner] 配图预览发送失败：${error?.message ?? error}`);
-      }
-    }
+    const owner = cfg.ownerQQ;
+    const imageDigest = image ? imageSourceDigest(image.id) : '';
+    if (image && !imageDigest) return { status: 'image-missing' };
+    if (image && !await previewQzoneImage(image.id, imageDigest, owner)) return { status: 'preview-failed' };
+    if (owner !== cfg.ownerQQ) return { status: 'draft-changed' };
     const timeoutMin = Math.round(il.approvalTimeoutMs / 60000);
-    const body = `【空间说说草稿】\n${text}${imageName ? `\n\n配图：${imageName}` : ''}\n\n回复「发」发布，回复「不发」放弃；想改就直接回我，比如「短一点」「换个更具体的说法」（${timeoutMin} 分钟内有效）`;
+    const visibility = Number(il.qzone.visibility) || 1;
+    const body = `【空间说说草稿】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${text}${imageName ? `\n\n配图：${imageName}` : ''}\n\n回复「发说说」发布，回复「不发说说」放弃；想改就直接回我，比如「短一点」「换个更具体的说法」（${timeoutMin} 分钟内有效）`;
     const sent = await sendOwner(body);
     const messageId = sent?.message_id ?? sent?.messageId ?? '';
-    state.pendingDraft = { text, imageRef: image?.id || '', imageName, createdAt: Date.now(), expiresAt: Date.now() + il.approvalTimeoutMs, messageId };
+    if (!ownerPreviewConfirmed(sent)) return { status: 'preview-failed' };
+    state.pendingDraft = { text, imageDigest, imageRef: image?.id || '', imageName, createdAt: Date.now(), expiresAt: Date.now() + il.approvalTimeoutMs, messageId };
+    state.pendingDraft.previewDigest = qzonePreviewDigest(state.pendingDraft, visibility, owner);
     saveInner(state);
     log(`[inner] 空间草稿已发给主人审核：${text.slice(0, 80)}${imageName ? `（配图：${imageName}）` : ''}`);
     return { status: 'draft' };
   }
 
-  async function adjustQzoneDraft(instruction) {
-    const il = ilCfg();
-    const state = loadInner();
+  async function adjustQzoneDraft(instruction, expected, owner) {
+    const state = loadInner(true);
     const pending = state.pendingDraft;
-    if (!pending) { await sendOwner('现在没有待审核的空间草稿。'); return; }
-    if (Date.now() > Number(pending.expiresAt || 0)) {
+    if (!pending || draftIdentity(pending) !== expected || cfg.ownerQQ !== owner) return;
+    if (!(Date.now() < Number(pending.expiresAt))) {
       state.pendingDraft = null;
       saveInner(state);
       await sendOwner('这条空间草稿已经过期了，下次我重新写一条。');
       return;
     }
-    const refined = await refineText({
+    const retryPreview = instruction === '重看说说草稿';
+    const il = ilCfg();
+    const refined = retryPreview ? pending.text : await refineText({
       kind: 'qzone',
       current: pending.text,
       instruction,
       maxChars: Number(il.qzone.maxChars) || 150
     });
-    const latest = loadInner();
-    if (!latest.pendingDraft) { await sendOwner('草稿已经不在了，这次没改。'); return; }
-    const dropImage = /不要配图|去掉图|别配图|无图/.test(String(instruction || ''));
-    latest.pendingDraft.text = refined;
-    latest.pendingDraft.createdAt = Date.now();
-    latest.pendingDraft.expiresAt = Date.now() + il.approvalTimeoutMs;
-    if (dropImage) {
-      latest.pendingDraft.imageRef = '';
-      latest.pendingDraft.imageName = '';
+    const latest = loadInner(true);
+    const draft = latest.pendingDraft;
+    if (draftIdentity(draft) !== expected || cfg.ownerQQ !== owner) return;
+    if (Date.now() >= Number(draft.expiresAt)) { await sendOwner('这条草稿已经过期，本次未改动。'); return; }
+    if (!retryPreview) {
+      draft.text = refined;
+      draft.createdAt = Date.now();
+      draft.expiresAt = draft.createdAt + il.approvalTimeoutMs;
+      if (/不要配图|去掉图|别配图|无图/.test(instruction)) {
+        draft.imageRef = draft.imageName = draft.imageDigest = '';
+      }
+      saveInner(latest);
     }
-    saveInner(latest);
-    const timeoutMin = Math.round(il.approvalTimeoutMs / 60000);
-    const imagePart = latest.pendingDraft.imageName ? `\n\n配图：${latest.pendingDraft.imageName}` : '';
-    await sendOwner(`【空间说说草稿·已改】\n${refined}${imagePart}\n\n回复「发」发布，回复「不发」放弃；还想改就继续说（${timeoutMin} 分钟内有效）`);
-    log(`[inner] 空间草稿已按主人要求修改：${refined.slice(0, 80)}`);
+    const revision = draftIdentity(draft);
+    if (draft.imageRef || draft.imageDigest || draft.imageName) {
+      const ok = await previewQzoneImage(draft.imageRef, draft.imageDigest, owner);
+      if (cfg.ownerQQ !== owner || draftIdentity(loadInner(true).pendingDraft) !== revision) return;
+      if (!ok) { await sendOwner('未能确认原配图，请核对素材或回复「去掉图」。'); return; }
+    }
+    const visibility = Number(ilCfg().qzone.visibility) || 1;
+    const timeoutMin = Math.ceil((draft.expiresAt - Date.now()) / 60000);
+    if (timeoutMin <= 0) return;
+    const imagePart = draft.imageName ? `\n\n配图：${draft.imageName}` : '';
+    const title = retryPreview ? '空间说说草稿' : '空间说说草稿·已改';
+    const sent = await sendOwner(`【${title}】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${refined}${imagePart}\n\n回复「发说说」发布，回复「不发说说」放弃；还想改就继续说（${timeoutMin} 分钟内有效）`);
+    const checked = loadInner(true);
+    if (cfg.ownerQQ !== owner || draftIdentity(checked.pendingDraft) !== revision) return;
+    if (!ownerPreviewConfirmed(sent)) {
+      await sendOwner('说说预览未确认，已暂停发布。请回复「重看说说草稿」或「不发说说」。');
+      return;
+    }
+    const shown = checked.pendingDraft;
+    shown.messageId = sent.message_id ?? sent.messageId;
+    delete shown.previewPending;
+    delete shown.previewId;
+    shown.previewDigest = qzonePreviewDigest(shown, visibility, owner);
+    saveInner(checked);
+    log('[inner] 空间说说草稿预览已确认');
   }
 
-  async function postQzoneNow(text, { manual = false, imageRef = '', notify = true, scene = null } = {}) {
+  // The generic gateway parser also finds IDs in nested, unrelated fields.
+  // An approved post needs a successful envelope and an explicit post ID.
+  function confirmedDraftPost(result) {
+    const body = result?.raw;
+    if (result?.ok !== true || !body || !result.tid) return false;
+    const zero = value => value === 0 || value === '0';
+    if ((body.status !== undefined && body.status !== 'ok')
+        || (body.retcode !== undefined && !zero(body.retcode))
+        || (body.code !== undefined && !zero(body.code))
+        || (body.status !== 'ok' && !zero(body.retcode) && !zero(body.code))) return false;
+    const id = String(result.tid).trim();
+    if (!id || /^(?:0+|null|undefined)$/i.test(id)) return false;
+    return [body.data, body].some(item => ['tid', 'tid_str', 'msgid', 'msgId', 'feedid', 'feedId'].some(key => {
+      const value = item?.[key];
+      return (typeof value === 'string' || Number.isSafeInteger(value)) && String(value).trim() === id;
+    }));
+  }
+
+  async function postQzoneNow(text, { manual = false, imageRef = '', notify = true, scene = null, canContinue = null } = {}) {
     const il = ilCfg();
     // 发布是唯一真正写空间的动作：主开关关闭时，自动排期、主人审核通过、
     // 控制台直发都必须在这里被拦住，不能靠调用方各自记得判断。
@@ -1454,6 +1861,8 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     const state = loadInner();
     if (state.qzone.paused) return { status: 'paused' };
     const { images, name: imageName } = scene ? await buildSceneQzoneImage(scene) : await buildQzoneImages(imageRef);
+    if (canContinue && imageRef && !images.length) return { status: 'image-missing' };
+    if (scene?.sceneDigest && !images.length) return { status: 'image-missing', error: '未能读取审核时的贴纸' };
     if (il.dryRun) {
       state.history.qzonePosts.unshift({ at: Date.now(), text, image: imageName, status: 'dryRun' });
       state.history.qzonePosts = state.history.qzonePosts.slice(0, 60);
@@ -1462,6 +1871,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       return { status: 'dryRun' };
     }
     const recordPosted = (tid) => {
+      const state = loadInner(true);
       const now = Date.now();
       state.counts.qzone += 1;
       state.lastQzoneAt = now;
@@ -1480,8 +1890,10 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
 
     let result;
     try {
+      if (canContinue && !canContinue()) return { status: 'delivery-unconfirmed' };
       result = await postQzone(cfg, text, { visibility: Number(il.qzone.visibility) || 1, images });
     } catch (error) {
+      if (canContinue) return { status: 'delivery-unconfirmed' };
       const message = String(error?.message ?? error);
       // 网关超时/网络异常时，说说可能已经发出去了。先核对最近列表，避免下一次重试造成重复发布。
       if (/timed out|timeout|超时|网络连接异常|send reply/i.test(message)) {
@@ -1510,6 +1922,9 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       return { status: 'error', error: message };
     }
 
+    if (canContinue && (!confirmedDraftPost(result) || !canContinue())) {
+      return { status: 'delivery-unconfirmed' };
+    }
     recordPosted(result.tid || '');
     log(`[inner] 空间说说已发布${result.tid ? ` tid=${result.tid}` : ''}${imageName ? `（配图：${imageName}）` : ''}：${text.slice(0, 80)}`);
     if (notify) try {
@@ -1581,14 +1996,16 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     };
   }
 
+  let publishingLifeShare = false;
   async function runLifeShare(il, { force = false, dryRun = false } = {}) {
     const ls = lifeShareConfig();
     if (ls.enabled !== true && !dryRun) return { status: 'disabled', reason: 'simulation.lifeShare.enabled=false' };
     if (cfg.simulation?.sceneSticker?.enabled === false && !dryRun) {
       return { status: 'disabled', reason: 'simulation.sceneSticker.enabled=false' };
     }
-    const state = loadInner();
+    let state = loadInner(true);
     if (state.pendingLifeShare) {
+      if (state.pendingLifeShare.delivery) return { status: 'delivery-unconfirmed' };
       if (Date.now() < Number(state.pendingLifeShare.expiresAt || 0)) return { status: 'pending-approval' };
       markLifeShareRecord(state, state.pendingLifeShare, 'expired');
       state.pendingLifeShare = null;
@@ -1639,7 +2056,14 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       return { status: 'dry-run', text: draft.text, scene: draft.scene, style: draft.style, target: draft.target };
     }
     if (!cfg.ownerQQ) return { status: 'no-owner' };
+    if (draft.sceneFile) {
+      try { draft.sceneDigest = crypto.createHash('sha256').update(fs.readFileSync(sticker.path)).digest('hex'); }
+      catch { return { status: 'image-missing' }; }
+    }
     const timeoutMin = Math.round((draft.expiresAt - draft.createdAt) / 60000);
+    state = loadInner(true);
+    if (state.pendingLifeShare) return { status: 'draft-changed' };
+    draft.previewPending = true;
     state.pendingLifeShare = draft;
     state.lifeShare = {
       ...(state.lifeShare && typeof state.lifeShare === 'object' ? state.lifeShare : {}),
@@ -1649,38 +2073,172 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     saveInner(state);
     let previewSent = false;
     if (sticker) {
-      try { previewSent = Boolean(await sendSceneSticker?.(`private:${cfg.ownerQQ}`, draft.text, { scene: draft.scene, style: draft.style })); } catch {}
+      try { previewSent = Boolean(await sendSceneSticker?.(`private:${cfg.ownerQQ}`, draft.text, { scene: draft.scene, style: draft.style, sceneFile: draft.sceneFile, sceneDigest: draft.sceneDigest })); } catch {}
     }
-    await sendOwner(`【生活分享草稿】\n内容：${draft.text}\n场景：${draft.sceneLabel || draft.scene}${previewSent ? '（贴纸预览在上方）' : ''}\n目标：${lifeShareTargetLabel(draft.target)}\n\n回复「发生活」发布，回复「不发生活」放弃（${timeoutMin} 分钟内有效）`);
+    const previewId = draftIdentity(normalizePendingLifeShare(draft));
+    const visibility = draft.targetKind === 'qzone' ? Number(ilCfg().qzone.visibility) || 1 : null;
+    const audience = visibility == null ? '' : '（' + qzoneVisibilityLabel(visibility) + '）';
+    if (draftIdentity(loadInner(true).pendingLifeShare) !== previewId) return { status: 'draft-changed' };
+    const receipt = draft.sceneFile && !previewSent ? null : await sendOwner(`【生活分享草稿】\n内容：${draft.text}\n场景：${draft.sceneLabel || draft.scene}${previewSent ? '（贴纸预览在上方）' : ''}\n目标：${lifeShareTargetLabel(draft.target)}${audience}\n\n回复「发生活」发布，回复「不发生活」放弃（${timeoutMin} 分钟内有效）`);
+    const latest = loadInner(true);
+    if (draftIdentity(latest.pendingLifeShare) !== previewId) return { status: 'draft-changed' };
+    if (!ownerPreviewConfirmed(receipt)) {
+      markLifeShareRecord(latest, draft, 'preview-fail');
+      latest.pendingLifeShare = null;
+      saveInner(latest);
+      await sendOwner('生活分享的预览未确认，这份草稿已取消。');
+      return { status: 'preview-failed' };
+    }
+    latest.pendingLifeShare.messageId = receipt.message_id ?? receipt.messageId;
+    if (visibility !== null) latest.pendingLifeShare.previewVisibility = visibility;
+    delete latest.pendingLifeShare.previewPending;
+    saveInner(latest);
     log(`[lifeShare] 草稿已发主人审核（${line.source}）：${draft.text.slice(0, 60)} → ${draft.target}`);
     return { status: 'pending-approval', text: draft.text, scene: draft.scene, style: draft.style, target: draft.target };
   }
 
-  async function sendLifeShareDraft(draft) {
+  function getLifeShareReview(input) {
+    const draft = normalizePendingLifeShare(input);
+    const visibility = draft?.targetKind === 'qzone' ? Number(ilCfg().qzone.visibility) || 1 : null;
+    return {
+      draftId: visibility === null ? draftIdentity(draft) : draftIdentity(['life', visibility, draft]),
+      ...(visibility !== null && { visibility, visibilityLabel: qzoneVisibilityLabel(visibility) }),
+      deliveryPending: Boolean(draft?.delivery),
+      previewPending: Boolean(draft?.previewPending)
+    };
+  }
+
+  function lifeShareBlocked(draft, state) {
+    const il = ilCfg();
+    if (!il.enabled || !lifeShareConfig().enabled || cfg.simulation?.sceneSticker?.enabled === false) {
+      return { status: 'disabled', error: '生活分享、内心生活或场景贴纸已关闭' };
+    }
+    if (getMode() !== 'simulation' || isPaused()) return { status: 'paused', error: '当前模式或暂停状态不允许发布' };
+    if (il.dryRun) return { status: 'dryRun', error: '演练模式下没有发送生活分享' };
+    if (draft.targetKind === 'qzone') {
+      if (!featureEnabled(cfg, 'qzone') || il.qzone.enabled === false || state.qzone.paused) {
+        return { status: 'not-allowed', error: '空间已关闭或暂停' };
+      }
+    } else if (!isSessionAllowedInCurrentMode(draft.target) || !lifeShareGroupTargets().includes(draft.target)
+        || !Array.isArray(cfg.allow?.groups)
+        || !cfg.allow.groups.some(raw => 'group:' + String(raw).replace(/^group:/, '') === draft.target)) {
+      return { status: 'not-allowed', error: '目标群已不在当前白名单里' };
+    }
+    return null;
+  }
+
+  function lifeShareAssetMatches(draft) {
+    if (draft.assetInvalid) return false;
+    if (!draft.sceneDigest) return true; // Legacy drafts only.
+    try {
+      const asset = pickSceneSticker(draft.scene, Math.random, draft.style, draft.sceneFile);
+      return Boolean(asset && crypto.createHash('sha256').update(fs.readFileSync(asset.path)).digest('hex') === draft.sceneDigest);
+    } catch { return false; }
+  }
+
+  async function reviewLifeShare(action, expectedId) {
+    const reject = (status, error) => ({ ok: false, status, error });
+    const uncertain = () => reject('delivery-unconfirmed', '发送结果待核对，请检查目标和发件队列。不会自动重新批准或重发。');
+    if (publishingLifeShare) return reject('busy', '生活分享正在发送，请等待结果。');
+    if (!['approve', 'cancel', 'reviewed'].includes(action)) return reject('invalid', '无效的审批操作');
+    let reserved = false;
+    try {
+      const state = loadInner(true);
+      const draft = state.pendingLifeShare;
+      if (!draft) return reject('no-draft', '现在没有待审的生活分享草稿。');
+      if (!expectedId || getLifeShareReview(draft).draftId !== expectedId) return reject('draft-changed', '草稿状态已变，请刷新并重新核对。');
+      if (draft.delivery && action !== 'reviewed') return uncertain();
+      if (!draft.delivery && action === 'reviewed') return reject('invalid', '这份草稿没有待核对记录。');
+      const close = (current, status) => {
+        markLifeShareRecord(current, draft, status);
+        current.pendingLifeShare = null;
+        const ls = lifeShareConfig();
+        current.next.lifeShare = ls.enabled ? nextLifeShareAt(Date.now(), ls) : 0;
+        saveInner(current);
+        scheduleNext();
+      };
+      if (action === 'reviewed') {
+        if (!retireDraftDelivery(draft, true)) return reject('busy', '仍有投递正在处理，暂时无法关闭核对记录。');
+        close(state, 'reviewed');
+        return { ok: true, status: 'reviewed', message: '已关闭核对记录并取消对应的待发文字，未补发或计入成功。' };
+      }
+      if (Date.now() >= draft.expiresAt) {
+        close(state, 'expired');
+        return reject('expired', '生活分享草稿已过期，这次不发。');
+      }
+      if (action === 'cancel') {
+        close(state, 'rejected');
+        return { ok: true, status: 'rejected', message: '已放弃这条生活分享。' };
+      }
+      if (draft.previewPending) return reject('preview-pending', '主人预览尚未确认，请刷新后再试。');
+      const blocked = lifeShareBlocked(draft, state);
+      if (blocked) return { ok: false, ...blocked };
+      if (!lifeShareAssetMatches(draft)) return reject('asset-changed', '贴纸与预览不一致，请放弃后重新生成。');
+
+      // Reserve the exact draft before the first transport call. A missing receipt
+      // or crash leaves a durable hold, even if the original approval expires.
+      publishingLifeShare = true;
+      draft.delivery = { id: crypto.randomUUID(), startedAt: Date.now() };
+      state.next.lifeShare = 0;
+      saveInner(state);
+      reserved = true;
+      // The in-memory delivery property was appended after the normalized
+      // fields. Match the canonical persisted order on both sides of I/O.
+      const heldId = draftIdentity(normalizePendingLifeShare(draft));
+      const approvedVisibility = getLifeShareReview(draft).visibility;
+      const canContinue = () => {
+        const fresh = loadInner(true);
+        return draftIdentity(fresh.pendingLifeShare) === heldId
+          && getLifeShareReview(fresh.pendingLifeShare).visibility === approvedVisibility && !lifeShareBlocked(draft, fresh);
+      };
+      const result = await sendLifeShareDraft(draft, canContinue, shareDeliveryGuard('life', draft));
+      const latest = loadInner(true);
+      if (draftIdentity(latest.pendingLifeShare) !== heldId || !['sent', 'posted'].includes(result.status)) return uncertain();
+      latest.lifeShare.lastTarget = draft.target;
+      latest.lifeShare.lastSentAt = Date.now();
+      close(latest, result.partial ? 'text-only' : 'sent');
+      const message = draft.targetKind === 'qzone'
+        ? '生活分享已发空间（tid=' + result.tid + '）'
+        : '生活分享' + (result.partial ? '文字已发，贴纸未确认，目标' : '已发到') + ' ' + lifeShareTargetLabel(draft.target);
+      return { ok: true, status: result.status, partial: Boolean(result.partial), message };
+    } catch {
+      return reserved ? uncertain() : reject('state-error', '读取或保存审批状态失败，本次未发送。');
+    } finally {
+      publishingLifeShare = false;
+    }
+  }
+
+  async function sendLifeShareDraft(draft, canContinue, shareGuard) {
+    if (!canContinue()) return { status: 'draft-changed' };
     if (draft.targetKind === 'qzone') {
       const result = await postQzoneNow(draft.text, {
         manual: true,
         notify: false,
-        scene: { sceneFile: draft.sceneFile, sceneLabel: draft.sceneLabel, scene: draft.scene, style: draft.style }
+        canContinue,
+        scene: { sceneFile: draft.sceneFile, sceneDigest: draft.sceneDigest, sceneLabel: draft.sceneLabel, scene: draft.scene, style: draft.style }
       });
       return result;
     }
-    if (!isSessionAllowedInCurrentMode(draft.target)) {
-      return { status: 'not-allowed', error: `${draft.target} 不在当前模式的白名单里` };
+    const sent = await sendToQQ(draft.target, draft.text, { shareGuard });
+    if (!canContinue()) return { status: 'delivery-unconfirmed' };
+    if (sent !== true) {
+      return { status: 'send-failed', error: '文字发送未确认' };
     }
-    await sendToQQ(draft.target, draft.text);
-    if (lastSendSucceeded && lastSendSucceeded(draft.target) === false) {
-      return { status: 'send-failed', error: '文字发送失败' };
-    }
-    try { await sendSceneSticker?.(draft.target, draft.text, { scene: draft.scene, style: draft.style }); } catch (error) {
-      log(`[lifeShare] 场景贴纸发送失败（文字已发）：${error?.message ?? error}`);
+    let stickerSent = false;
+    if (draft.sceneFile) {
+      try {
+        stickerSent = Boolean(await sendSceneSticker?.(draft.target, draft.text, {
+          scene: draft.scene, style: draft.style, sceneFile: draft.sceneFile, sceneDigest: draft.sceneDigest
+        }));
+      } catch {}
+      if (!stickerSent) log('[lifeShare] 文字已发，原定贴纸未确认，禁止重发文字');
     }
     if (typeof noteSelfSent === 'function') {
       try { noteSelfSent(draft.target, draft.text); } catch (error) {
         log(`[lifeShare] 入上下文失败（已发出）：${error?.message ?? error}`);
       }
     }
-    return { status: 'sent' };
+    return { status: 'sent', partial: Boolean(draft.sceneFile && !stickerSent), stickerSent };
   }
 
   async function searchCuriosityCandidates(il) {
@@ -1831,8 +2389,25 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     return crypto.createHash('sha1').update(`${tid}\u0000${comment.uin || ''}\u0000${comment.text || ''}`).digest('hex');
   }
 
+  let commentWork = false;
+  const commentVersions = new WeakMap();
+  function commentFailure(status) {
+    return Object.assign(new Error('空间回复未完成，请检查评论状态及回执。'), { commentStatus: status });
+  }
+
+  function readCommentState() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(files.qzoneComments, 'utf8'));
+      return validateCommentState(raw);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw commentFailure('state-unavailable');
+    }
+  }
+
   function loadQzoneComments() {
-    const raw = readJson(files.qzoneComments, {}) || {};
+    const snapshot = readCommentState();
+    const raw = snapshot ?? {};
     const day = localDayKey();
     const state = {
       day: String(raw.day || day),
@@ -1854,11 +2429,165 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       state.mentionDay = day;
       state.mentionCount = 0;
     }
+    commentVersions.set(state, draftIdentity(snapshot));
     return state;
   }
 
   function saveQzoneComments(state) {
-    writeJson(files.qzoneComments, state);
+    try {
+      atomicWriteJson(files.qzoneComments, state, { beforeReplace() {
+        if (commentVersions.get(state) !== draftIdentity(readCommentState())) throw commentFailure('state-unavailable');
+      } });
+      commentVersions.set(state, draftIdentity(state));
+    } catch { throw commentFailure('state-unavailable'); }
+  }
+
+  function commentLimit(value) {
+    if (value == null) return 5;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  }
+
+  function commentReviewCode(draft) {
+    return draftIdentity(['comment', cfg.ownerQQ, draft]).slice(0, 12);
+  }
+
+  function commentAttempted(draft) {
+    return Boolean(draft && Object.hasOwn(draft, 'delivery'));
+  }
+
+  function commentBlocked(state, draft, automatic) {
+    const il = ilCfg();
+    const cr = il.qzone?.commentReply || DEFAULTS.qzone.commentReply;
+    if (il.dryRun) return 'dryRun';
+    if (getMode() !== 'reserved2' || isPaused()) return 'paused';
+    if (!featureEnabled(cfg, 'qzoneCommentReply') || !il.enabled || il.qzone?.enabled === false || cr.enabled === false) return 'disabled';
+    try { if (loadInner(true).qzone.paused) return 'paused'; }
+    catch { return 'state-unavailable'; }
+    if (automatic && (cr.requireApproval !== false || isQuiet(il))) return 'policy-changed';
+    if (draft.expiresAt <= Date.now() || state.day !== localDayKey()) return 'expired';
+    if (draft.source === 'mention') {
+      if (cr.mentionEnabled === false || !draft.targetUin) return 'disabled';
+      if (state.mentionCount >= commentLimit(cr.mentionMaxPerDay)) return 'daily-limit';
+    } else {
+      if (draft.source !== 'comment' || draft.targetUin) return 'invalid-draft';
+      if (state.count >= commentLimit(cr.maxPerDay)) return 'daily-limit';
+    }
+    if (!draft.key || state.replied.some(row => row.key === draft.key) ||
+        state.mentions.some(row => row.key === draft.key)) return 'already-handled';
+    return '';
+  }
+
+  function finishComment(state, draft, outcome) {
+    const skipped = outcome === 'skipped';
+    const at = draft.delivery?.at || Date.now();
+    const key = draft.key || (draft.commentText ? commentKey(draft.tid,
+      { uin: draft.commentUin, text: draft.commentText }) : 'post:' + draft.tid);
+    const entry = { key, tid: draft.tid, at, text: skipped ? '' : draft.reply, comment: String(draft.commentText || '').slice(0, 120),
+      name: String(draft.commentName || ''), ...(skipped ? { skipped: true } : {}),
+      ...(outcome === 'owner-confirmed' ? { ownerConfirmed: true } : {}) };
+    state.replied = [...state.replied, entry].slice(-200);
+    if (!skipped && draft.source === 'mention') {
+      state.mentions = [...state.mentions, { ...entry, targetUin: draft.targetUin, reply: draft.reply }].slice(-200);
+      if (localDayKey(new Date(at)) === state.mentionDay) state.mentionCount++;
+    } else if (!skipped && localDayKey(new Date(at)) === state.day) state.count++;
+    state.pendingCommentReply = null;
+    state.lastResult = outcome;
+    saveQzoneComments(state);
+  }
+
+  function replyInstructions(draft) {
+    const code = commentReviewCode(draft);
+    if (commentAttempted(draft)) {
+      return '空间回复结果待核对，已暂停重发。查看空间记录后，若已发布请回「已发回复 ' + code +
+        '」，确认未发布且希望放弃请回「跳过回复 ' + code + '」。两种操作都不会发送评论。';
+    }
+    return '回复「发回复 ' + code + '」发布，回复「不发回复 ' + code + '」放弃。';
+  }
+
+  // The nested reply path fetches credentials asynchronously. Reserve the draft
+  // only at the final handoff, after that lookup and before the first write request.
+  async function publishComment(state, draft, automatic) {
+    let reserved = false;
+    const check = () => {
+      const blocked = commentBlocked(state, draft, automatic);
+      if (blocked) throw commentFailure(blocked);
+    };
+    check();
+    try {
+      const result = await commentQzone(cfg, draft.tid, draft.reply, {
+        targetUin: draft.targetUin || '',
+        replyTo: { uin: draft.commentUin, id: draft.commentId, name: draft.commentName },
+        beforePublish() {
+          check();
+          const pending = { ...draft, delivery: { at: Date.now(), id: crypto.randomUUID() } };
+          state.pendingCommentReply = pending;
+          state.lastResult = 'delivery-unconfirmed';
+          saveQzoneComments(state);
+          reserved = true;
+        }
+      });
+      if (!reserved || result?.ok !== true) throw commentFailure('delivery-unconfirmed');
+      finishComment(state, state.pendingCommentReply, 'replied');
+    } catch (error) {
+      if (!reserved) throw commentFailure(error.commentStatus || 'preparation-failed');
+      // Leave the durable marker. A failed settlement must never be overwritten
+      // by the outer scanner's in-memory success or watermark.
+      throw commentFailure('delivery-unconfirmed');
+    }
+  }
+
+  async function reviewCommentCommand(command, allowShort) {
+    const match = /^(查看回复|发回复|发布回复|发这条回复|不发回复|取消回复|已发回复|跳过回复)(?:\s+([a-f0-9]{12}))?$/i.exec(command);
+    const short = allowShort && /^(发|发布|不发|取消)$/.test(command);
+    if (!match && !short) return false;
+    const say = async message => { await sendOwner(message); return true; };
+    let state;
+    try { state = loadQzoneComments(); }
+    catch { return match ? say('空间回复记录不可用，请先核查状态文件。') : false; }
+    const draft = state.pendingCommentReply;
+    if (!draft) return match ? say('没有待处理的空间回复。') : false;
+    if (commentWork) return say('正在检查或处理空间回复，请稍后查看回复。');
+    commentWork = true;
+    try {
+      const action = match?.[1] || command;
+      const code = match?.[2]?.toLowerCase();
+      const attempted = commentAttempted(draft);
+      if (!attempted && Date.now() >= draft.expiresAt) {
+        state.pendingCommentReply = null;
+        state.lastResult = 'expired';
+        saveQzoneComments(state);
+        return await say('这条空间回复草稿已过期。');
+      }
+      const reject = /^(不发回复|取消回复|不发|取消)$/.test(action);
+      // Old drafts allowed an unnumbered discard. Never use a bare approval
+      // to send a replacement, even when it has the same author or reply text.
+      const legacyDiscard = !code && !draft.reviewId && reject && !attempted;
+      if (action === '查看回复' || (!legacyDiscard && code !== commentReviewCode(draft))) {
+        await showCommentDraft(draft);
+        return true;
+      }
+      if (attempted) {
+        if (action !== '已发回复' && action !== '跳过回复') return await say(replyInstructions(draft));
+        const confirmed = action === '已发回复';
+        finishComment(state, draft, confirmed ? 'owner-confirmed' : 'skipped');
+        return await say(confirmed ? '已按你的核对结果登记为已发。' : '已跳过这条空间回复。');
+      }
+      if (reject) {
+        finishComment(state, draft, 'skipped');
+        return await say('好，这条空间回复不发了，这条评论跳过。');
+      }
+      if (!/^(发回复|发布回复|发这条回复)$/.test(action)) return await say(replyInstructions(draft));
+      await publishComment(state, draft, false);
+      return await say('已发布空间回复：' + draft.reply);
+    } catch (error) {
+      if (error.commentStatus === 'delivery-unconfirmed') {
+        return await say('空间回复结果待核对，暂勿重发。核查空间记录后，请回「查看回复」。');
+      }
+      return await say('空间回复未能处理，请检查开关、额度、草稿和状态文件。');
+    } finally {
+      commentWork = false;
+    }
   }
 
   function otherCommentsList(comments, target, max = 5) {
@@ -1948,9 +2677,10 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     return text.slice(0, 80);
   }
 
-  async function queueCommentReply(state, { source, tid, targetUin = '', comment = null, reply, postText = '', imageUrls = [], otherComments = [], cr }) {
+  function makeCommentDraft({ source, tid, targetUin = '', comment = null, reply, postText = '', imageUrls = [], otherComments = [], cr }) {
     const timeoutMs = Math.max(60 * 1000, Number(cr?.approvalTimeoutMs) || 2 * 3600 * 1000);
-    state.pendingCommentReply = {
+    return {
+      reviewId: crypto.randomUUID(),
       source: source === 'mention' ? 'mention' : 'comment',
       tid: String(tid),
       key: comment ? commentKey(tid, comment) : `post:${tid}`,
@@ -1966,21 +2696,35 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       createdAt: Date.now(),
       expiresAt: Date.now() + timeoutMs
     };
-    saveQzoneComments(state);
-    const who = comment?.name ? `${comment.name}：${comment.text}` : '（说说正文 @ 了你）';
-    const others = state.pendingCommentReply.otherComments;
-    const othersLine = others.length
-      ? `其他评论：${others.map((c) => cleanLine(`${c.name || '空间好友'}：${c.text}`, 60)).join('；')}\n`
-      : '';
-    const imageLines = state.pendingCommentReply.imageUrls.slice(0, 3).map((url, i) => `配图${i + 1}：${url}`).join('\n');
-    await sendOwner(`【空间回复草稿】
-来源：${source === 'mention' ? '好友说说 @' : '说说评论'}
-说说：${cleanLine(postText, 160) || '（正文为空）'}
-${imageUrls.length ? `配图：${imageUrls.length} 张` : '配图：无'}
-${imageLines ? `${imageLines}\n` : ''}评论：${cleanLine(who, 160)}
-${othersLine}拟回复：${reply}
+  }
 
-回复「发回复」发布，回复「不发回复」放弃（${Math.round(timeoutMs / 60000)} 分钟内有效）`);
+  async function showCommentDraft(draft) {
+    const source = draft.source === 'mention' ? '好友说说 @' : '说说评论';
+    const images = Array.isArray(draft.imageUrls) ? draft.imageUrls : [];
+    const others = Array.isArray(draft.otherComments) ? draft.otherComments : [];
+    const who = draft.commentText ? (draft.commentName || '空间好友') + '：' + draft.commentText : '说说正文 @';
+    await sendOwner([
+      commentAttempted(draft) ? '【空间回复待核对】' : '【空间回复草稿】',
+      '来源：' + source + ' · ' + cleanLine(draft.tid, 80),
+      '说说：' + (cleanLine(draft.postText, 160) || '（正文为空）'),
+      '配图：' + images.length + ' 张',
+      ...images.slice(0, 3).map((url, i) => '配图' + (i + 1) + '：' + cleanLine(url, 500)),
+      '评论：' + cleanLine(who, 240),
+      ...others.slice(0, 5).map(c => '其他评论：' + cleanLine((c?.name || '空间好友') + '：' + (c?.text || ''), 60)),
+      '回复内容：' + draft.reply,
+      commentAttempted(draft) ? '' : Math.ceil((draft.expiresAt - Date.now()) / 60000) + ' 分钟内有效。',
+      replyInstructions(draft)
+    ].filter(Boolean).join('\n'));
+  }
+
+  async function queueCommentReply(state, input) {
+    if (state.pendingCommentReply) throw commentFailure('pending-approval');
+    const draft = makeCommentDraft(input);
+    const blocked = commentBlocked(state, draft, false);
+    if (blocked) throw commentFailure(blocked);
+    state.pendingCommentReply = draft;
+    saveQzoneComments(state);
+    await showCommentDraft(draft);
     return true;
   }
 
@@ -2003,7 +2747,7 @@ ${othersLine}拟回复：${reply}
     if (state.pendingCommentReply) return { replies: 0, detected: 0, pending: true };
     const names = resolveMentionNames(cr);
     if (!names.length) return { replies: 0, detected: 0 };
-    const max = Math.max(0, Number(cr.mentionMaxPerDay) || 5);
+    const max = commentLimit(cr.mentionMaxPerDay);
     if (state.mentionCount >= max) return { replies: 0, detected: 0, limited: true };
 
     let selfUin = '';
@@ -2059,16 +2803,14 @@ ${othersLine}拟回复：${reply}
             await queueCommentReply(state, { source: 'mention', tid, targetUin, comment, reply, postText, imageUrls: parseQzoneFeedImages(feed.html), otherComments, cr });
             return { replies: 0, detected, pending: true };
           }
-          await commentQzone(cfg, tid, reply, { targetUin, replyTo: { uin: comment.uin, id: comment.id, name: comment.name } });
-          state.mentions.push({ key, tid, targetUin, at: Date.now(), comment: comment.text.slice(0, 120), name: comment.name, reply });
-          state.mentions = state.mentions.slice(-200);
-          state.replied.push({ key, tid, at: Date.now(), text: reply, comment: comment.text.slice(0, 120), name: comment.name });
-          state.replied = state.replied.slice(-200);
-          state.mentionCount += 1;
+          await publishComment(state, makeCommentDraft({ source: 'mention', tid, targetUin, comment, reply, postText, cr }), true);
+          mentionKeys.add(key);
+          repliedKeys.add(key);
           replies += 1;
           handledComment = true;
           log(`[inner] 已回复空间 @《${cleanLine(postText, 30)}》${comment.name || ''}：${reply}`);
         } catch (error) {
+          if (error.commentStatus) throw error;
           log(`[inner] 回复空间 @ 失败：${error?.message ?? error}`);
         }
       }
@@ -2083,14 +2825,12 @@ ${othersLine}拟回复：${reply}
                 await queueCommentReply(state, { source: 'mention', tid, targetUin, comment: null, reply, postText, imageUrls: parseQzoneFeedImages(feed.html), otherComments, cr });
                 return { replies: 0, detected, pending: true };
               }
-              await commentQzone(cfg, tid, reply, { targetUin });
-              state.mentions.push({ key, tid, targetUin, at: Date.now(), comment: '', name: '', reply });
-              state.mentions = state.mentions.slice(-200);
-              state.mentionCount += 1;
+              await publishComment(state, makeCommentDraft({ source: 'mention', tid, targetUin, reply, postText, cr }), true);
               replies += 1;
               log(`[inner] 已回复说说 @《${cleanLine(postText, 30)}》：${reply}`);
             }
           } catch (error) {
+            if (error.commentStatus) throw error;
             log(`[inner] 回复说说 @ 失败：${error?.message ?? error}`);
           }
         }
@@ -2100,15 +2840,35 @@ ${othersLine}拟回复：${reply}
   }
 
   async function checkQzoneComments() {
+    if (commentWork) return { status: 'busy' };
+    commentWork = true;
+    try {
+      return await scanQzoneComments();
+    } catch (error) {
+      if (!error.commentStatus) throw error;
+      if (error.commentStatus === 'delivery-unconfirmed') {
+        await sendOwner('空间回复结果待核对，已暂停重发。请核查空间记录，再回「查看回复」。');
+      }
+      return { status: error.commentStatus };
+    } finally {
+      commentWork = false;
+    }
+  }
+
+  async function scanQzoneComments() {
     if (!featureEnabled(cfg, 'qzoneCommentReply')) return { status: 'disabled', reason: 'features.qzoneCommentReply=false' };
     const il = ilCfg();
     if (il.enabled !== true) return { status: 'disabled', reason: 'simulation.innerLife.enabled=false' };
     const cr = il.qzone?.commentReply || DEFAULTS.qzone.commentReply;
     if (il.qzone?.enabled === false || cr.enabled === false) return { status: 'disabled' };
-    if (loadInner().qzone.paused) return { status: 'paused' };
+    if (il.dryRun) return { status: 'dryRun' };
+    if (getMode() !== 'reserved2' || isPaused()) return { status: 'paused' };
+    try { if (loadInner(true).qzone.paused) return { status: 'paused' }; }
+    catch { return { status: 'state-unavailable' }; }
     if (isQuiet(il)) return { status: 'quiet' };
     const state = loadQzoneComments();
-    const maxPerDay = Math.max(0, Number(cr.maxPerDay) || 5);
+    if (commentAttempted(state.pendingCommentReply)) return { status: 'delivery-unconfirmed' };
+    const maxPerDay = commentLimit(cr.maxPerDay);
     if (state.count >= maxPerDay) {
       state.lastResult = 'daily-limit';
       saveQzoneComments(state);
@@ -2160,10 +2920,14 @@ ${othersLine}拟回复：${reply}
       const fresh = comments.filter((c) => c.text && (!selfUin || c.uin !== selfUin) && !repliedKeys.has(commentKey(tid, c)));
       const otherComments = comments.filter((c) => c.text && (!selfUin || c.uin !== selfUin));
       const postImages = await fetchQzoneImages(item.images || []);
-      let advanced = true;
+      // A repeated row in a partial response is not evidence of a complete page.
+      const returned = new Set(comments.map(c => c.id ? 'id:' + c.id : commentKey(tid, c)));
+      let advanced = returned.size >= commentNum;
       let queued = false;
       if (fresh.length) {
         for (const comment of fresh) {
+          const key = commentKey(tid, comment);
+          if (repliedKeys.has(key)) continue;
           if (state.count >= maxPerDay) {
             advanced = false;
             state.lastResult = 'daily-limit';
@@ -2178,11 +2942,8 @@ ${othersLine}拟回复：${reply}
                 advanced = false;
                 break;
               }
-              // 自己的说说：target_uin 省略；有评论 id 时走“回复”而不是新评论。
-              await commentQzone(cfg, tid, reply, { replyTo: { uin: comment.uin, id: comment.id, name: comment.name } });
-              state.replied.push({ key: commentKey(tid, comment), tid, at: Date.now(), text: reply, comment: comment.text.slice(0, 120), name: comment.name });
-              state.replied = state.replied.slice(-200);
-              state.count += 1;
+              await publishComment(state, makeCommentDraft({ source: 'comment', tid, comment, reply, postText: item.content, cr }), true);
+              repliedKeys.add(key);
               replies += 1;
               log(`[inner] 已回复空间评论《${cleanLine(item.content, 30)}》${comment.name || ''}：${reply}`);
             } else {
@@ -2190,6 +2951,7 @@ ${othersLine}拟回复：${reply}
               log(`[inner] 空间评论回复为空，保留待重试：${comment.text.slice(0, 40)}`);
             }
           } catch (error) {
+            if (error.commentStatus) throw error;
             advanced = false;
             log(`[inner] 回复空间评论失败，保留待重试：${error?.message ?? error}`);
           }
@@ -2203,13 +2965,14 @@ ${othersLine}拟回复：${reply}
             state.posts[tid] = { ...prev, unparsedNotifiedAt: Date.now() };
           } catch {}
         }
-      } else if (comments.length < commentNum) {
+      } else if (returned.size < commentNum) {
         // 网关只回了部分评论：不要推进水位，否则没解析到的评论会被永久跳过。
         advanced = false;
-        log(`[inner] 空间评论未完整返回（${comments.length}/${commentNum}），保留水位待重试`);
+        log(`[inner] 空间评论未完整返回（${returned.size}/${commentNum}），保留水位待重试`);
       }
       if (queued) {
         state.lastResult = 'pending-approval';
+        break;
       } else if (advanced) {
         state.posts[tid] = { ...(state.posts[tid] || {}), lastCommentNum: commentNum, lastCheckedAt: Date.now(), lastError: '' };
       } else {
@@ -2222,6 +2985,7 @@ ${othersLine}拟回复：${reply}
         replies += mentionResult.replies || 0;
         detected += mentionResult.detected || 0;
       } catch (error) {
+        if (error.commentStatus) throw error;
         log(`[inner] 空间 @ 检查失败：${error?.message ?? error}`);
       }
     }
@@ -2233,9 +2997,13 @@ ${othersLine}拟回复：${reply}
   }
 
   function getQzoneCommentStatus() {
-    const state = loadQzoneComments();
-    const pending = state.pendingCommentReply && Date.now() < Number(state.pendingCommentReply.expiresAt || 0)
+    let state;
+    try { state = loadQzoneComments(); }
+    catch { return { unavailable: true, lastResult: 'state-unavailable', pendingReply: null }; }
+    const attempted = commentAttempted(state.pendingCommentReply);
+    const pending = state.pendingCommentReply && (attempted || Date.now() < state.pendingCommentReply.expiresAt)
       ? {
+        deliveryPending: attempted, reviewCode: commentReviewCode(state.pendingCommentReply),
         source: state.pendingCommentReply.source,
         commentName: state.pendingCommentReply.commentName || '',
         reply: state.pendingCommentReply.reply || '',
@@ -2248,10 +3016,10 @@ ${othersLine}拟回复：${reply}
       lastCheckAt: state.lastCheckAt,
       lastResult: state.lastResult,
       repliedToday: state.count,
-      maxPerDay: Math.max(0, Number(ilCfg().qzone?.commentReply?.maxPerDay) || 5),
+      maxPerDay: commentLimit(ilCfg().qzone?.commentReply?.maxPerDay),
       mentionEnabled: ilCfg().qzone?.commentReply?.mentionEnabled !== false,
       mentionRepliedToday: state.mentionCount,
-      mentionMaxPerDay: Math.max(0, Number(ilCfg().qzone?.commentReply?.mentionMaxPerDay) || 5),
+      mentionMaxPerDay: commentLimit(ilCfg().qzone?.commentReply?.mentionMaxPerDay),
       pendingReply: pending,
       posts: Object.keys(state.posts).length
     };
@@ -2259,25 +3027,31 @@ ${othersLine}拟回复：${reply}
 
   function getAiTipsStatus() {
     const il = ilCfg();
-    const module = shareModuleById('ai_tips');
-    const state = loadShareModulesState();
+    const conf = shareModulesConfig();
+    const module = conf.modules.ai_tips;
+    const cap = moduleDailyCap(module, conf.limits);
+    let state;
+    try { state = loadShareModulesState(); }
+    catch {
+      return { enabled: false, paused: true, history: [], categories: [], error: '分享状态不可用，已暂停投递。请检查状态文件后再试。' };
+    }
     const m = state.modules.ai_tips || {};
-    const tips = loadAiTips();
     const target = module?.targets?.[0] || aiTipTarget(il);
     const profile = target ? cfg.simulation?.groupProfiles?.[target] : null;
     const history = Array.isArray(m.history) ? m.history : [];
     const counts = new Map();
     for (const item of history) counts.set(item.category, (counts.get(item.category) || 0) + 1);
-    const preview = m.lastPreview || tips.lastPreview;
+    const preview = currentTipPreview(m);
     return {
       enabled: module?.enabled === true,
       paused: m.paused === true,
+      autoPaused: m.autoPaused === true, cooldownUntil: m.cooldownUntil || 0, consecutiveFailures: m.consecutiveFailures || 0,
       target,
       targetLabel: String(profile?.label || ''),
       today: Number(m.sentToday) || 0,
-      dailyTarget: Number(m.dailyTarget) || 0,
-      minPerDay: Number(module?.limits?.minPerDay) || 0,
-      maxPerDay: Number(module?.limits?.maxPerDay) || 0,
+      dailyTarget: Math.min(cap, Number(m.dailyTarget) || 0),
+      minPerDay: Math.min(cap, Number(module?.limits?.minPerDay) || 0),
+      maxPerDay: cap,
       maxChars: Number(module?.content?.maxChars) || 0,
       windowStartHour: Number(module?.trigger?.windowStartHour) || 0,
       windowEndHour: Number(module?.trigger?.windowEndHour) || 0,
@@ -2309,7 +3083,15 @@ ${othersLine}拟回复：${reply}
 
   function getShareModulesStatus() {
     const conf = shareModulesConfig();
-    const state = loadShareModulesState();
+    const now = Date.now();
+    let state, quota;
+    try {
+      state = loadShareModulesState();
+      quota = shareBudgetView(state, conf.limits, '', now);
+    }
+    catch {
+      return { enabled: false, modules: [], error: '分享状态不可用，已暂停投递。请检查状态文件后再试。' };
+    }
     const modules = Object.values(conf.modules).map((module) => {
         const m = state.modules[module.id] || {};
         const facetList = moduleFacets(module).map((facet) => {
@@ -2341,12 +3123,18 @@ ${othersLine}拟回复：${reply}
           targets: module.targets,
           rotateTargets: module.rotateTargets,
           paused: m.paused === true,
+          autoPaused: m.autoPaused === true, cooldownUntil: m.cooldownUntil || 0, consecutiveFailures: m.consecutiveFailures || 0,
           verification: m.verification?.status || 'pending',
           nextAt: Number(m.nextAt) || 0,
           today: Number(m.sentToday) || 0,
-          dailyTarget: Number(m.dailyTarget) || 0,
+          receiptHolds: quota.moduleHolds.get(module.id) || 0,
+          dailyTarget: Math.min(moduleDailyCap(module, conf.limits), Number(m.dailyTarget) || 0),
+          maxPerDay: moduleDailyCap(module, conf.limits),
           facets: facetList,
           pending: m.pending ? {
+            draftId: m.pending.delivery ? '' : draftIdentity(m.pending),
+            needsReview: !!m.pending.delivery,
+            reviewId: m.pending.delivery ? draftIdentity([module.id, m.pending]) : '',
             title: String(m.pending.title || '').slice(0, 60),
             target: String(m.pending.target || ''),
             createdAt: Number(m.pending.createdAt) || 0,
@@ -2412,7 +3200,6 @@ ${othersLine}拟回复：${reply}
         legacy: true
       });
     }
-    const now = Date.now();
     const maxPerDay = Math.max(0, Number(conf.limits.globalMaxPerDay) || 0);
     const windows = Array.isArray(conf.limits.windows) ? conf.limits.windows : [];
     const daily = state.daily && state.daily.day === shareDayKey(now) ? state.daily : { day: shareDayKey(now), sent: 0, windows: {} };
@@ -2420,19 +3207,22 @@ ${othersLine}拟回复：${reply}
     const global = {
       maxPerDay,
       sentToday,
+      receiptHolds: quota.daily.sent - sentToday,
       windows: windows.map((window) => ({
         start: Number(window.start),
         end: Number(window.end),
         sent: Math.max(0, Number(daily.windows?.[String(window.start)]) || 0),
+        receiptHolds: (quota.daily.windows[String(window.start)] || 0) - (daily.windows?.[String(window.start)] || 0),
         max: 1
       })),
-      nextWindowAt: nextGlobalWindowAt(now, conf.limits, { afterDay: sentToday >= maxPerDay })
+      nextWindowAt: nextGlobalWindowAt(now, conf.limits, { afterDay: quota.daily.sent >= maxPerDay })
     };
     return { enabled: conf.enabled, limits: conf.limits, global, modules };
   }
 
   function aiTipsStatusLine() {
     const status = getAiTipsStatus();
+    if (status.error) return status.error;
     const fmt = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '未安排');
     const stateText = !status.enabled ? '未启用' : status.paused ? '已暂停' : '开';
     const lastText = status.last
@@ -2561,14 +3351,15 @@ ${othersLine}拟回复：${reply}
 
   // 真人分享：图/链接在前，随后 1–3 条独立短点评，逐条走 sendToQQ（仍经 outbox/限频/顺序）。
   // 返回 { imageSent, failed, error }，调用方据此记账或返回 send-failed。
-  async function sendNaturalShare(target, parsed, { links = [], images = [], imageHosts = '', coverCandidate = null } = {}) {
+  async function sendNaturalShare(target, parsed, { links = [], images = [], imageHosts = '', coverCandidate = null, canContinue = null, shareGuard = null } = {}) {
     let imageSent = false;
     if (images.length) imageSent = await sendAiTipImage(target, images, parsed, { caption: '' });
+    if (imageSent === null) return { imageSent: false, failed: true, error: unconfirmedDraft().error };
     if (coverCandidate) {
       try { markSeen(coverCandidate); } catch {}
       try {
         const cover = await buildVideoCover(coverCandidate);
-        if (cover) await imageLibrary.sendToKey(target, cover.id, { caption: '' });
+        if (cover && (!canContinue || canContinue())) await imageLibrary.sendToKey(target, cover.id, { caption: '' });
       } catch (error) {
         log(`[share] 分享配图发送失败（忽略）：${error?.message ?? error}`);
       }
@@ -2582,13 +3373,16 @@ ${othersLine}拟回复：${reply}
     const messages = [];
     if (leadText) messages.push(leadText);
     messages.push(...splitShareComments(stripShareUrls(parsed.text)));
+    if (!messages.length && !imageSent) return { imageSent, failed: true, error: 'empty share' };
     for (const msg of messages) {
+      if (canContinue && !canContinue()) return { imageSent, failed: true, error: 'delivery interrupted' };
+      let confirmed;
       try {
-        await sendToQQ(target, msg);
+        confirmed = await sendShareText(target, msg, shareGuard);
       } catch (error) {
         return { imageSent, failed: true, error: error?.message ?? String(error) };
       }
-      if (lastSendSucceeded && lastSendSucceeded(target) === false) return { imageSent, failed: true, error: 'send failed' };
+      if (!confirmed) return { imageSent, failed: true, error: 'send failed' };
     }
     return { imageSent, failed: false };
   }
@@ -2629,7 +3423,7 @@ ${othersLine}拟回复：${reply}
     return normalized;
   }
 
-  function loadShareModulesState() {
+  function loadShareModulesState({ readOnly = false } = {}) {
     const conf = shareModulesConfig();
     const state = loadShareState(files.shareModules, { now: Date.now(), moduleIds: Object.keys(conf.modules) });
     for (const [id, module] of Object.entries(conf.modules)) {
@@ -2639,15 +3433,20 @@ ${othersLine}拟回复：${reply}
         m.verification = { status: 'approved', approvedAt: Number(module.verification.approvedAt) || Date.now(), approvedBy: 'config' };
       }
     }
-    const aiRaw = readJson(files.aiTips, {}) || {};
-    const aiHasData = aiRaw && (aiRaw.lastSentAt || (Array.isArray(aiRaw.history) && aiRaw.history.length) || aiRaw.lastPreview || aiRaw.paused || aiRaw.dailyTarget);
-    if (conf.modules.ai_tips && state.modules.ai_tips && !state.modules.ai_tips._migrated && aiHasData) {
-      const inner = loadInner();
-      state.modules.ai_tips = {
-        ...state.modules.ai_tips,
-        ...migrateAiTipsState(aiRaw, { moduleId: 'ai_tips', now: Date.now(), nextAt: inner.next.aiTips }),
-        _migrated: true
-      };
+    if (readOnly) return state;
+    const ai = state.modules.ai_tips;
+    if (conf.modules.ai_tips && ai && !ai._migrated) {
+      // Never import a later legacy pause write over a live ledger or an owner decision.
+      const established = ai.lastSentAt || ai.sentToday || ai.history.length || ai.pending || ai.lastPreview
+        || ai._verificationSet || ai.paused || ai.consecutiveFailures || ai.dailyTarget;
+      if (!established) {
+        const raw = readLegacyTipState();
+        if (raw.lastSentAt || raw.history?.length || raw.lastPreview || raw.paused || raw.dailyTarget) {
+          Object.assign(ai, migrateAiTipsState(raw, { moduleId: 'ai_tips', now: Date.now(), nextAt: loadInner().next.aiTips }));
+          ai.lastPreview = null; // The old preview format did not bind a target or media digests.
+        }
+      }
+      ai._migrated = true;
       saveShareState(files.shareModules, state);
     }
     let dirty = false;
@@ -2718,7 +3517,7 @@ ${othersLine}拟回复：${reply}
   async function buildShareImages(module, facet, parsed, links) {
     const mode = String(module.media?.mode || 'auto');
     if (mode === 'none') return { images: [], imageSource: '', imageHosts: '' };
-    const webImages = mode === 'card' ? [] : await fetchWebIllustrations(links);
+    const webImages = mode === 'card' ? [] : await (deps.fetchShareIllustrations ?? fetchWebIllustrations)(links);
     const cardWanted = shareTemplateNeedsCard(module, facet)
       && (mode === 'card' || mode === 'auto')
       && parsed.phenomenon && parsed.tech && parsed.how;
@@ -2737,21 +3536,18 @@ ${othersLine}拟回复：${reply}
     };
   }
 
-  async function queueShareDraft(module, facet, state, { target, parsed, links, images, imageSource, imageHosts }) {
+  async function previewShareDraft(module, facet, { target, parsed, links, images, imageSource, imageHosts, category }, prefix) {
     const caption = formatShareCaption(parsed, facet.template);
-    const prefix = verificationPending(module, state.modules[module.id])
-      ? '【分享草稿 · 验证期】'
-      : '【分享草稿 · 待确认】';
-    const okImage = images.length ? await sendAiTipImage(`private:${cfg.ownerQQ}`, images, parsed, { caption: `${prefix}\n${caption}` }) : false;
-    if (!okImage) await sendOwner(`${prefix}\n${caption}`);
+    const okImage = images.length && prefix.length + 1 + caption.length <= 900 ? await sendAiTipImage(`private:${cfg.ownerQQ}`, images, parsed, { caption: `${prefix}\n${caption}` }) : false;
+    if (okImage === null) return { status: 'preview-failed', error: unconfirmedDraft().error };
+    if (!okImage && !await sendOwner(`${prefix}\n${caption}`)) return { status: 'preview-failed' };
     const linksText = formatShareLinksText(links, { imageHosts: okImage ? imageHosts : '', sourceUrl: parsed.sourceUrl });
-    if (linksText) await sendOwner(linksText);
-    await sendOwner(`回「发分享 ${module.id}」发布，或「不发分享 ${module.id}」放弃；验证满意后回「验证通过 ${module.id}」。`);
-    const m = state.modules[module.id];
-    m.pending = {
+    if (linksText && !await sendOwner(linksText)) return { status: 'preview-failed' };
+    const draft = {
       moduleId: module.id,
       facetId: facet.id,
       target,
+      category: String(category?.id || ''),
       title: parsed.title,
       text: parsed.text,
       terms: parsed.terms,
@@ -2766,41 +3562,134 @@ ${othersLine}拟回复：${reply}
       keyTerm: parsed.keyTerm,
       searchQuery: parsed.searchQuery,
       links,
-      imageSource,
-      imageHosts,
+      caption,
+      imageDigests: okImage ? images.map(shareDigest) : [],
+      imageSource: okImage ? imageSource : '',
+      imageHosts: okImage ? imageHosts : '',
       createdAt: Date.now(),
       expiresAt: Date.now() + 2 * 3600 * 1000
     };
-    m.nextAt = Date.now() + 2 * 3600 * 1000;
+    return { status: 'previewed', draft };
+  }
+
+  async function queueShareDraft(module, facet, state, content) {
+    const prefix = verificationPending(module, state.modules[module.id])
+      ? '【分享草稿 · 验证期】'
+      : '【分享草稿 · 待确认】';
+    const result = await previewShareDraft(module, facet, content, prefix);
+    if (result.status !== 'previewed') return result;
+    const { parsed, links } = content;
+    state = loadShareModulesState();
+    const m = state.modules[module.id];
+    if (!m || m.pending) return { status: 'draft-changed' };
+    m.pending = result.draft;
+    m.nextAt = m.paused ? 0 : m.pending.expiresAt;
     saveShareModulesState(state);
+    await sendOwner(`回「发分享 ${module.id}」发布，或「不发分享 ${module.id}」放弃；验证满意后回「验证通过 ${module.id}」。`);
     return { status: 'pending-approval', moduleId: module.id, facetId: facet.id, title: parsed.title, text: parsed.text, links };
   }
 
-  async function publishShareDraft(moduleId, { force = false } = {}) {
-    // 待审草稿的发布是真正的群发送；force 只用于绕过过期/预算，不能绕过总闸和模块开关。
+  function shareDigest(value) {
+    return crypto.createHash('sha256').update(value).digest('hex');
+  }
+
+  function draftIdentity(pending) {
+    return pending ? shareDigest(JSON.stringify(pending)) : '';
+  }
+
+  // Capture the draft before waiting in the scheduler queue. An old click cannot
+  // approve a replacement that happens to have the same module id.
+  async function requestSharePublish(id, opts) {
+    const expected = opts?.draftId ?? draftIdentity(loadShareModulesState().modules[id]?.pending);
+    return enqueue(() => publishShareDraft(id, opts, expected));
+  }
+
+  function shareBudgetView(state, limits, continuingId = '', now = Date.now()) {
+    const active = shareQuotaReceipts().filter(receipt => {
+      if (!receipt.unsettled) return true;
+      const held = receipt.moduleId ? state.modules[receipt.moduleId]?.pending : loadInner(true).pendingShare;
+      return held?.delivery?.id === receipt.id && held.target === receipt.key;
+    });
+    return shareQuotaView(state, active, now, limits, continuingId);
+  }
+
+  function groupShareBlocked(state, il, { delivery, target, force } = {}) {
+    const { limits } = shareModulesConfig();
+    const view = shareBudgetView(loadShareModulesState({ readOnly: true }), limits, delivery?.id);
+    if (state.counts.groupShare + view.groupHolds >= il.groupShare.maxPerDay) return true;
+    if (target && !force) {
+      const last = Math.max(state.lastShareByTarget?.[target] || 0, view.groupLastAt.get(target) || 0);
+      if (last && Date.now() - last < il.groupShare.minGapMs) return true;
+    }
+    const global = globalBudgetCheck(view, Date.now(), limits);
+    return !global.ok && (delivery?.automatic || global.reason === 'global-daily-limit');
+  }
+
+  function moduleBudgetFull(module, m, limits, force, view) {
+    const cap = moduleDailyCap(module, limits);
+    const used = m.sentToday + (view.moduleHolds.get(module.id) || 0);
+    if (used >= cap) return true;
+    if (!m.dailyTarget) m.dailyTarget = moduleDayTarget(module, Math.random, limits);
+    return !force && used >= m.dailyTarget;
+  }
+
+  function shareBlock(moduleId, target, state, force = false, checkingDelivery = false) {
+    const conf = shareModulesConfig();
+    const module = conf.modules[moduleId];
+    const m = state.modules[moduleId];
+    const il = ilCfg();
+    if (!shareModuleEnabled(cfg, moduleId) || !conf.enabled || !module?.enabled || !m || !il.enabled) {
+      return { status: 'disabled' };
+    }
+    if (il.dryRun) return { status: 'dryRun' };
+    if (m.paused || isPaused()) return { status: 'paused' };
+    if (!module.targets.includes(target)) return { status: 'target-changed' };
+    if (getMode() !== 'simulation' || !isSessionAllowedInCurrentMode(target)) return { status: 'mode' };
+    if (isQuiet(il) && !force) return { status: 'quiet' };
+    if (!force && m.cooldownUntil > Date.now()) return { status: 'cooldown', nextAt: m.cooldownUntil };
+    const quota = shareBudgetView(state, conf.limits, m.pending?.delivery?.id);
+    if (moduleBudgetFull(module, m, conf.limits, force, quota)) return { status: 'daily-done' };
+    const global = globalBudgetCheck(quota, Date.now(), conf.limits);
+    if (!global.ok && (!force || global.reason === 'global-daily-limit')) {
+      m.nextAt = Number(global.nextAt) || nextGlobalWindowAt(Date.now(), conf.limits, { afterDay: global.reason === 'global-daily-limit' });
+      if (!checkingDelivery) saveShareModulesState(state);
+      return { status: 'global-budget', reason: global.reason, sentToday: global.sentToday, nextAt: m.nextAt };
+    }
+    const budget = groupBudgetCheck(quota, target, Date.now(), conf.limits);
+    return budget.ok ? null : { status: 'budget', ...budget };
+  }
+
+  function unconfirmedDraft() {
+    return { status: 'delivery-unconfirmed', error: '发送结果待核对，可能已有部分消息送达或进入待发队列。请先核查，勿重复发布。' };
+  }
+
+  async function publishShareDraft(moduleId, { force = false } = {}, expected, choice = null) {
+    // 强制操作也必须核对草稿、权限、暂停、目标、过期时间和群预算。
     if (!shareModuleEnabled(cfg, moduleId)) {
       const reason = shareEngineEnabled(cfg) ? `features.${featureForShareModule(moduleId)}=false` : 'features.shareModule=false';
       return { status: 'disabled', reason };
     }
     const conf = shareModulesConfig();
     const module = conf.modules[moduleId];
-    const state = loadShareModulesState();
-    const m = state.modules[moduleId];
-    if (!module || !m?.pending) return { status: 'no-draft' };
-    const pending = m.pending;
-    if (!force && Date.now() > Number(pending.expiresAt || 0)) {
+    let state = loadShareModulesState();
+    let m = state.modules[moduleId];
+    function selected(current) {
+      if (!choice) return current?.pending;
+      const preview = currentTipPreview(current);
+      return !current?.pending && preview?.id === choice.id ? preview.items[choice.index] : null;
+    }
+    if (m?.pending?.delivery) return unconfirmedDraft();
+    if (choice && m?.pending) return { status: 'pending-approval' };
+    const pending = selected(m);
+    if (!module || !pending) return { status: choice ? 'draft-changed' : 'no-draft' };
+    if (draftIdentity(pending) !== expected) return { status: 'draft-changed', error: '请刷新并重新核对当前草稿' };
+    if (!Number.isFinite(Number(pending.expiresAt)) || Date.now() >= Number(pending.expiresAt)) {
       m.pending = null;
       saveShareModulesState(state);
       return { status: 'expired' };
     }
-    const global = globalBudgetCheck(state, Date.now(), conf.limits);
-    if (!global.ok && !force) {
-      m.nextAt = Number(global.nextAt) || nextGlobalWindowAt(Date.now(), conf.limits, { afterDay: global.reason === 'global-daily-limit' });
-      saveShareModulesState(state);
-      return { status: 'global-budget', reason: global.reason, sentToday: global.sentToday, nextAt: m.nextAt };
-    }
-    const budget = groupBudgetCheck(state, pending.target, Date.now(), conf.limits);
-    if (!budget.ok) return { status: 'budget', ...budget };
+    const initialBlock = shareBlock(moduleId, pending.target, state, force);
+    if (initialBlock) return initialBlock;
     const parsed = {
       title: pending.title,
       text: pending.text,
@@ -2817,37 +3706,77 @@ ${othersLine}拟回复：${reply}
       searchQuery: pending.searchQuery
     };
     const facet = moduleFacets(module).find((item) => item.id === pending.facetId) || moduleFacets(module)[0];
-    const { images, imageSource, imageHosts } = await buildShareImages(module, facet, parsed, pending.links || []);
+    // Text-only approvals never fetch new attachments. Rebuilt images must be
+    // byte-for-byte the ones that appeared in the owner's preview.
+    const digests = pending.imageDigests;
+    if (pending.imageSource && !digests?.length) return { status: 'draft-changed' };
+    const { images, imageSource, imageHosts } = digests?.length
+      ? await buildShareImages(module, facet, parsed, pending.links || [])
+      : { images: [], imageSource: '', imageHosts: '' };
+    if (digests?.length && (JSON.stringify(images.map(shareDigest)) !== JSON.stringify(digests)
+        || imageHosts !== pending.imageHosts || imageSource !== pending.imageSource)) return { status: 'draft-changed' };
     const caption = formatShareCaption(parsed, facet?.template || module.template);
-    let imageSent = false;
-    if (naturalShareEnabled() && !isKnowledgeTemplate(facet?.template || module.template)) {
-      const res = await sendNaturalShare(pending.target, parsed, { links: pending.links || [], images, imageHosts });
-      imageSent = res.imageSent;
-      if (res.failed) return { status: 'send-failed', error: res.error };
-    } else {
-      if (images.length) imageSent = await sendAiTipImage(pending.target, images, parsed, { caption });
-      if (!imageSent) {
-        await sendToQQ(pending.target, caption);
-        if (lastSendSucceeded && lastSendSucceeded(pending.target) === false) return { status: 'send-failed' };
-      }
-      const linksText = formatShareLinksText(pending.links || [], { imageHosts: imageSent ? imageHosts : '', sourceUrl: parsed.sourceUrl });
-      if (linksText) await sendToQQ(pending.target, linksText);
+    if (pending.caption != null && caption !== pending.caption) return { status: 'draft-changed' };
+    state = loadShareModulesState();
+    m = state.modules[moduleId];
+    if (draftIdentity(selected(m)) !== expected) return { status: 'draft-changed' };
+    if (Date.now() >= Number(pending.expiresAt)) return { status: 'expired' };
+    const blocked = shareBlock(moduleId, pending.target, state, force);
+    if (blocked) return blocked;
+    const delivery = { id: crypto.randomUUID(), startedAt: Date.now() };
+    // Consume the numbered batch only after verifying its media and current permissions.
+    if (choice) {
+      m.lastPreview = null;
+      m.pending = pending;
     }
-    recordGroupSend(state, pending.target, Date.now());
-    recordGlobalSend(state, Date.now(), conf.limits);
-    recordModuleSend(state, moduleId, pending.facetId, Date.now(), {
-      ...parsed,
-      links: pending.links || [],
-      imageSource: imageSent ? imageSource : '',
-      imageHosts: imageSent ? imageHosts : ''
-    });
-    m.pending = null;
-    m.nextAt = nextShareModuleAt(module, m, Date.now());
+    m.pending.delivery = delivery;
+    m.nextAt = 0;
     saveShareModulesState(state);
-    if (appendActivity) {
-      try { appendActivity(`${pending.target} [share:${moduleId}] ${caption.slice(0, 100)}`); } catch {}
-    }
-    return { status: 'sent', moduleId, target: pending.target, title: parsed.title };
+    const shareGuard = shareDeliveryGuard('module', m.pending, moduleId, force);
+    return withShareDelivery(shareGuard, async () => {
+      const canContinue = () => {
+        const latest = loadShareModulesState();
+        return latest.modules[moduleId]?.pending?.delivery?.id === delivery.id
+          && !shareBlock(moduleId, pending.target, latest, force);
+      };
+      let imageSent = false;
+      try {
+        if (naturalShareEnabled() && !isKnowledgeTemplate(facet?.template || module.template)) {
+          const res = await sendNaturalShare(pending.target, parsed, { links: pending.links || [], images, imageHosts, canContinue, shareGuard });
+          imageSent = res.imageSent;
+          if (res.failed || (images.length && !imageSent)) return unconfirmedDraft();
+        } else {
+          if (images.length) {
+            imageSent = await sendAiTipImage(pending.target, images, parsed, { caption });
+            if (!imageSent) return unconfirmedDraft();
+          } else if (!caption.trim() || !await sendShareText(pending.target, caption, shareGuard)) return unconfirmedDraft();
+          const linksText = formatShareLinksText(pending.links || [], { imageHosts: imageSent ? imageHosts : '', sourceUrl: parsed.sourceUrl });
+          if (linksText && (!canContinue() || !await sendShareText(pending.target, linksText, shareGuard))) return unconfirmedDraft();
+        }
+        state = loadShareModulesState();
+        m = state.modules[moduleId];
+        if (m?.pending?.delivery?.id !== delivery.id) return unconfirmedDraft();
+        if (!m.dailyTarget) m.dailyTarget = moduleDayTarget(module, Math.random, conf.limits);
+        recordGroupSend(state, pending.target, Date.now());
+        recordGlobalSend(state, Date.now(), conf.limits, delivery.id);
+        recordModuleSend(state, moduleId, pending.facetId, Date.now(), {
+          ...parsed,
+          category: pending.category || '',
+          links: pending.links || [],
+          imageSource: imageSent ? imageSource : '',
+          imageHosts: imageSent ? imageHosts : ''
+        });
+        m.pending = null;
+        m.nextAt = m.paused ? 0 : nextShareModuleAt(module, m, Date.now());
+        saveShareModulesState(state);
+      } catch {
+        return unconfirmedDraft();
+      }
+      if (appendActivity) {
+        try { appendActivity(`${pending.target} [share:${moduleId}] ${caption.slice(0, 100)}`); } catch {}
+      }
+      return { status: 'sent', moduleId, target: pending.target, title: parsed.title };
+    });
   }
 
   function nextShareModuleAt(module, moduleState, now = Date.now()) {
@@ -2877,7 +3806,8 @@ ${othersLine}拟回复：${reply}
     if (!m) return;
     const now = Date.now();
     const status = String(result?.status || '');
-    if (!module.enabled || m.paused) m.nextAt = 0;
+    if (!module.enabled || m.paused || m.pending?.delivery) m.nextAt = 0;
+    else if (m.cooldownUntil > now) m.nextAt = m.cooldownUntil;
     else if (status === 'global-budget') m.nextAt = Number(result?.nextAt) || nextGlobalWindowAt(now, conf.limits, { afterDay: result?.reason === 'global-daily-limit' });
     else if (status === 'pending-approval' || m.pending) m.nextAt = now + 2 * 3600 * 1000;
     else if (status === 'daily-done') m.nextAt = nextShareMorning(module);
@@ -2983,13 +3913,23 @@ ${othersLine}拟回复：${reply}
 
   async function runCuriosity(il, { force = false, preferS16 = false, forceApproval = false, dryRun = false } = {}) {
     if (!il.curiosity.enabled) return { status: 'disabled' };
-    const state = loadInner();
+    const state = loadInner(true);
+    if (!dryRun && state.pendingShare) {
+      if (Object.hasOwn(state.pendingShare, 'delivery')) return { status: 'delivery-unconfirmed' };
+      if (Date.now() < Number(state.pendingShare.expiresAt || 0)) return { status: 'pending-approval' };
+      if (state.pendingShare.item) markSeen(state.pendingShare.item);
+      state.pendingShare = null;
+      saveInner(state);
+    }
     if (!force && state.counts.curiosity >= (Number(il.curiosity.maxPerDay) || DEFAULTS.curiosity.maxPerDay)) {
       return { status: 'daily-limit' };
     }
+    let quota;
     if (!dryRun) {
       const conf = shareModulesConfig();
-      const global = globalBudgetCheck(loadShareModulesState(), Date.now(), conf.limits);
+      quota = shareBudgetView(loadShareModulesState(), conf.limits);
+      if (state.counts.groupShare + quota.groupHolds >= il.groupShare.maxPerDay) return { status: 'daily-limit' };
+      const global = globalBudgetCheck(quota, Date.now(), conf.limits);
       if (!global.ok) {
         state.next.curiosity = Number(global.nextAt) || nextGlobalWindowAt(Date.now(), conf.limits, { afterDay: global.reason === 'global-daily-limit' });
         saveInner(state);
@@ -2997,7 +3937,7 @@ ${othersLine}拟回复：${reply}
       }
     }
     if (!force && isQuiet(il)) return { status: 'quiet' };
-    const target = pickShareTarget(il, state);
+    const target = pickShareTarget(il, state, quota);
     if (!target) return { status: 'not-sent' };
     log(`[inner] 本轮分享目标：${target}`);
     const cs = await refreshCandidates(il, { force: preferS16 || force || state.counts.curiosity === 0 });
@@ -3077,20 +4017,21 @@ ${othersLine}拟回复：${reply}
         createdAt: Date.now(),
         expiresAt: Date.now() + timeoutMs
       };
-      saveInner(state);
       const timeoutMin = Math.round(timeoutMs / 60000);
-      await sendOwner(`【群分享草稿】
+      const receipt = await sendOwner(`【群分享草稿】
 目标：${target}
 ${share.text}${share.item?.url ? `
 
 来源：${share.item.url}` : ''}
 
 回复「发分享」发布，回复「不发分享」放弃；没有其他草稿时直接回「发」/「不发」也可以（${timeoutMin} 分钟内有效）。`);
+      if (!ownerPreviewConfirmed(receipt)) return { status: 'preview-failed' };
+      state.pendingShare.messageId = receipt.message_id ?? receipt.messageId;
+      saveInner(state);
       log(`[inner] 群分享草稿已发主人审核：${share.text.slice(0, 80)}`);
       return { status: 'pending-approval', text: share.text };
     }
     const sent = await sendGroupShare(target, share.text, share.item ? [share.item] : [], { force });
-    if (sent) recordLegacyShareSend();
     if (sent && share.item) {
       markSeen(share.item);
       try {
@@ -3108,6 +4049,7 @@ ${share.text}${share.item?.url ? `
     const state = loadInner();
     if (state.qzone.paused && !force) return { status: 'paused' };
     if (state.pendingDraft) {
+      if (Object.hasOwn(state.pendingDraft, 'delivery')) return { status: 'delivery-unconfirmed' };
       if (Date.now() < Number(state.pendingDraft.expiresAt || 0)) return { status: 'pending-approval' };
       // 过期草稿记入历史，避免下次生成相似内容
       state.history.qzonePosts.unshift({
@@ -3196,8 +4138,8 @@ ${share.text}${share.item?.url ? `
     image = pickGroundedImage(text, image);
     // 这次没被选中的封面/截图不留在图库里，避免每次说说都堆积用不上的截图。
     for (const extra of [shot, cover]) {
-      if (extra?.id && image?.id !== extra.id && typeof imageLibrary?.remove === 'function') {
-        try { imageLibrary.remove(extra.id); } catch (error) { log(`[inner] 清理未用配图失败（忽略）：${error?.message ?? error}`); }
+      if (extra?.id && image?.id !== extra.id && typeof imageLibrary?.release === 'function') {
+        try { imageLibrary.release(extra); } catch (error) { log(`[inner] 清理未用配图失败（忽略）：${error?.message ?? error}`); }
       }
     }
     // 发布前与最近的历史文案做去重比对（含被拒/过期的），避免重复发相似内容。
@@ -3417,10 +4359,11 @@ ${share.text}${share.item?.url ? `
     }
   }
 
+  // false = no submission (text fallback is safe), null = submitted without a receipt.
   async function sendAiTipImage(key, imageOrImages, tip, { caption = '' } = {}) {
     const list = (Array.isArray(imageOrImages) ? imageOrImages : [imageOrImages]).filter(Boolean).slice(0, 3);
     if (!list.length || !imageLibrary || typeof imageLibrary.sendToKey !== 'function') return false;
-    const entries = [];
+    const assets = [];
     for (const image of list) {
       const entry = addShareImage({
         buffer: image,
@@ -3429,23 +4372,26 @@ ${share.text}${share.item?.url ? `
         tags: ['AI小知识', '科普', '配图'],
         sourceUrl: ''
       });
-      if (entry?.id) entries.push(entry.id);
+      if (entry?.id) assets.push(entry);
     }
-    if (!entries.length) return false;
     try {
+      const entries = assets.map(entry => entry.id);
+      if (entries.length !== list.length) return false;
       if (typeof imageLibrary.sendManyToKey === 'function') {
-        await imageLibrary.sendManyToKey(key, entries, { caption: String(caption || '').trim().slice(0, 900) });
+        if (!await imageLibrary.sendManyToKey(key, entries, { caption: String(caption || '').trim().slice(0, 900) })) return null;
       } else {
-        await imageLibrary.sendToKey(key, entries[0], { caption: String(caption || '').trim().slice(0, 900) });
-        for (const id of entries.slice(1)) await imageLibrary.sendToKey(key, id, { caption: '' });
+        if (!await imageLibrary.sendToKey(key, entries[0], { caption: String(caption || '').trim().slice(0, 900) })) return null;
+        for (const id of entries.slice(1)) {
+          if (!await imageLibrary.sendToKey(key, id, { caption: '' })) return null;
+        }
       }
       return true;
     } catch (error) {
       log(`[inner] AI小知识配图发送失败：${error?.message ?? error}`);
-      return false;
+      return null;
     } finally {
-      for (const id of entries) {
-        try { imageLibrary.remove?.(id); } catch {}
+      for (const asset of assets) {
+        try { imageLibrary.release?.(asset); } catch { log("[inner] 临时配图清理失败，请检查图片库"); }
       }
     }
   }
@@ -3486,6 +4432,7 @@ ${share.text}${share.item?.url ? `
 
   async function runShareModule(moduleId, { force = false, dryRun = false, ignoreGuards = false, facetId = '', withImages = true, categoryId = '' } = {}) {
     // 预览（dryRun）不发送，可以用于总闸/模块开关关闭时检查配置；真正生成/发送必须都打开。
+    dryRun = dryRun || ilCfg().dryRun;
     if (!dryRun && !shareModuleEnabled(cfg, moduleId)) {
       const reason = shareEngineEnabled(cfg) ? `features.${featureForShareModule(moduleId)}=false` : 'features.shareModule=false';
       return { status: 'disabled', reason };
@@ -3493,28 +4440,39 @@ ${share.text}${share.item?.url ? `
     const conf = shareModulesConfig();
     const module = conf.modules[moduleId];
     if (!module) return { status: 'unknown-module' };
-    const state = loadShareModulesState();
-    const m = state.modules[moduleId];
+    let state = loadShareModulesState();
+    let m = state.modules[moduleId];
+    function refresh() {
+      const previous = m;
+      state = loadShareModulesState();
+      m = state.modules[moduleId];
+      if (m && !m.dailyTarget && previous?.day === m.day) m.dailyTarget = previous.dailyTarget;
+      return !!m;
+    }
     if (!m) return { status: 'unknown-module' };
     if (!hasEngineFacets(module)) return { status: 'legacy-runtime' };
-    if (!module.enabled && !force) return { status: 'disabled' };
-    if (m.paused && !force) return { status: 'paused' };
-    if (m.pending) {
+    if (!dryRun && (!conf.enabled || !module.enabled || !ilCfg().enabled)) return { status: 'disabled' };
+    if (!dryRun && (m.paused || isPaused())) return { status: 'paused' };
+    if (!dryRun && getMode() !== 'simulation') return { status: 'mode' };
+    if (!dryRun && !force && m.cooldownUntil > Date.now()) {
+      return { status: 'cooldown', nextAt: m.cooldownUntil, reason: 'consecutive-failures' };
+    }
+    if (m.pending && !dryRun) {
+      if (m.pending.delivery) return unconfirmedDraft();
       if (Date.now() > Number(m.pending.expiresAt || 0)) {
         m.pending = null;
         saveShareModulesState(state);
-      } else if (!force) {
+      } else {
         return { status: 'pending-approval' };
       }
     }
     if (!ignoreGuards) {
       if (isQuiet(ilCfg()) && !force) return { status: 'quiet' };
-      if (!isSessionAllowedInCurrentMode(module.targets[0]) && !force) return { status: 'mode' };
     }
-    if (!m.dailyTarget) m.dailyTarget = moduleDayTarget(module);
-    if (!force && m.sentToday >= m.dailyTarget) return { status: 'daily-done' };
+    const quota = dryRun ? state : shareBudgetView(state, conf.limits);
+    if (!dryRun && moduleBudgetFull(module, m, conf.limits, force, quota)) return { status: 'daily-done' };
     if (!dryRun) {
-      const global = globalBudgetCheck(state, Date.now(), conf.limits);
+      const global = globalBudgetCheck(quota, Date.now(), conf.limits);
       if (!global.ok) {
         m.nextAt = Number(global.nextAt) || nextGlobalWindowAt(Date.now(), conf.limits, { afterDay: global.reason === 'global-daily-limit' });
         saveShareModulesState(state);
@@ -3530,11 +4488,13 @@ ${share.text}${share.item?.url ? `
     let target = '';
     let budget = { ok: false, reason: 'no-target' };
     for (const key of ordered) {
-      const check = groupBudgetCheck(state, key, Date.now(), conf.limits);
+      if (!dryRun && !isSessionAllowedInCurrentMode(key)) continue;
+      const check = groupBudgetCheck(quota, key, Date.now(), conf.limits);
       if (check.ok) { target = key; budget = check; break; }
       budget = check;
     }
-    if (!target && !ignoreGuards) return { status: 'budget', ...budget };
+    if (!target && !dryRun && ordered.length && budget.reason === 'no-target') return { status: 'mode' };
+    if (!target && (!ignoreGuards || !dryRun)) return { status: 'budget', ...budget };
     if (!target && ignoreGuards) {
       // 预览/手动强制：预算不满足时仍然选第一个目标，只做内容预览，不发送。
       target = ordered[0] || '';
@@ -3566,15 +4526,18 @@ ${share.text}${share.item?.url ? `
 
     let candidateList = [];
     if (String(facet.source?.mode || '').includes('pool')) {
+      let poolError = '';
       try {
         candidateList = await sharePoolCandidates(facet, m, state, { force: force || dryRun });
       } catch (error) {
         log(`[share:${moduleId}] 候选抓取失败：${error?.message ?? error}`);
-        recordModuleFailure(state, moduleId, facet.id, Date.now(), error?.message ?? String(error));
+        poolError = error?.message ?? String(error);
       }
       if (!candidateList.length) {
         if (!dryRun) {
-          m.nextAt = Date.now() + rand(20 * 60 * 1000, 45 * 60 * 1000);
+          if (!refresh()) return { status: 'disabled' };
+          if (poolError) recordModuleFailure(state, moduleId, facet.id, Date.now(), poolError);
+          m.nextAt = m.paused ? 0 : Math.max(m.cooldownUntil || 0, Date.now() + rand(20 * 60 * 1000, 45 * 60 * 1000));
           saveShareModulesState(state);
         }
         log(`[share:${moduleId}] 候选池没有新素材（或都发过了），稍后再试`);
@@ -3607,16 +4570,19 @@ ${share.text}${share.item?.url ? `
       const raw = parseShareOutput(output);
       if (!raw.ok) {
         lastError = raw.error;
+        fixHint = '只返回一个合法 JSON 对象，按上面的字段填写。使用双引号，正文中的换行要转义。不要代码围栏、解释、前言或尾注。';
         log(`[share:${moduleId}] 输出无效（${raw.error}），重试`);
         continue;
       }
       if (raw.value?.skip === true) {
-        lastError = 'skip';
-        continue;
+        return { status: 'skipped', reason: 'model-skip' };
       }
       const validated = validateShareOutput(facet.template, raw.value, module, facet);
       if (!validated.ok) {
         lastError = validated.error;
+        if (lastError === 'too-short') {
+          fixHint = '上次正文字数为 ' + validated.actual + '，仅 text 字段就要达到 ' + validated.min + ' 字。用一个具体例子补充说明，保持原有上限和 JSON 格式。';
+        }
         if (validated.error === 'tech-name-not-in-text') {
           fixHint = '正文没有出现任何技术词，请围绕当前主题自然写到大模型/模型/训练/提示词/参数/推理/上下文中的至少一个，不要只写标题。';
           log(`[share:${moduleId}] 正文没有技术词，重写一次`);
@@ -3673,8 +4639,9 @@ ${share.text}${share.item?.url ? `
     }
     if (!parsed) {
       if (!dryRun) {
+        if (!refresh()) return { status: 'disabled' };
         recordModuleFailure(state, moduleId, facet.id, Date.now(), lastError);
-        m.nextAt = Date.now() + rand(30 * 60 * 1000, 90 * 60 * 1000);
+        m.nextAt = m.paused ? 0 : Math.max(m.cooldownUntil || 0, Date.now() + rand(30 * 60 * 1000, 90 * 60 * 1000));
         saveShareModulesState(state);
       }
       return { status: duplicateWith ? 'duplicate' : (lastError === 'tone' ? 'tone-conflict' : (lastError === 'time' ? 'time-conflict' : 'invalid')), error: lastError };
@@ -3709,70 +4676,84 @@ ${share.text}${share.item?.url ? `
         category: category?.id || '',
         categoryLabel: category?.label || '',
         ...parsed,
+        target,
         links,
         ...media
       };
     }
-    if (verificationPending(module, m)) {
-      return queueShareDraft(module, facet, state, { target, parsed, links, ...media });
+    if (!refresh()) return { status: 'disabled' };
+    if (m.pending) return m.pending.delivery ? unconfirmedDraft() : { status: 'pending-approval' };
+    const blocked = shareBlock(moduleId, target, state, force);
+    if (blocked) return blocked;
+    const latestModule = shareModulesConfig().modules[moduleId];
+    if (verificationPending(latestModule, m)) {
+      return queueShareDraft(module, facet, state, { target, parsed, links, ...media, category });
     }
     const caption = formatShareCaption(parsed, facet?.template || module.template);
-    let imageSent = false;
-    if (naturalShareEnabled() && !isKnowledgeTemplate(facet?.template || module.template)) {
-      const res = await sendNaturalShare(target, parsed, { links, images: media.images, imageHosts: media.imageHosts, coverCandidate: chosenCandidate });
-      imageSent = res.imageSent;
-      if (res.failed) {
-        recordModuleFailure(state, moduleId, facet.id, Date.now(), res.error || 'send failed');
-        saveShareModulesState(state);
-        return { status: 'send-failed', error: res.error };
-      }
-    } else {
-      if (media.images.length) imageSent = await sendAiTipImage(target, media.images, parsed, { caption });
-      if (!imageSent) {
-        try {
-          await sendToQQ(target, caption);
-        } catch (error) {
-          recordModuleFailure(state, moduleId, facet.id, Date.now(), error?.message ?? String(error));
-          saveShareModulesState(state);
-          return { status: 'send-failed', error: error?.message ?? String(error) };
-        }
-        if (lastSendSucceeded && lastSendSucceeded(target) === false) {
-          recordModuleFailure(state, moduleId, facet.id, Date.now(), 'send failed');
-          saveShareModulesState(state);
-          return { status: 'send-failed' };
-        }
-      }
-      const linksText = formatShareLinksText(links, { imageHosts: imageSent ? media.imageHosts : '', sourceUrl: parsed.sourceUrl });
-      if (linksText && facet.template !== 'fun') await sendToQQ(target, linksText);
-      if (chosenCandidate) {
-        try { markSeen(chosenCandidate); } catch {}
-        try {
-          const cover = await buildVideoCover(chosenCandidate);
-          if (cover) await imageLibrary.sendToKey(target, cover.id, { caption: '' });
-        } catch (error) {
-          log(`[share:${moduleId}] 分享配图发送失败（忽略）：${error?.message ?? error}`);
-        }
-      }
-    }
-    try { await sendSceneSticker?.(target, `${parsed.title || ''} ${parsed.text}`); } catch {}
-    recordGroupSend(state, target, Date.now());
-    recordGlobalSend(state, Date.now(), conf.limits);
-    recordModuleSend(state, moduleId, facet.id, Date.now(), {
-      ...parsed,
-      url: chosenCandidate?.url || parsed.sourceUrl || '',
-      source: chosenCandidate?.source || '',
-      category: category?.id || '',
-      links,
-      imageSource: imageSent ? media.imageSource : '',
-      imageHosts: imageSent ? media.imageHosts : ''
-    });
-    m.nextAt = nextShareModuleAt(module, m, Date.now());
+    // A direct share can span several gateway calls. Keep it non-publishable
+    // across a crash, a partial send or a lost receipt, just like an approved draft.
+    const delivery = { id: crypto.randomUUID(), startedAt: Date.now(), automatic: true };
+    m.pending = {
+      moduleId, facetId: facet.id, target, title: parsed.title, text: parsed.text,
+      sourceUrl: parsed.sourceUrl, links, createdAt: delivery.startedAt, expiresAt: 0, delivery
+    };
+    m.nextAt = 0;
     saveShareModulesState(state);
-    if (appendActivity) {
-      try { appendActivity(`${target} [share:${moduleId}] ${caption.slice(0, 120)}`); } catch {}
-    }
-    log(`[share:${moduleId}] 已发到 ${target}（${facet.label}，链接 ${links.length} 条，配图 ${imageSent ? media.imageSource : '无'}）：${parsed.title || parsed.text.slice(0, 40)}`);
-    return { status: 'sent', moduleId, facetId: facet.id, target, title: parsed.title, text: parsed.text, links, image: imageSent, imageSource: media.imageSource, sourceUrl: parsed.sourceUrl || '' };
+    const ownsDelivery = latest => latest.modules[moduleId]?.pending?.delivery?.id === delivery.id;
+    const shareGuard = shareDeliveryGuard('module', m.pending, moduleId, force);
+    return withShareDelivery(shareGuard, async () => {
+      const canContinue = () => {
+        const latest = loadShareModulesState();
+        return ownsDelivery(latest) && !shareBlock(moduleId, target, latest, force)
+          && !verificationPending(shareModulesConfig().modules[moduleId], latest.modules[moduleId]);
+      };
+      let imageSent = false;
+      if (naturalShareEnabled() && !isKnowledgeTemplate(facet?.template || module.template)) {
+        const res = await sendNaturalShare(target, parsed, { links, images: media.images, imageHosts: media.imageHosts, coverCandidate: chosenCandidate, canContinue, shareGuard });
+        imageSent = res.imageSent;
+        if (res.failed) return unconfirmedDraft();
+      } else {
+        if (media.images.length) imageSent = await sendAiTipImage(target, media.images, parsed, { caption });
+        if (imageSent === null) return unconfirmedDraft();
+        try {
+          if (!imageSent && (!caption.trim() || !canContinue() || !await sendShareText(target, caption, shareGuard))) return unconfirmedDraft();
+          const linksText = formatShareLinksText(links, { imageHosts: imageSent ? media.imageHosts : '', sourceUrl: parsed.sourceUrl });
+          if (linksText && facet.template !== 'fun' && (!canContinue() || !await sendShareText(target, linksText, shareGuard))) return unconfirmedDraft();
+        } catch {
+          return unconfirmedDraft();
+        }
+        if (chosenCandidate) {
+          try { markSeen(chosenCandidate); } catch {}
+          try {
+            const cover = await buildVideoCover(chosenCandidate);
+            if (cover && canContinue()) await imageLibrary.sendToKey(target, cover.id, { caption: '' });
+          } catch (error) {
+            log(`[share:${moduleId}] 分享配图发送失败（忽略）：${error?.message ?? error}`);
+          }
+        }
+      }
+      try { if (canContinue()) await sendSceneSticker?.(target, `${parsed.title || ''} ${parsed.text}`); } catch {}
+      if (!refresh() || !ownsDelivery(state)) return unconfirmedDraft();
+      m.pending = null;
+      recordGroupSend(state, target, Date.now());
+      recordGlobalSend(state, Date.now(), conf.limits, delivery.id);
+      recordModuleSend(state, moduleId, facet.id, Date.now(), {
+        ...parsed,
+        url: chosenCandidate?.url || parsed.sourceUrl || '',
+        source: chosenCandidate?.source || '',
+        category: category?.id || '',
+        links,
+        imageSource: imageSent ? media.imageSource : '',
+        imageHosts: imageSent ? media.imageHosts : ''
+      });
+      m.nextAt = m.paused ? 0 : nextShareModuleAt(module, m, Date.now());
+      try { saveShareModulesState(state); } catch { return unconfirmedDraft(); }
+      if (appendActivity) {
+        try { appendActivity(`${target} [share:${moduleId}] ${caption.slice(0, 120)}`); } catch {}
+      }
+      log(`[share:${moduleId}] 已发到 ${target}（${facet.label}，链接 ${links.length} 条，配图 ${imageSent ? media.imageSource : '无'}）：${parsed.title || parsed.text.slice(0, 40)}`);
+      return { status: 'sent', moduleId, facetId: facet.id, target, title: parsed.title, text: parsed.text, links, image: imageSent, imageSource: media.imageSource, sourceUrl: parsed.sourceUrl || '' };
+    });
   }
 
   async function runAiTip(il, { force = false, dryRun = false, ignoreGuards = false, categoryId = '', withCard = true } = {}) {
@@ -3807,7 +4788,7 @@ ${share.text}${share.item?.url ? `
     if (!dryRun && !force && tips.sentToday >= tips.dailyTarget) return { status: 'daily-done', sentToday: tips.sentToday, dailyTarget: tips.dailyTarget };
     if (!dryRun) {
       const conf = shareModulesConfig();
-      const global = globalBudgetCheck(loadShareModulesState(), Date.now(), conf.limits);
+      const global = globalBudgetCheck(shareBudgetView(loadShareModulesState(), conf.limits), Date.now(), conf.limits);
       if (!global.ok) return { status: 'global-budget', reason: global.reason, sentToday: global.sentToday, nextAt: global.nextAt };
     }
 
@@ -3913,18 +4894,20 @@ ${share.text}${share.item?.url ? `
       const caption = formatTipCaption(parsed);
       let imageSent = false;
       if (images.length) imageSent = await sendAiTipImage(target, images, parsed, { caption });
+      if (imageSent === null) return unconfirmedDraft();
       if (!imageSent) {
+        let confirmed;
         try {
-          await sendToQQ(target, caption);
+          confirmed = await sendShareText(target, caption);
         } catch (error) {
           return { status: 'send-failed', error: error?.message ?? String(error), topic: parsed.topic, title: parsed.title, text: parsed.text, links };
         }
-        if (lastSendSucceeded && lastSendSucceeded(target) === false) {
+        if (!confirmed) {
           return { status: 'send-failed', error: 'send failed', topic: parsed.topic, title: parsed.title, text: parsed.text, links };
         }
       }
       const linksText = formatAiTipLinks(links, imageSent ? imageHosts : '');
-      if (linksText) await sendToQQ(target, linksText);
+      if (linksText && !await sendShareText(target, linksText)) return unconfirmedDraft();
       recordLegacyShareSend();
       tips.sentToday += 1;
       tips.lastSentAt = Date.now();
@@ -3958,7 +4941,7 @@ ${share.text}${share.item?.url ? `
 
   async function previewAiTips(count = 3) {
     const il = ilCfg();
-    const tips = loadAiTips();
+    const tips = loadShareModulesState().modules.ai_tips || { history: [] };
     const n = Math.max(1, Math.min(5, Number(count) || 3));
     const start = pickCategory(tips.history);
     const startIdx = Math.max(0, AI_TIP_CATEGORIES.findIndex((c) => c.id === start.id));
@@ -3974,55 +4957,66 @@ ${share.text}${share.item?.url ? `
     return out;
   }
 
+  function currentTipPreview(m) {
+    const preview = m?.lastPreview;
+    if (preview?.version !== 2 || !preview.id || !Array.isArray(preview.items) || !preview.items.length
+        || preview.digest !== draftIdentity(preview.items)) return null;
+    // Never re-number a list when an item expires or after one choice is consumed.
+    return preview.items.every(item => item?.moduleId === 'ai_tips' && item.target && item.caption
+      && Array.isArray(item.imageDigests) && Number.isFinite(item.expiresAt) && item.expiresAt > Date.now()) ? preview : null;
+  }
+
   async function previewAiTipsToOwner(count = 3) {
+    let state = loadShareModulesState();
+    let m = state.modules.ai_tips;
+    if (!m) return { status: 'disabled' };
+    if (m.pending) return m.pending.delivery ? unconfirmedDraft() : { status: 'pending-approval' };
+    if (m.lastPreview) {
+      m.lastPreview = null;
+      saveShareModulesState(state);
+    }
     const list = await previewAiTips(count);
     if (!list.length) {
       await sendOwner('这次预览没生成出来，等会儿再试。');
       return { status: 'empty' };
     }
-    const state = loadAiTips();
-    state.lastPreview = {
-      at: Date.now(),
-      items: list.map((item) => ({
-        at: Date.now(),
-        title: item.title,
-        topic: item.topic,
-        techName: item.techName || '',
-        category: item.category,
-        categoryLabel: item.categoryLabel,
-        text: item.text,
-        phenomenon: item.phenomenon,
-        tech: item.tech,
-        how: item.how,
-        terms: item.terms || [],
-        links: item.links || [],
-        imageSource: item.imageSource || '',
-        imageHosts: item.imageHosts || '',
-        imageCount: Array.isArray(item.images) ? item.images.length : 0
-      }))
-    };
-    saveAiTips(state);
-    if (list.length === 1) {
-      const item = list[0];
-      const caption = `【预览·未发群】
-${formatTipCaption(item)}`;
-      const okImage = item.images?.length ? await sendAiTipImage(`private:${cfg.ownerQQ}`, item.images, item, { caption }) : false;
-      if (!okImage) await sendOwner(caption);
-      const linksText = formatAiTipLinks(item.links, okImage ? item.imageHosts || '' : '');
-      if (linksText) await sendOwner(linksText);
-      await sendOwner('回「用第1种」发到群里，或直接说哪里不对。');
-      return { status: 'ok', count: 1 };
-    }
-    const body = list.map((item, index) => {
-      const links = (item.links || []).map((link, i) => `   ${i + 1}) ${link.title} ${link.url}`).join('\n');
-      return `${index + 1}. [${item.categoryLabel}] ${item.title}\n${item.text}${links ? `\n  延伸阅读：\n${links}` : ''}`;
-    }).join('\n\n');
-    await sendOwner(`【AI小知识预览 · 还没发群】\n${body}\n\n回「用第1/2/3种」或直接说哪里不对，我再改。`);
+    const module = shareModuleById('ai_tips');
+    const items = [];
     for (const item of list) {
-      if (!item.images?.length) continue;
-      await sendAiTipImage(`private:${cfg.ownerQQ}`, item.images, item, { caption: '' });
+      const facet = module && moduleFacets(module).find(f => f.id === item.facetId);
+      if (!facet || !module.targets.includes(item.target)) return { status: 'draft-changed' };
+      const result = await previewShareDraft(module, facet, {
+        ...item, parsed: item, category: { id: item.category }
+      }, `【AI小知识预览 · 第${items.length + 1}种 · ${item.target}】`);
+      if (result.status !== 'previewed') return result;
+      items.push(result.draft);
     }
-    return { status: 'ok', count: list.length };
+    if (!await sendOwner('还没发到群里。两小时内回复编号（例如「用第1种」）选择一条，本批只可选择一次。')) {
+      return { status: 'preview-failed' };
+    }
+    state = loadShareModulesState();
+    m = state.modules.ai_tips;
+    if (!m || m.pending || m.lastPreview) return { status: 'draft-changed' };
+    m.lastPreview = { version: 2, id: crypto.randomUUID(), at: Date.now(), items, digest: draftIdentity(items) };
+    saveShareModulesState(state);
+    return { status: 'ok', count: items.length };
+  }
+
+  function requestTipSelection(index) {
+    const m = loadShareModulesState().modules.ai_tips;
+    if (m?.pending?.delivery) return unconfirmedDraft();
+    const clicked = currentTipPreview(m);
+    const item = clicked?.items[index];
+    if (!item) return { status: 'draft-changed' };
+    const expected = draftIdentity(item);
+    return enqueue(() => publishShareDraft('ai_tips', {}, expected, { id: clicked.id, index }));
+  }
+
+  async function showTipOptions(count) {
+    const result = await enqueue(() => previewAiTipsToOwner(count));
+    if (result.status === 'delivery-unconfirmed') await sendOwner(result.error);
+    else if (result.status === 'pending-approval') await sendOwner('已有待确认的 AI 知识草稿，请先处理。');
+    else if (!['ok', 'empty'].includes(result.status)) await sendOwner('未能确认整批预览，请重新生成。');
   }
 
   function advanceNext(state, name, il, result = {}) {
@@ -4034,6 +5028,8 @@ ${formatTipCaption(item)}`;
     } else if (name === 'curiosity') {
       if (result?.status === 'global-budget') {
         state.next.curiosity = Number(result?.nextAt) || nextGlobalWindowAt(now, shareModulesConfig().limits, { afterDay: result?.reason === 'global-daily-limit' });
+      } else if (state.pendingShare && Object.hasOwn(state.pendingShare, 'delivery')) {
+        state.next.curiosity = 0;
       } else if (state.pendingShare) {
         // 等主人审核期间不要继续生成新的分享草稿。
         state.next.curiosity = now + Math.min(2 * 3600 * 1000, Math.max(10 * 60 * 1000, Number(state.pendingShare.expiresAt || now) - now));
@@ -4051,7 +5047,9 @@ ${formatTipCaption(item)}`;
         state.next.curiosity = now + rand(60 * 60 * 1000, 3 * 60 * 60 * 1000);
       }
     } else if (name === 'qzone') {
-      if (state.pendingDraft) {
+      if (state.pendingDraft && Object.hasOwn(state.pendingDraft, 'delivery')) {
+        state.next.qzone = 0;
+      } else if (state.pendingDraft) {
         state.next.qzone = now + Math.min(2 * 3600 * 1000, Math.max(5 * 60 * 1000, Number(state.pendingDraft.expiresAt || now) - now));
       } else if (state.counts.qzone >= (Number(il.qzone.maxPerDay) || DEFAULTS.qzone.maxPerDay)) {
         state.next.qzone = nextTomorrowMorning(il);
@@ -4070,7 +5068,7 @@ ${formatTipCaption(item)}`;
       }
     } else if (name === 'lifeShare') {
       const ls = lifeShareConfig();
-      if (ls.enabled !== true) state.next.lifeShare = 0;
+      if (ls.enabled !== true || state.pendingLifeShare?.delivery) state.next.lifeShare = 0;
       else if (state.pendingLifeShare) {
         state.next.lifeShare = now + Math.min(2 * 3600 * 1000, Math.max(5 * 60 * 1000, Number(state.pendingLifeShare.expiresAt || now) - now));
       } else if (result?.status === 'pending-approval' || result?.status === 'draft') {
@@ -4148,10 +5146,11 @@ ${formatTipCaption(item)}`;
   }
 
   function enqueue(fn) {
+    pendingTasks++;
     taskChain = taskChain.catch(() => {}).then(fn).catch((error) => {
       log(`[inner] 任务异常：${error?.message ?? error}`);
       return { status: 'error', error: error?.message ?? String(error) };
-    });
+    }).finally(() => { pendingTasks--; });
     return taskChain;
   }
 
@@ -4174,13 +5173,16 @@ ${formatTipCaption(item)}`;
 
   function shareScheduleEntries() {
     const conf = shareModulesConfig();
-    const sstate = loadShareModulesState();
+    if (!conf.enabled) return [];
+    let sstate;
+    try { sstate = loadShareModulesState(); }
+    catch (error) { log('[share] 无法读取分享计划，跳过本轮分享调度'); return []; }
     const entries = [];
     let dirty = false;
     for (const [id, module] of Object.entries(conf.modules)) {
       const m = sstate.modules[id];
       if (!m) continue;
-      if (!shareModuleEnabled(cfg, id) || !module.enabled || m.paused || !hasEngineFacets(module)) {
+      if (!shareModuleEnabled(cfg, id) || !module.enabled || m.paused || m.pending?.delivery || !hasEngineFacets(module)) {
         if (m.nextAt) { m.nextAt = 0; dirty = true; }
         continue;
       }
@@ -4219,10 +5221,10 @@ ${formatTipCaption(item)}`;
     const state = loadInner();
     // 配置热切换：刚开启时补上第一次排期；刚关闭时清掉旧时间点，避免关了还触发。
     const ls = lifeShareConfig();
-    if (ls.enabled !== true && state.next.lifeShare) {
+    if ((ls.enabled !== true || state.pendingLifeShare?.delivery) && state.next.lifeShare) {
       state.next.lifeShare = 0;
       saveInner(state);
-    } else if (ls.enabled === true && !state.next.lifeShare) {
+    } else if (ls.enabled === true && !state.pendingLifeShare?.delivery && !state.next.lifeShare) {
       state.next.lifeShare = nextLifeShareAt(Date.now(), ls);
       saveInner(state);
     }
@@ -4317,8 +5319,10 @@ ${formatTipCaption(item)}`;
     if (!state.next.reflection || state.next.reflection > reflectionMax) state.next.reflection = nextReflectionAt(il, now);
     if (!state.next.curiosity) state.next.curiosity = now + rand(5 * 60 * 1000, 15 * 60 * 1000);
     if (!state.next.qzone) state.next.qzone = now + rand(30 * 60 * 1000, 90 * 60 * 1000);
+    if (state.pendingDraft && Object.hasOwn(state.pendingDraft, 'delivery')) state.next.qzone = 0;
+    if (state.pendingShare && Object.hasOwn(state.pendingShare, 'delivery')) state.next.curiosity = 0;
     const lsStart = lifeShareConfig();
-    state.next.lifeShare = lsStart.enabled === true
+    state.next.lifeShare = lsStart.enabled === true && !state.pendingLifeShare?.delivery
       ? (state.next.lifeShare || nextLifeShareAt(now, lsStart))
       : 0;
     state.next.aiTips = 0;
@@ -4578,193 +5582,61 @@ ${formatTipCaption(item)}`;
     return parseBlacklistIntentOutput(output);
   }
 
-  async function handleOwnerCommand(text, { kind, isOwner } = {}) {
+  async function handleOwnerCommand(text, { kind, isOwner, replyToId = '' } = {}) {
     if (!isOwner || kind !== 'private') return false;
     const command = String(text ?? '').trim();
     if (!command) return false;
     const il = ilCfg();
     const state = loadInner();
     const pendingDraft = state.pendingDraft;
-    const qState = loadQzoneComments();
-    const pendingReply = qState.pendingCommentReply;
-    if (pendingReply) {
-      if (Date.now() > Number(pendingReply.expiresAt || 0)) {
-        qState.pendingCommentReply = null;
-        saveQzoneComments(qState);
-        await sendOwner('这条空间回复草稿过期了，这次不发。');
-        return true;
-      }
-      const approve = /^(发回复|发布回复|发这条回复)$/.test(command)
-        || (!pendingDraft && !state.pendingShare && /^(发|发布)$/.test(command));
-      const reject = /^(不发回复|取消回复)$/.test(command)
-        || (!pendingDraft && !state.pendingShare && /^(不发|取消)$/.test(command));
-      if (approve) {
-        if (!featureEnabled(cfg, 'qzoneCommentReply')) {
-          await sendOwner('空间评论回复的总开关现在是关的，这条回复不会发。打开「空间评论回复」后回「发回复」就行。');
-          return true;
-        }
-        try {
-          const comment = {
-            uin: pendingReply.commentUin || '',
-            id: pendingReply.commentId || '',
-            text: pendingReply.commentText || '',
-            name: pendingReply.commentName || ''
-          };
-          const replyTo = comment.uin && comment.id ? comment : null;
-          await commentQzone(cfg, pendingReply.tid, pendingReply.reply, {
-            targetUin: pendingReply.targetUin || '',
-            replyTo
-          });
-          qState.replied.push({
-            key: pendingReply.key || commentKey(pendingReply.tid, comment),
-            tid: pendingReply.tid,
-            at: Date.now(),
-            text: pendingReply.reply,
-            comment: comment.text.slice(0, 120),
-            name: comment.name
-          });
-          qState.replied = qState.replied.slice(-200);
-          if (pendingReply.source === 'mention') {
-            qState.mentions.push({ key: pendingReply.key || commentKey(pendingReply.tid, comment), tid: pendingReply.tid, targetUin: pendingReply.targetUin, at: Date.now(), comment: comment.text, name: comment.name, reply: pendingReply.reply });
-            qState.mentions = qState.mentions.slice(-200);
-            qState.mentionCount += 1;
-          } else {
-            qState.count += 1;
-          }
-          qState.pendingCommentReply = null;
-          saveQzoneComments(qState);
-          await sendOwner(`已发布空间回复：${pendingReply.reply}`);
-        } catch (error) {
-          await sendOwner(`空间回复发布失败：${error?.message ?? error}；草稿还留着，可以回「发回复」再试。`);
-        }
-        return true;
-      }
-      if (reject) {
-        qState.pendingCommentReply = null;
-        saveQzoneComments(qState);
-        await sendOwner('好，这条空间回复不发了。');
-        return true;
-      }
+    const quoted = String(replyToId ?? '').trim();
+    const wrongQuote = draft => quoted && (!ownerPreviewConfirmed(draft) || quoted !== String(draft.messageId));
+    const rejectQuote = async () => {
+      await sendOwner('引用的消息与当前草稿不匹配，请核对最新预览。');
+      return true;
+    };
+    if (!pendingDraft && (command === '重看说说草稿' || (quoted && /^(发说说|不发说说)$/.test(command)))) {
+      await sendOwner('当前没有待审核的空间说说草稿。');
+      return true;
     }
+    if ((command.includes('回复') || /^(发|发布|不发|取消)$/.test(command))
+        && await reviewCommentCommand(command, !pendingDraft && !state.pendingShare && !state.pendingLifeShare)) return true;
 
-    if (pendingDraft && /^(发|发说说|发布)$/.test(command)) {
-      if (Date.now() > Number(pendingDraft.expiresAt || 0)) {
-        state.pendingDraft = null;
-        saveInner(state);
-        await sendOwner('这条空间草稿过期了，这次不发了。');
+    const shortDecision = /^(发|发布|不发|放弃|算了)$/.test(command);
+    const quotedShare = shortDecision && quoted && state.pendingShare && !wrongQuote(state.pendingShare);
+    if (shortDecision && [pendingDraft, state.pendingShare, state.pendingLifeShare].filter(Boolean).length > 1
+        && (!quoted || (quotedShare && pendingDraft && !wrongQuote(pendingDraft)))) {
+      await sendOwner('有多份草稿待审，请明确回复「发说说」「发分享」「发生活」或对应的「不发」指令。');
+      return true;
+    }
+    if (pendingDraft && !quotedShare && /^(发|发说说|发布|不发|不发说说)$/.test(command)) {
+      const action = command.startsWith('不') ? 'cancel' : 'approve';
+      if (wrongQuote(pendingDraft)) return rejectQuote();
+      const review = getContentReview('qzone', pendingDraft);
+      if (action === 'approve' && !review.deliveryPending && !review.previewPending
+          && (!ownerPreviewConfirmed(pendingDraft)
+            || pendingDraft.previewDigest !== qzonePreviewDigest(pendingDraft, review.visibility, cfg.ownerQQ))) {
+        await sendOwner('无法核实上次预览的说说内容或可见范围。请回复「重看说说草稿」或在控制台重新核对。');
         return true;
       }
-      const result = await postQzoneNow(pendingDraft.text, { imageRef: pendingDraft.imageRef || '' });
-      if (result.status === 'posted') {
-        // 必须重新读：postQzoneNow 已经写了 counts/history/lastQzoneAt，
-        // 用函数开头那份旧 state 覆盖会把这次发布记录冲掉（实测踩过）。
-        const latest = loadInner();
-        latest.pendingDraft = null;
-        latest.qzone.approvedCount += 1;
-        latest.next.qzone = Date.now() + (Number(il.qzone.minGapMs) || DEFAULTS.qzone.minGapMs) + rand(30 * 60 * 1000, 3 * 3600 * 1000);
-        if (il.qzone.requireApproval !== false) {
-          await sendOwner(`这条已经发了（${qzoneVisibilityLabel(il.qzone.visibility)}）。之后每条说说还是会先发你审核，回「发」才发布。`);
-        } else if (latest.qzone.approvedCount >= (Number(il.qzone.approvalFirst) || DEFAULTS.qzone.approvalFirst)) {
-          latest.qzone.auto = true;
-          await sendOwner(`这条已经发了（${qzoneVisibilityLabel(il.qzone.visibility)}）。审批满 ${latest.qzone.approvedCount} 条，之后我会自己发，不再逐条问你；发「关说说」可以随时暂停。`);
-        }
-        saveInner(latest);
-      } else if (result.status === 'dryRun') {
-        const latest = loadInner();
-        latest.pendingDraft = null;
-        saveInner(latest);
-      } else if (result.status === 'paused') {
-        await sendOwner('空间说说现在是暂停状态，回「开说说」后再发。');
-      }
+      const result = await reviewContentDraft('qzone', action, review.draftId);
+      await sendOwner(result.message || result.error);
       return true;
     }
 
-    if (pendingDraft && /^(不发|不发说说)$/.test(command)) {
-      // 被拒草稿记入历史，避免下次生成相似内容
-      state.history.qzonePosts.unshift({
-        at: Number(pendingDraft.createdAt) || Date.now(),
-        text: pendingDraft.text,
-        image: pendingDraft.imageName || '',
-        status: 'rejected'
-      });
-      state.history.qzonePosts = state.history.qzonePosts.slice(0, 60);
-      state.pendingDraft = null;
-      // 拒绝后立即重排下一次说说生成，不等旧草稿过期
-      state.next.qzone = Date.now() + rand(10 * 60 * 1000, 30 * 60 * 1000);
-      saveInner(state);
-      await sendOwner('好，这条不发了，我过一会儿重新写一条。');
-      return true;
-    }
-
-    const pendingLifeShare = state.pendingLifeShare;
     const lifeShareApprove = /^(发生活|发布生活)$/.test(command);
     const lifeShareReject = /^(不发生活|取消生活)$/.test(command);
-    if (pendingLifeShare && (lifeShareApprove || lifeShareReject)) {
-      if (Date.now() > Number(pendingLifeShare.expiresAt || 0)) {
-        const latest = loadInner();
-        if (latest.pendingLifeShare) markLifeShareRecord(latest, latest.pendingLifeShare, 'expired');
-        latest.pendingLifeShare = null;
-        latest.next.lifeShare = nextLifeShareAt(Date.now(), lifeShareConfig());
-        saveInner(latest);
-        await sendOwner('这条生活分享草稿已经过期了，这次不发');
-        scheduleNext();
+    if (lifeShareApprove || lifeShareReject) {
+      const life = state.pendingLifeShare;
+      const review = getLifeShareReview(life);
+      if (wrongQuote(life)) return rejectQuote();
+      if (lifeShareApprove && life?.targetKind === 'qzone' && !life.delivery && !life.previewPending
+          && life.previewVisibility !== review.visibility) {
+        await sendOwner('无法确认生活分享预览时的空间可见范围，请在控制台核对后再发布。');
         return true;
       }
-      if (lifeShareReject) {
-        const latest = loadInner();
-        if (latest.pendingLifeShare) markLifeShareRecord(latest, latest.pendingLifeShare, 'rejected');
-        latest.pendingLifeShare = null;
-        latest.next.lifeShare = nextLifeShareAt(Date.now(), lifeShareConfig());
-        saveInner(latest);
-        await sendOwner('好，这条生活分享不发了');
-        scheduleNext();
-        return true;
-      }
-      const draft = pendingLifeShare;
-      if (il.dryRun) {
-        const latest = loadInner();
-        markLifeShareRecord(latest, draft, 'dryRun');
-        latest.pendingLifeShare = null;
-        saveInner(latest);
-        await sendOwner(`演练模式：这条生活分享没有真的发出去。\n${draft.text}\n目标：${lifeShareTargetLabel(draft.target)}`);
-        return true;
-      }
-      let result;
-      try {
-        result = await sendLifeShareDraft(draft);
-      } catch (error) {
-        result = { status: 'error', error: error?.message ?? String(error) };
-      }
-      if (result?.status === 'sent' || result?.status === 'posted') {
-        const latest = loadInner();
-        const record = latest.pendingLifeShare || draft;
-        markLifeShareRecord(latest, record, 'sent');
-        latest.pendingLifeShare = null;
-        latest.lifeShare = {
-          ...latest.lifeShare,
-          lastTarget: record.target,
-          lastSentAt: Date.now()
-        };
-        latest.counts.lifeShare = (Number(latest.counts.lifeShare) || 0) + 1;
-        latest.next.lifeShare = nextLifeShareAt(Date.now(), lifeShareConfig());
-        saveInner(latest);
-        await sendOwner(record.targetKind === 'qzone'
-          ? `生活分享已发空间${result.tid ? `（tid=${result.tid}）` : ''}：${record.text}`
-          : `生活分享已发到 ${lifeShareTargetLabel(record.target)}：${record.text}`);
-        scheduleNext();
-      } else if (result?.status === 'dryRun') {
-        const latest = loadInner();
-        markLifeShareRecord(latest, draft, 'dryRun');
-        latest.pendingLifeShare = null;
-        saveInner(latest);
-        await sendOwner(`演练模式：这条生活分享没有真的发出去。\n${draft.text}\n目标：${lifeShareTargetLabel(draft.target)}`);
-      } else {
-        await sendOwner(`这次没发出去（${result?.error || result?.reason || result?.status || '未知原因'}），草稿还留着`);
-      }
-      return true;
-    }
-    if ((lifeShareApprove || lifeShareReject) && !pendingLifeShare) {
-      await sendOwner('现在没有待审的生活分享草稿。想先写一条就回「写生活」');
+      const result = await reviewLifeShare(lifeShareApprove ? 'approve' : 'cancel', review.draftId);
+      await sendOwner(result.message || result.error);
       return true;
     }
 
@@ -4794,14 +5666,22 @@ ${formatTipCaption(item)}`;
       const qs = loadShareModulesState();
       if (!qs.modules[module.id]?.pending) { await sendOwner(`「${module.label}」现在没有待发草稿。`); return true; }
       if (sharePublishCmd[1] === '不发分享') {
+        const held = qs.modules[module.id].pending;
+        if (held.delivery) {
+          const closed = closeModuleReview(module.id, draftIdentity([module.id, held]));
+          await sendOwner(closed.message || closed.error);
+          return true;
+        }
         qs.modules[module.id].pending = null;
-        qs.modules[module.id].nextAt = nextShareModuleAt(module, qs.modules[module.id], Date.now());
+        qs.modules[module.id].nextAt = qs.modules[module.id].paused ? 0 : nextShareModuleAt(module, qs.modules[module.id], Date.now());
         saveShareModulesState(qs);
         await sendOwner(`好，「${module.label}」这条不发了。`);
         return true;
       }
-      const result = await publishShareDraft(module.id);
+      const result = await requestSharePublish(module.id);
       if (result.status === 'sent') await sendOwner(`「${module.label}」已发到群里：${result.title || ''}`);
+      else if (result.status === 'delivery-unconfirmed') await sendOwner(result.error);
+      else if (result.status === 'draft-changed') await sendOwner('草稿或配图变了，本次未发布，请重新核对草稿。');
       else if (result.status === 'expired') await sendOwner('这条分享草稿过期了，下次重新生成。');
       else if (result.status === 'budget') await sendOwner(`现在群级分享预算不够（${result.reason}），稍后再发。`);
       else await sendOwner(`这条没发出去：${result.status}${result.error ? `（${result.error}）` : ''}`);
@@ -4827,6 +5707,7 @@ ${formatTipCaption(item)}`;
       const qs = loadShareModulesState();
       const m = qs.modules[module.id];
       m.paused = sharePauseCmd[1] === '暂停';
+      if (!m.paused) resetShareFailures(m);
       m.nextAt = m.paused ? 0 : nextShareModuleAt(module, m, Date.now());
       saveShareModulesState(qs);
       await sendOwner(`「${module.label}」已${m.paused ? '暂停' : '恢复'}。`);
@@ -4835,44 +5716,18 @@ ${formatTipCaption(item)}`;
 
     const pendingShare = state.pendingShare;
     const shareApprove = /^(发分享|发布分享)$/.test(command)
-      || (!pendingDraft && pendingShare && /^(发|发布)$/.test(command));
+      || ((!pendingDraft || quotedShare) && pendingShare && /^(发|发布)$/.test(command));
     const shareReject = /^(不发分享|取消分享)$/.test(command)
-      || (!pendingDraft && pendingShare && /^(不发|放弃|算了)$/.test(command));
-    if (pendingShare && shareApprove) {
-      if (Date.now() > Number(pendingShare.expiresAt || 0)) {
-        state.pendingShare = null;
-        saveInner(state);
-        await sendOwner('这条群分享草稿过期了，这次不发了。');
-        return true;
-      }
-      const target = pendingShare.target || targetKey(il);
-      const item = pendingShare.item || null;
-      const sent = await sendGroupShare(target, pendingShare.text, item ? [item] : [], { force: true });
-      if (sent) {
-        recordLegacyShareSend();
-        if (item) markSeen(item);
-        const latest = loadInner();
-        latest.pendingShare = null;
-        saveInner(latest);
-        await sendOwner(`已发到 ${target}：${String(pendingShare.text || '').slice(0, 80)}`);
-        if (item) {
-          try {
-            const cover = await buildVideoCover(item);
-            if (cover) await imageLibrary.sendToKey(target, cover.id, { caption: '' });
-          } catch (error) {
-            log(`[inner] 分享配图发送失败（忽略）：${error?.message ?? error}`);
-          }
-        }
-      } else {
-        await sendOwner('这次没发出去（目标群可能不在白名单、今天已达上限或发送失败），草稿还留着。');
-      }
+      || ((!pendingDraft || quotedShare) && pendingShare && /^(不发|放弃|算了)$/.test(command));
+    if ((shareApprove || shareReject) && wrongQuote(pendingShare)) return rejectQuote();
+    if ((shareApprove || shareReject) && !pendingShare) {
+      await sendOwner('当前没有待审核的群分享草稿。');
       return true;
     }
-    if (pendingShare && shareReject) {
-      state.pendingShare = null;
-      saveInner(state);
-      if (pendingShare.item) markSeen(pendingShare.item);
-      await sendOwner('好，这条群分享不发了。');
+    if (pendingShare && (shareApprove || shareReject)) {
+      const action = shareApprove ? 'approve' : 'cancel';
+      const result = await reviewContentDraft('share', action, getContentReview('share', pendingShare).draftId);
+      await sendOwner(result.message || result.error);
       return true;
     }
 
@@ -4926,6 +5781,7 @@ ${formatTipCaption(item)}`;
       const module = shareModuleById('ai_tips');
       if (qs.modules.ai_tips) {
         qs.modules.ai_tips.paused = false;
+        resetShareFailures(qs.modules.ai_tips);
         qs.modules.ai_tips.nextAt = qs.modules.ai_tips.nextAt || nextShareModuleAt(module, qs.modules.ai_tips, Date.now());
         saveShareModulesState(qs);
       }
@@ -4941,89 +5797,22 @@ ${formatTipCaption(item)}`;
     }
     const pickPreview = command.match(/^(?:就|用|发)?\s*第\s*([1-5])\s*(?:种|条|个)?$/);
     if (pickPreview) {
-      const tips = loadAiTips();
       const index = Number(pickPreview[1]) - 1;
-      const item = Array.isArray(tips.lastPreview?.items) ? tips.lastPreview.items[index] : null;
-      if (!item) {
-        await sendOwner('没有可选的预览了，先回「预览三个AI知识」，我再写几条给你挑。');
-        return true;
-      }
-      const target = aiTipTarget(il);
-      if (!target) {
-        await sendOwner('还没设置 AI 知识分享的目标群。');
-        return true;
-      }
-      try {
-        const webImages = il.aiTips.images !== false ? await fetchWebIllustrations(item.links || []) : [];
-        const card = il.aiTips.images !== false ? await buildAiTipCard(item) : null;
-        const images = [];
-        if (webImages.length) {
-          images.push(...webImages.map((entry) => entry.buffer));
-          if (webImages.length === 1 && card) images.push(card);
-        } else if (card) {
-          images.push(card);
-        }
-        const imageHosts = [...new Set(webImages.map((entry) => entry.host).filter(Boolean))].join(', ');
-        const caption = formatTipCaption(item);
-        const imageSent = images.length ? await sendAiTipImage(target, images, item, { caption }) : false;
-        if (!imageSent) {
-          await sendToQQ(target, caption);
-          if (lastSendSucceeded && lastSendSucceeded(target) === false) throw new Error('发送未确认');
-        }
-        const linksText = formatAiTipLinks(item.links || [], imageSent ? imageHosts : '');
-        if (linksText) await sendToQQ(target, linksText);
-        tips.sentToday += 1;
-        tips.lastSentAt = Date.now();
-        tips.lastCategory = item.category;
-        tips.history.unshift({
-          at: tips.lastSentAt,
-          topic: item.topic || item.title,
-          title: item.title,
-          techName: item.techName || '',
-          category: item.category,
-          text: item.text,
-          phenomenon: item.phenomenon || '',
-          tech: item.tech || '',
-          how: item.how || '',
-          terms: item.terms || [],
-          links: item.links || [],
-          hasImage: imageSent,
-          imageSource: imageSent ? (webImages.length ? 'web' : (card ? 'card' : '')) : '',
-          imageHosts: imageSent ? imageHosts : ''
-        });
-        tips.history = tips.history.slice(0, Math.max(50, Number(il.aiTips.maxHistory) || DEFAULTS.aiTips.maxHistory));
-        tips.lastPreview.items.splice(index, 1);
-        saveAiTips(tips);
-        if (appendActivity) {
-          try { appendActivity(`${target} [inner] AI小知识（选定第${index + 1}条）：${formatAiTip(item).slice(0, 80)}`); } catch {}
-        }
-        await sendOwner(`好，第${index + 1}条已经发到家人群了。`);
-      } catch (error) {
-        await sendOwner(`这条没发出去：${error?.message ?? error}`);
-      }
+      const result = await requestTipSelection(index);
+      if (result.status === 'sent') await sendOwner(`好，第${index + 1}条已发送。`);
+      else if (result.status === 'delivery-unconfirmed') await sendOwner(result.error);
+      else if (result.status === 'draft-changed') await sendOwner('预览已失效或素材有变化，请核对待发草稿后重新预览。');
+      else if (result.status === 'pending-approval') await sendOwner('模块已有待发草稿，请先处理。');
+      else await sendOwner(`这次没有确认发布（${result.status}），请检查分享设置与待发草稿。`);
       return true;
     }
     if (/^(预览|看)(三个|3个|几条)(ai)?(小课堂|知识分享|ai分享|知识)$/i.test(command)) {
       await sendOwner('好，我写三条不同方向的，私聊发你看看。');
-      void enqueue(async () => {
-        const result = await previewAiTipsToOwner(3);
-        log(`[inner] AI小知识预览（3 条）→ ${result?.status ?? 'done'}`);
-      });
+      void showTipOptions(3);
       return true;
     }
     if (/^(预览|看一个)(ai)?(小课堂|知识分享|ai分享|知识)$/i.test(command)) {
-      const result = await runAiTip(il, { force: true, dryRun: true });
-      if (result.status === 'dryRun') {
-        const tipsState = loadAiTips();
-        tipsState.lastPreview = {
-          at: Date.now(),
-          items: [{ at: Date.now(), title: result.title, topic: result.topic, category: result.category, categoryLabel: result.categoryLabel, text: result.text }]
-        };
-        saveAiTips(tipsState);
-        await sendOwner(`【AI小知识预览】[${result.categoryLabel}] ${result.title}\n${result.text}\n\n还没发到群里；回「用第1种」就发，或直接说哪里不对。`);
-      } else {
-        await sendOwner(`这次没生成出来：${result.status}${result.error ? `（${result.error}）` : ''}`);
-      }
+      await showTipOptions(1);
       return true;
     }
     if (/^(跑一次|讲一个|来一个)(ai)?(小课堂|知识分享|ai分享)$/i.test(command)) {
@@ -5059,12 +5848,28 @@ ${formatTipCaption(item)}`;
       return true;
     }
     if (/^(发签名|不发签名|取消签名|改签名)(?:\s|$)/.test(command)) return false;
-    if (pendingDraft) {
-      void enqueue(() => adjustQzoneDraft(command).catch(async (error) => {
-        log(`[inner] 空间草稿微调失败：${error?.message ?? error}`);
-        await sendOwner(`唔，这次没改成功：${error?.message ?? error}，再跟我说一次？`);
-      }));
-      await sendOwner('好，我按你说的改一下，改完再发你看。');
+    if (pendingDraft && !Object.hasOwn(pendingDraft, 'delivery')) {
+      if (command !== '重看说说草稿' && wrongQuote(pendingDraft)) return rejectQuote();
+      if (editingQzone) { await sendOwner('上一版预览还在处理，请稍后再修改。'); return true; }
+      const owner = cfg.ownerQQ;
+      // Fence the old controls before joining the model queue. A restart or
+      // a missing preview receipt must leave the revision unpublishable.
+      pendingDraft.previewPending = true;
+      pendingDraft.previewId = crypto.randomUUID();
+      delete pendingDraft.messageId;
+      delete pendingDraft.previewDigest;
+      try { saveInner(state); }
+      catch { await sendOwner('无法登记这次修改，请先核对当前草稿。'); return true; }
+      const expected = draftIdentity(pendingDraft);
+      editingQzone = true;
+      void enqueue(async () => {
+        try { await adjustQzoneDraft(command, expected, owner); }
+        catch {
+          log('[inner] 空间草稿预览未完成');
+          if (owner === cfg.ownerQQ) await sendOwner('预览未完成，请回复「重看说说草稿」或「不发说说」。');
+        } finally { editingQzone = false; }
+      });
+      if (command !== '重看说说草稿') await sendOwner('好，我按你说的改一下，改完再发你看。');
       return true;
     }
     return false;
@@ -5234,6 +6039,7 @@ ${formatTipCaption(item)}`;
     start,
     stop,
     tick,
+    isBusy: () => commentWork || running || publishingLifeShare || publishingContent.size > 0 || activeShareDeliveries.size > 0 || pendingTasks > 0 || pendingTurns > 0,
     isInnerSession,
     handleEvent,
     // 只读预览：给测试/控制台检查各条对外表达路径实际拼出的提示词，不调用模型、不发送。
@@ -5264,6 +6070,11 @@ ${formatTipCaption(item)}`;
     generateMoodVoiceTail,
     extractBlacklistIntent,
     handleOwnerCommand,
+    reviewLifeShare,
+    getLifeShareReview,
+    canDeliverShare,
+    reviewContentDraft,
+    getContentReview,
     ownerPublishQzone,
     nudgeMood,
     statusText,
@@ -5283,12 +6094,13 @@ ${formatTipCaption(item)}`;
     initShareModuleState,
     removeShareModuleState,
     previewShareModule: (id) => runShareModule(id, { force: true, dryRun: true, ignoreGuards: true }),
-    runShareModule: async (id, opts) => {
+    runShareModule: (id, opts) => enqueue(async () => {
       const result = await runShareModule(id, opts);
-      advanceShareModule(id, result);
+      if (!opts?.dryRun) advanceShareModule(id, result);
       return result;
-    },
-    publishShareDraft,
+    }),
+    publishShareDraft: requestSharePublish,
+    closeModuleReview,
     setShareVerification: (moduleId, status) => {
       const state = loadShareModulesState();
       setVerification(state, moduleId, status === 'approved' ? 'approved' : 'pending', Date.now(), 'owner');
@@ -5302,6 +6114,8 @@ ${formatTipCaption(item)}`;
       const m = state.modules[moduleId];
       if (!m) return null;
       m.paused = paused === true;
+      if (m.paused) m.autoPaused = false;
+      else resetShareFailures(m);
       m.nextAt = m.paused ? 0 : (m.nextAt || nextShareModuleAt(shareModuleById(moduleId), m, Date.now()));
       saveShareModulesState(state);
       return getShareModulesStatus();
@@ -5318,7 +6132,7 @@ ${formatTipCaption(item)}`;
     },
     reschedule: () => { scheduleNext(); },
     previewAiTip: () => runAiTip(ilCfg(), { force: true, dryRun: true, ignoreGuards: true }),
-    previewAiTipsToOwner,
+    previewAiTipsToOwner: count => enqueue(() => previewAiTipsToOwner(count)),
     setAiTipsPaused: (paused) => {
       const tips = loadAiTips();
       tips.paused = paused === true;
@@ -5327,6 +6141,7 @@ ${formatTipCaption(item)}`;
       const m = state.modules.ai_tips;
       if (m) {
         m.paused = paused === true;
+        if (!m.paused) resetShareFailures(m);
         m.nextAt = paused ? 0 : (m.nextAt || nextShareModuleAt(shareModuleById('ai_tips'), m, Date.now()));
         saveShareModulesState(state);
       }

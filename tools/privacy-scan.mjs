@@ -4,8 +4,7 @@
 // 令牌、以及个人化的人格卡内容。任何一次"忘了 gitignore 就直接推"都会把这些永久写进公开仓库历史
 // ——而 Git 历史里的东西删提交是删不掉的（还会被 fork 保留）。
 //
-// 工作方式：扫描**将要被提交的内容**（`git ls-files` 的文件 + 未跟踪但没被 ignore 的文件），
-// 逐条匹配规则；命中即失败（退出码 1），并只打印**脱敏后的片段**（绝不回显凭据本身）。
+// 检查工作树文件。退出码 1 表示命中，2 表示检查未完成。发布还需运行 release:check。
 //
 // 用法：
 //   node tools/privacy-scan.mjs                # 扫描当前工作树（推荐：提交前/发布前）
@@ -16,15 +15,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { gitRecords, otherFiles, regularFile, isLink, forbiddenPath } from './release-files.mjs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const RULES_FILE = path.join(__dirname, 'privacy-rules.json');
-const args = process.argv.slice(2);
-const trackedOnly = args.includes('--tracked-only');
-const asJson = args.includes('--json');
 
 // 默认规则：即使没有 privacy-rules.json 也能挡住最常见的一类泄漏。
 const DEFAULT_RULES = {
@@ -58,30 +53,14 @@ const DEFAULT_RULES = {
   ],
   // 这些文件本来就不该进公开仓库；出现即失败（无论内容）。
   denyFiles: ['config.json', 'state/', 'audio/', '*.log', '*.bak', '*.bak-*', 'personas/*.md.bak*'],
-  // 路径/整行匹配到这些就跳过（脱敏模板、示例、测试夹具、已声明含占位符的文档）。
-  // 注意：这是**误报白名单**，不是"这些文件不用检查"——加入前先确认里面确实只有占位数据。
-  allowPaths: [
-    'tools/privacy-', 'config.example.json', 'package-lock.json', 'runtime/kernel/sensitive.js',
-    'tests/bridge-harness.mjs',
-    'tools/check-onebot.mjs', 'tools/send-test-group.mjs', 'tools/send-voice.mjs',
-    'tools/install-dsh.mjs', 'tools/patch-', 'tests/verify-', 'tools/probes/',
-    // 这份文档的内容**就是**各种敏感形态的示例（占位路径/占位令牌/私钥头），必须整体跳过。
-    // 同理，旧版本曾整体放行 app/whale.js、channels/dsh/client.js 与所有 test-/fixtures/，
-    // 结果真实群号与真实 QQ 号在"0 命中"的绿光下漏到了公开仓库（2026-10-30 复核）。
-    // 现在这些文件全部进扫描；确实必然误报的，只按「文件 + 规则名」或「固定占位值」豁免。
-    'docs/guides/PRIVACY.md',
-  ],
+  // Only these two files embed the detection patterns and examples themselves.
+  allowPaths: ['tools/privacy-scan.mjs', 'docs/guides/PRIVACY.md'],
   // 「文件 + 规则名」粒度的误报白名单（比 allowPaths 细一级）。
   // 用途：文件本身必须被扫描，只有某条规则在它身上必然误报时才豁免。
-  // 逐条依据（加入前必须人工核对命中值，并把结论写在下面）：
-  //   - runtime/kernel/config-schema.js：命中的是三个数值上界——104857600（语音单条最大字节，
-  //     100 MiB）、100000000（单会话每日 token）、1000000000（全局每日 token）
-  //   - config.schema.json：同上，由 config-schema.js 生成
-  //   - services/social/qzone.js：命中的是 2147483647（32 位有符号上限的位运算掩码）
-  //   - web/deck.html：命中 `placeholder="123456789"`，是表单示例值
-  // 都不是 QQ 号/群号；若这些文件今后加了真实 ID，这条豁免会漏报——所以
-  // 每次改动它们后，提交前人工看一眼 `npm run privacy-scan -- --json` 的原始命中。
   allowRulePaths: {
+    // Embedded PNG fixture and runtime discovery lookup (disc.wsToken).
+    'tests/bridge-harness.mjs': ['疑似令牌/密钥（高熵串）'],
+    'tools/probes/snowluma-heartbeat.mjs': ['疑似凭据赋值（有实际值）'],
     // 扫描器/审计器的测试夹具：命中的就是「本应被拦下的样例值」本身，只豁免对应规则。
     // 文件里若出现真实 QQ 号，QQ 规则仍会报——这正是从"整文件放行"收紧到这里的意义。
     'tests/audit-security.test.mjs': ['本机绝对路径（Windows 用户目录）', '疑似凭据赋值（有实际值）', '带凭据的 URL'],
@@ -97,90 +76,83 @@ const DEFAULT_RULES = {
   },
 };
 
-function loadRules() {
-  if (!fs.existsSync(RULES_FILE)) return { ...DEFAULT_RULES, fromFile: false };
-  try {
-    const raw = JSON.parse(fs.readFileSync(RULES_FILE, 'utf8').replace(/^\uFEFF/, ''));
-    return {
-      ...DEFAULT_RULES,
-      ...raw,
-      deny: [...(raw.deny ?? []), ...DEFAULT_RULES.deny],
-      denyFiles: [...(raw.denyFiles ?? []), ...DEFAULT_RULES.denyFiles],
-      allowPaths: [...(raw.allowPaths ?? []), ...DEFAULT_RULES.allowPaths],
-      allowRulePaths: { ...DEFAULT_RULES.allowRulePaths, ...(raw.allowRulePaths ?? {}) },
-      fromFile: true,
-    };
-  } catch (error) {
-    console.error(`[privacy-scan] 无法解析 ${RULES_FILE}：${error?.message ?? error}`);
-    process.exit(2);
+function loadRules(root, io) {
+  const file = 'tools/privacy-rules.json';
+  let abs;
+  try { abs = regularFile(root, file, io); }
+  catch (err) {
+    if (err.code === 'ENOENT') return { ...DEFAULT_RULES, fromFile: false };
+    throw err;
   }
+  const raw = JSON.parse(io.readFileSync(abs, 'utf8').replace(/^\uFEFF/, ''));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid-rules');
+  for (const key of ['deny', 'denyFiles', 'allowPaths']) {
+    if (key in raw && !Array.isArray(raw[key])) throw new Error('invalid-rules');
+  }
+  if ('allowRulePaths' in raw && (!raw.allowRulePaths || typeof raw.allowRulePaths !== 'object'
+    || Array.isArray(raw.allowRulePaths) || Object.values(raw.allowRulePaths).some(v => !Array.isArray(v)))) {
+    throw new Error('invalid-rules');
+  }
+  return {
+    deny: [...(raw.deny ?? []), ...DEFAULT_RULES.deny],
+    denyFiles: [...(raw.denyFiles ?? []), ...DEFAULT_RULES.denyFiles],
+    allowPaths: [...(raw.allowPaths ?? []), ...DEFAULT_RULES.allowPaths],
+    allowRulePaths: { ...DEFAULT_RULES.allowRulePaths, ...(raw.allowRulePaths ?? {}) },
+    fromFile: true,
+  };
 }
 
-/** 收集候选文件：git 已跟踪 + 未跟踪但未被 ignore 的。git 不可用时退化为目录遍历。 */
-function listFiles() {
-  const git = (a) => {
-    const res = spawnSync('git', a, { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    if (res.error || res.status !== 0) return null;
-    return (res.stdout ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
-  };
-  const tracked = git(['ls-files']);
+function listFiles(root, trackedOnly, spawn, io, expected) {
+  let tracked;
+  try { tracked = gitRecords(root, ['ls-files'], spawn); }
+  catch (err) {
+    const denied = err.code === 'ERR_ACCESS_DENIED' && err.permission === 'ChildProcess';
+    const archive = err.message === 'git-failed' && !io.existsSync(path.join(root, '.git'));
+    if (!denied && !archive) throw err;
+  }
   if (tracked) {
-    if (trackedOnly) return { files: tracked, via: 'git ls-files' };
-    const others = git(['ls-files', '--others', '--exclude-standard']) ?? [];
+    if (expected && (expected.size !== tracked.length || new Set(tracked).size !== tracked.length
+      || tracked.some(name => !expected.has(name)))) throw new Error('different-index');
+    const others = trackedOnly ? [] : gitRecords(root, otherFiles, spawn);
+    if (!others) throw new Error('incomplete-list');
     return { files: [...new Set([...tracked, ...others])], via: 'git ls-files' };
   }
-  // git 不可用（沙箱禁止 spawn / 没装 git / 不是仓库）：退化为目录遍历 + 读 .gitignore。
-  // 这样脚本在任何环境下都能给出**有意义的**结果，而不是一句"拿不到文件列表"。
-  const ignores = readGitignorePatterns();
+  if (trackedOnly || expected) throw new Error('git-required');
+
+  // Offline archives can still get a best-effort check. Never use it for a release.
+  const ignores = readGitignorePatterns(root, io);
   const out = [];
   const seen = new Set();
-  const MAX_DEPTH = 24;
-  const MAX_FILE_BYTES = 8 * 1024 * 1024;
   const walk = (dir, rel, depth) => {
-    if (depth > MAX_DEPTH) return;
-    // 真实存在的坑：本仓库里 `state/setup-dsh-test-home/plugins/mode-console` 是一个
-    // **junction**，指回仓库自身 ⇒ 朴素遍历会无限递归。所以必须显式跳过所有 reparse point
-    // （junction / 符号链接）。Windows 上 Node 的 Dirent.isSymbolicLink() 对 junction 不可靠，
-    // 因此这里直接看 lstat 的 ReparsePoint 属性，再用 realpath 去重兜底。
-    let real;
-    try { real = fs.realpathSync(dir); } catch { return; }
-    if (seen.has(real)) return;
+    const real = io.realpathSync(dir);
+    if (depth > 24 || seen.has(real)) throw new Error('unsafe-tree');
     seen.add(real);
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const childRel = rel ? `${rel}/${e.name}` : e.name;
-      if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(childRel)) continue;
-      if (ignores.some((re) => re.test(childRel) || re.test(`${childRel}/`))) continue;
+    for (const e of io.readdirSync(dir, { withFileTypes: true })) {
+      const name = rel ? rel + '/' + e.name : e.name;
+      if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(name)) continue;
+      if (ignores.some(re => re.test(name))) continue;
       const abs = path.join(dir, e.name);
-      let st = null;
-      try { st = fs.lstatSync(abs); } catch { continue; }
-      if (st.isSymbolicLink() || (st.attributes !== undefined && (st.attributes & 0x400) !== 0)) {
-        // 0x400 = FILE_ATTRIBUTE_REPARSE_POINT
-        continue;
-      }
-      if (st.isDirectory()) walk(abs, childRel, depth + 1);
-      else if (st.isFile()) {
-        if (st.size > MAX_FILE_BYTES) continue;
-        out.push(childRel);
-      }
+      const st = io.lstatSync(abs);
+      if (isLink(st)) throw new Error('unsafe-link');
+      if (st.isDirectory()) walk(abs, name, depth + 1);
+      else if (st.isFile() && st.size <= 8 * 1024 * 1024) out.push(name);
+      else throw new Error('unsupported-file');
     }
   };
-  walk(ROOT, '', 0);
-  return { files: out, via: `目录遍历（git 不可用，已尽力套用 .gitignore；跳过 ${seen.size} 个真实目录）` };
+  walk(root, '', 0);
+  return { files: out, via: '目录遍历（近似应用 .gitignore，仅供本地预检）' };
 }
 
-// 永远跳过的目录：依赖、缓存、git 元数据、以及**用户数据**（后者的处理方式是"出现即报错"，
-// 见 denyFiles，不需要进去扫内容）。少跳一个目录就可能让扫描去读几十万行依赖代码。
 const SKIP_DIRS = new Set([
   '.git', 'node_modules', '.npm-cache', '.cache', 'dist', 'build', 'coverage',
   'state', 'audio', 'assets/vendor',
 ]);
 
 /** 把 .gitignore 里"简单形态"的规则转成正则（够用即可：目录名、文件名、*.ext、/path）。 */
-function readGitignorePatterns() {
-  let text = '';
-  try { text = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8'); } catch { return []; }
+function readGitignorePatterns(root, io) {
+  let text;
+  try { text = io.readFileSync(regularFile(root, '.gitignore', io), 'utf8'); }
+  catch (err) { if (err.code === 'ENOENT') return []; throw err; }
   const out = [];
   for (let line of text.split('\n')) {
     line = line.trim();
@@ -189,14 +161,8 @@ function readGitignorePatterns() {
     if (!p) continue;
     // 关键点：`*.log` 这类"只有 basename 通配"的规则要匹配**任意目录下**的同名文件，
     // 而不是拼成 `^*\.log`（那是个非法正则）。含 `/` 的规则按路径前缀匹配。
-    const hasSlash = p.includes('/');
-    const base = hasSlash ? p : path.basename(p);
-    const baseRe = globToRe(hasSlash ? p : base).source;
-    try {
-      out.push(hasSlash
-        ? new RegExp(`(?:^|/)${baseRe}(?:/|$)`)
-        : new RegExp(`(?:^|/)${baseRe}$`));
-    } catch { /* 忽略无法解析的规则 */ }
+    const body = globToRe(p).source.slice(1, -1);
+    out.push(new RegExp((p.includes('/') || line.startsWith('/') ? '^' : '(?:^|/)') + body + '(?:/|$)'));
   }
   return out;
 }
@@ -209,76 +175,107 @@ function looksBinary(buf) {
   return false;
 }
 
-function mask(snippet) {
-  // 只保留头尾，中间打码——报告本身不能成为泄漏源。
-  const s = String(snippet).replace(/[\r\n]+/g, ' ').trim();
-  if (s.length <= 12) return s.replace(/./g, '*');
-  return `${s.slice(0, 6)}…${s.slice(-4)}`;
-}
-
 function globToRe(glob) {
-  const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*');
+  const esc = glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '[\\s\\S]*');
   return new RegExp(`^${esc}$`);
 }
 
-const rules = loadRules();
-if (process.env.QQ_BRIDGE_PRIVACY_DEBUG) console.error('[privacy-scan:debug] rules loaded');
-const listed = listFiles();
-if (process.env.QQ_BRIDGE_PRIVACY_DEBUG) console.error(`[privacy-scan:debug] listed ${listed.files.length} files via ${listed.via}`);
-const files = listed.files;
-if (!files.length) {
-  console.error('[privacy-scan] 没有拿到任何文件（目录遍历失败或仓库为空）');
-  process.exit(2);
+function readText(name, buf) {
+  const bom = buf.length >= 2 ? buf.readUInt16LE(0) : 0;
+  const encoding = bom === 0xfeff ? 'utf-16le' : bom === 0xfffe ? 'utf-16be' : 'utf-8';
+  const source = /\.(?:[cm]?js|tsx?|jsx|ps1|cmd|bat|py|md|txt|jsonc?|ya?ml|css|html?|ini|toml|xml|svg|sh)$/i.test(name);
+  if (!source && encoding === 'utf-8' && looksBinary(buf)) return null;
+  const text = new TextDecoder(encoding, { fatal: source }).decode(buf);
+  if (source && text.includes('\0')) throw new Error('invalid-text');
+  return text;
 }
 
-const allowRe = rules.allowPaths.map((p) => (p.includes('*') ? globToRe(p) : new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&')}`)));
-const denyFileRes = rules.denyFiles.map((p) => ({ glob: p, re: globToRe(p) }));
+function compileRules(rules) {
+  const pathRule = glob => {
+    if (typeof glob !== 'string' || !glob) throw new Error('invalid-glob');
+    return globToRe(glob.endsWith('/') ? glob + '**' : glob);
+  };
+  const allow = rules.allowPaths.map(p => {
+    // Only explicit directory / stem prefixes get prefix matching. File names match exactly.
+    if (p.endsWith('-') && !p.includes('*')) return { test: name => name.startsWith(p) };
+    return pathRule(p);
+  });
+  const deny = rules.deny.map(rule => {
+    if (typeof rule.name !== 'string' || !rule.name || typeof rule.pattern !== 'string' || !rule.pattern
+      || (rule.placeholderValues != null && !Array.isArray(rule.placeholderValues))) throw new Error('invalid-rule');
+    const flags = rule.flags ?? '';
+    if (typeof flags !== 'string' || flags.includes('y')) throw new Error('invalid-flags');
+    const re = new RegExp(rule.pattern, flags.includes('g') ? flags : flags + 'g');
+    return { rule, re };
+  });
+  return { deny, allow, forbidden: rules.denyFiles.map(pathRule) };
+}
 
-const findings = [];
-for (const rel of files) {
-  const normalized = rel.split(path.sep).join('/');
-  // ① 文件级：本来就不该出现的文件
-  for (const { glob, re } of denyFileRes) {
-    if (re.test(normalized)) findings.push({ kind: 'file', rule: `不应入库的文件（${glob}）`, file: normalized, masked: '' });
-  }
-  if (allowRe.some((re) => re.test(normalized))) continue;
-  if (BINARY_EXT.has(path.extname(normalized).toLowerCase())) continue;
-  const abs = path.join(ROOT, rel);
-  let buf;
-  try { buf = fs.readFileSync(abs); } catch { continue; }
-  if (looksBinary(buf)) continue;
-  const text = buf.toString('utf8');
-  // ② 内容级：一个文件里同一规则最多报 3 处（带行号），方便直接定位；不要把整文件刷屏。
-  for (const rule of rules.deny) {
-    if ((rules.allowRulePaths[normalized] ?? []).includes(rule.name)) continue;
-    let re;
-    // 必须带 g：规则里写的 flags 常常只有 'i'（或空串）。没有 g 时 exec 永远返回同一处命中、
-    // lastIndex 不前进——表现就是「同一处报 3 次」并触发下面的 5000/3s 提前中断，
-    // 把真正的第 2、第 3 处泄漏掩盖掉。这里是扫描正确性的一部分，不是性能优化。
-    const flags = (rule.flags ?? '').includes('g') ? rule.flags : `${rule.flags ?? ''}g`;
-    try { re = new RegExp(rule.pattern, flags); }
-    catch (error) { console.error(`[privacy-scan] 规则「${rule.name}」正则非法：${error.message}`); continue; }
+function matchRules(text, name, rules, compiled, result) {
+  for (const { rule, re } of compiled.deny) {
+    if (Object.hasOwn(rules.allowRulePaths, name) && rules.allowRulePaths[name].includes(rule.name)) continue;
+    // npm SRI digests are intentionally high entropy. Keep all other lockfile fields in scope.
+    const content = name === 'package-lock.json' && rule.requireNonHex
+      ? text.replace(/^[ \t]*"integrity":[ \t]*"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}",?[ \t]*$/gm, '')
+      : text;
     re.lastIndex = 0;
-    let m;
-    let hits = 0;       // 已上报的命中数（上限 3）
-    let attempts = 0;   // 正则**总迭模式数**（含被过滤掉的）
     const started = Date.now();
-    // 迭代上限必须独立于 hits：被过滤掉的匹配也会让 lastIndex 每次只前进 1 个字符，
-    // 在一个"全是 hex 串"的文档里（本仓库的 TOKEN_OPTIMIZATION.md 就是）会出现
-    // 数十万次迭代而 hits 始终为 0 —— 表现为整个扫描卡死。
-    while ((m = re.exec(text)) !== null && hits < 3 && attempts < 5000 && Date.now() - started < 3000) {
-      attempts += 1;
-      const value = m[0];
-      if (m.index === re.lastIndex) re.lastIndex += 1; // 空匹配保护
-      if (isNoise(value, rule)) continue;
-      hits += 1;
-      const line = text.slice(0, m.index).split('\n').length;
-      findings.push({ kind: 'content', rule: rule.name, file: normalized, line, masked: mask(value) });
-    }
-    if (attempts >= 5000 || Date.now() - started >= 3000) {
-      console.error(`[privacy-scan] ⚠️ ${normalized} 的「${rule.name}」匹配过多/过慢，已提前结束该规则（该文件此规则结果可能不完整）`);
+    let hits = 0;
+    let attempts = 0;
+    while (hits < 3) {
+      const m = re.exec(content);
+      if (Date.now() - started >= 3000 || (m && ++attempts > 5000)) throw new Error('rule-budget');
+      if (!m) break;
+      if (!m[0].length) throw new Error('empty-match');
+      if (isNoise(m[0], rule)) continue;
+      hits++;
+      const line = content.slice(0, m.index).split('\n').length;
+      result.findings.push({ kind: 'content', rule: rule.name, file: name, line, masked: '***' });
     }
   }
+}
+
+export function scanWorkspace(root, { trackedOnly = false, spawn, io = fs, localRules = true, expected } = {}) {
+  const result = {
+    rulesFromFile: false, source: null, candidates: 0, scanned: 0, binary: 0, allowed: 0,
+    forbidden: 0, incomplete: [], findings: [],
+  };
+  let phase = 'rules';
+  try {
+    const rules = localRules ? loadRules(root, io) : { ...DEFAULT_RULES, fromFile: false };
+    result.rulesFromFile = rules.fromFile;
+    const compiled = compileRules(rules);
+    phase = 'inventory';
+    const { files, via } = listFiles(root, trackedOnly, spawn, io, expected);
+    result.source = via;
+    result.candidates = files.length;
+    if (!files.length) throw new Error('empty');
+    for (const name of files) {
+      if (forbiddenPath(name) || compiled.forbidden.some(re => re.test(name))) {
+        result.forbidden++;
+        result.findings.push({ kind: 'file', rule: '不应入库的文件', file: name, masked: '' });
+        continue;
+      }
+      let step = 'read';
+      try {
+        const abs = regularFile(root, name, io);
+        if (compiled.allow.some(re => re.test(name))) { result.allowed++; continue; }
+        if (BINARY_EXT.has(path.extname(name).toLowerCase())) { result.binary++; continue; }
+        const buf = io.readFileSync(abs);
+        const text = readText(name, buf);
+        if (text === null) { result.binary++; continue; }
+        step = 'match';
+        matchRules(text, name, rules, compiled, result);
+        result.scanned++;
+      } catch {
+        result.incomplete.push({ stage: step, file: name });
+      }
+    }
+  } catch {
+    result.incomplete.push({ stage: phase });
+  }
+  result.exitCode = result.incomplete.length ? 2 : result.findings.length ? 1 : 0;
+  return result;
 }
 
 /**
@@ -305,21 +302,30 @@ function isNoise(value, rule) {
   return false;
 }
 
-if (asJson) {
-  console.log(JSON.stringify({ rulesFromFile: rules.fromFile, source: listed.via, scanned: files.length, findings }, null, 2));
-} else {
-  console.log(`[privacy-scan] 规则来源：${rules.fromFile ? 'tools/privacy-rules.json + 内置默认' : '仅内置默认（建议补 privacy-rules.json）'}`);
-  console.log(`[privacy-scan] 扫描文件数：${files.length}（来源：${listed.via}）`);
-  if (!findings.length) {
-    console.log('[privacy-scan] ✅ 未发现敏感信息。');
+function main(args) {
+  const result = scanWorkspace(ROOT, { trackedOnly: args.includes('--tracked-only') });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(`[privacy-scan] ❌ 发现 ${findings.length} 处问题：`);
-    for (const f of findings) {
-      console.log(`   - [${f.kind}] ${f.rule} → ${f.file}${f.masked ? `  （命中片段：${f.masked}）` : ''}`);
+    const { source, candidates, scanned, binary, allowed, forbidden, findings, incomplete } = result;
+    console.log('[privacy-scan] 规则来源：' + (result.rulesFromFile ? '本地与内置' : '内置'));
+    console.log('[privacy-scan] 扫描文件数（文本）：' + scanned + '，候选 ' + candidates +
+      '，二进制 ' + binary + '，白名单 ' + allowed + '，禁入 ' + forbidden + '，来源 ' + (source ?? '未知'));
+    for (const item of incomplete) {
+      console.error('[privacy-scan] 未完成 ' + item.stage + (item.file ? ' → ' + JSON.stringify(item.file) : ''));
     }
-    console.log('[privacy-scan] 处理方式：① 真实数据删掉/换占位符；② 该文件本就该忽略 → 加进 .gitignore；');
-    console.log('[privacy-scan] ③ 是脱敏模板/测试夹具的误报 → 加进 privacy-rules.json 的 allowPaths。');
-    console.log('[privacy-scan] ⚠️ 已经提交过的内容光删文件没用：还要清历史（git filter-repo）或干脆新建仓库。');
+    if (findings.length) {
+      console.error('[privacy-scan] 发现 ' + findings.length + ' 处问题，需逐项复核');
+      for (const f of findings) {
+        console.error('   - [' + f.kind + '] ' + JSON.stringify(f.rule) + ' → ' + JSON.stringify(f.file) +
+          (f.line ? ' L' + f.line : ''));
+      }
+    }
+    if (!result.exitCode) console.log('[privacy-scan] 已扫描范围内未发现敏感信息。');
   }
+  process.exitCode = result.exitCode;
 }
-process.exitCode = findings.length ? 1 : 0;
+
+if (import.meta.main ?? (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  main(process.argv.slice(2));
+}

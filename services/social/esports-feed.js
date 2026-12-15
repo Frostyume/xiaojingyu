@@ -165,8 +165,8 @@ export function extractZhibo8Article(html) {
  * 抓取最新电竞资讯。优先找一篇“赛果/战报/汇总”文章抓正文；
  * 找不到正文时至少返回标题列表，不能把失败伪装成“没有比赛”。
  */
-export async function fetchEsportsFeed({ listUrl = LIST_URL, maxItems = 12, summaryMaxChars = 1400 } = {}) {
-  const listRes = await safeFetch(listUrl, 700000);
+export async function fetchEsportsFeed({ listUrl = LIST_URL, maxItems = 12, summaryMaxChars = 1400, fetchPage = safeFetch } = {}) {
+  const listRes = await fetchPage(listUrl, 700000);
   if (!listRes || listRes.statusCode < 200 || listRes.statusCode >= 300) {
     throw new Error(`直播吧电竞资讯 HTTP ${listRes?.statusCode ?? '未知'}`);
   }
@@ -184,7 +184,7 @@ export async function fetchEsportsFeed({ listUrl = LIST_URL, maxItems = 12, summ
   let summaryQuality = 'titles';
   for (const candidate of ranked.slice(0, 4)) {
     try {
-      const res = await safeFetch(candidate.item.url, 900000);
+      const res = await fetchPage(candidate.item.url, 900000);
       if (!res || res.statusCode < 200 || res.statusCode >= 300) continue;
       const article = extractZhibo8Article(res.body);
       if (article.text && article.text.length > 40) {

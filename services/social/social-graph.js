@@ -6,6 +6,7 @@ import { ensureSocialSchema } from './social-schema.js';
 // 同名、同群名片、昵称相似都不合并。
 
 import crypto from 'node:crypto';
+import { canViewEpisode, EPISODE_VISIBILITY, EPISODE_EDGE_WEIGHT } from './episodes.js';
 import { IdentityStore } from './identity-store.js';
 import { makeViewer } from './memory-policy.js';
 
@@ -61,6 +62,35 @@ export function canViewSocial(visibility, viewer) {
   if (vis === 'group') return isOwnerSession || sessionKey.startsWith('group:');
   return false;
 }
+
+// A person can participate in more than one chat. Resolve derived material
+// against the source rows, including old edge evidence, at the time of use.
+function visibleEpisodeIds(db, ids, viewer, now) {
+  if (!ids.length) return new Set();
+  const key = String(viewer?.sessionKey ?? viewer?.chatKey ?? '');
+  try {
+    const rows = db.all('SELECT id, group_key AS groupKey, visibility FROM episodes ' +
+      'WHERE id IN (SELECT value FROM json_each(?)) AND (expires_at IS NULL OR expires_at > ?)',
+      JSON.stringify([...new Set(ids)]), now);
+    return new Set(rows.filter(row => {
+      if (!EPISODE_VISIBILITY.includes(row.visibility) || !canViewEpisode(row, viewer)) return false;
+      if (viewer?.isOwnerSession === true) return true;
+      return row.groupKey ? key === row.groupKey : row.visibility === 'public';
+    }).map(row => row.id));
+  } catch { return new Set(); }
+}
+
+export function canViewRecentState(db, state, viewer, now) {
+  if (!state || !SOCIAL_VISIBILITY.includes(state.visibility) || !canViewSocial(state.visibility, viewer)) return false;
+  if (state.origin === 'episode') {
+    return Boolean(state.episodeId) && visibleEpisodeIds(db, [state.episodeId], viewer, now).has(state.episodeId);
+  }
+  // Older observed group summaries have no source key. Do not infer a
+  // source from the current speaker or a similar-looking summary.
+  return state.origin === 'profile' || state.visibility !== 'group' || viewer?.isOwnerSession === true;
+}
+
+const EDGE_REINFORCEMENT = 0.05;
 
 export function makeSocialViewer({ chatKey = '', audience = 'public', ownerQQ = '', isOwnerSession } = {}) {
   return makeViewer({ chatKey, audience, ownerQQ, isOwnerSession });
@@ -181,7 +211,7 @@ function activeItems(items, now, viewer, { includeHidden = false } = {}) {
   });
 }
 
-function rowToProfile(row, now = Date.now(), { includeHidden = false, viewer = null } = {}) {
+function rowToProfile(row, now = Date.now(), { includeHidden = false, viewer = null, db } = {}) {
   if (!row) return null;
   const profile = {
     personId: row.person_id,
@@ -203,7 +233,7 @@ function rowToProfile(row, now = Date.now(), { includeHidden = false, viewer = n
   if (profile.recentState) {
     const state = profile.recentState;
     const alive = state.expiresAt === null || state.expiresAt === undefined || Number(state.expiresAt) > now;
-    const visible = includeHidden || canViewSocial(state.visibility, viewer);
+    const visible = includeHidden || canViewRecentState(db, state, viewer, now);
     if (!alive || !visible) profile.recentState = null;
   }
   return profile;
@@ -217,7 +247,9 @@ function parseArraySafeObject(text) {
     const normalized = {
       text: normalizeText(value.text, SOCIAL_LIMITS.recentStateChars),
       provenance: SOCIAL_PROVENANCE.includes(value.provenance) ? value.provenance : 'observed',
-      visibility: normalizeSocialVisibility(value.visibility),
+      visibility: normalizeSocialVisibility(value.visibility, 'owner'),
+      ...(value.origin === 'episode' ? { origin: 'episode', episodeId: String(value.episodeId || '') }
+        : value.origin === 'profile' ? { origin: 'profile' } : {}),
       at: Number(value.at) || 0,
       expiresAt: value.expiresAt === null ? null : (Number(value.expiresAt) || null)
     };
@@ -359,7 +391,7 @@ export class SocialGraph {
     const row = this.db.get('SELECT * FROM person_profiles WHERE person_id = ?', id);
     if (!row) return null;
     if (!includeHidden && viewer !== undefined && !canViewSocial(row.visibility, viewer)) return null;
-    return rowToProfile(row, now, { includeHidden, viewer: includeHidden ? null : viewer });
+    return rowToProfile(row, now, { db: this.db, includeHidden, viewer: includeHidden ? null : viewer });
   }
 
   _writeProfile(personId, mutate) {
@@ -448,7 +480,10 @@ export class SocialGraph {
               text,
               provenance,
               visibility: normalizeSocialVisibility(patch.recentState.visibility, defaults.visibility),
-              at,
+              ...(patch.recentState.origin === 'episode'
+                ? { origin: 'episode', episodeId: String(patch.recentState.episodeId || '') }
+                : { origin: 'profile' }),
+              at: Number(patch.recentState.at) || at,
               expiresAt: patch.recentState.expiresAt !== undefined
                 ? patch.recentState.expiresAt
                 : (provenance === 'inferred' ? at + SOCIAL_LIMITS.inferredTtlMs : null)
@@ -590,7 +625,7 @@ export class SocialGraph {
         added = true;
       }
       let nextWeight = Math.max(Number(row.weight) || 0, incomingWeight);
-      if (added) nextWeight = clamp01(nextWeight + 0.05);
+      if (added) nextWeight = clamp01(nextWeight + EDGE_REINFORCEMENT);
       const nextConfidence = Math.max(Number(row.confidence) || 0, incomingConfidence);
       const nextFirst = Math.min(Number(row.first_seen) || when, when);
       const nextLast = added ? Math.max(Number(row.last_seen) || 0, when) : Number(row.last_seen) || when;
@@ -624,11 +659,27 @@ export class SocialGraph {
       rows = this.db.all('SELECT * FROM social_edges ORDER BY last_seen DESC LIMIT ?',
         Math.min(200, Math.max(1, Number(limit) * 4 || 80)));
     }
+    const candidates = rows.filter(row => (!kindList || kindList.includes(row.kind))
+      && (viewer === undefined || canViewSocial(row.visibility, viewer))).map(edgeRowToObject);
+    const refs = viewer === undefined ? [] : candidates.flatMap(edge =>
+      edge.evidence.filter(item => item?.type === 'episode').map(item => item.id));
+    const visible = visibleEpisodeIds(this.db, refs, viewer, now);
     const out = [];
-    for (const row of rows) {
-      if (kindList && !kindList.includes(row.kind)) continue;
-      if (viewer !== undefined && !canViewSocial(row.visibility, viewer)) continue;
-      out.push(edgeRowToObject(row));
+    for (const edge of candidates) {
+      if (viewer !== undefined && edge.evidence.some(item => item?.type === 'episode')) {
+        const shown = edge.evidence.filter(item => item?.type !== 'episode' || visible.has(item.id));
+        if (!shown.length) continue;
+        // An aggregate spanning chats must not disclose another chat's
+        // interaction times or use its interactions to inflate familiarity.
+        if (shown.length !== edge.evidence.length) {
+          const times = shown.map(item => Number(item?.at)).filter(Number.isFinite);
+          edge.firstSeen = times.length ? Math.min(...times) : 0;
+          edge.lastSeen = times.length ? Math.max(...times) : 0;
+          edge.weight = Math.min(edge.weight, EPISODE_EDGE_WEIGHT + EDGE_REINFORCEMENT * (shown.length - 1));
+        }
+        edge.evidence = shown;
+      }
+      out.push(edge);
       if (out.length >= Math.min(100, Math.max(1, Number(limit) || 20))) break;
     }
     return out;

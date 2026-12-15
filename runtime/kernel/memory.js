@@ -147,7 +147,8 @@ export class MemoryStore {
     if (!text) return null;
     const at = this.now();
     const hash = hashFact(scope, ownerKey, text);
-    const conf = Math.min(1, Math.max(0, Number(confidence) || 0.7));
+    const rawConfidence = confidence == null || String(confidence).trim() === '' ? NaN : Number(confidence);
+    const conf = Number.isFinite(rawConfidence) ? Math.min(1, Math.max(0, rawConfidence)) : 0.7;
     const topicValue = normalize(topic);
     const textValue = text.slice(0, 500);
     const validityOn = this.invalidationEnabled;
@@ -265,9 +266,9 @@ export class MemoryStore {
   }
 
   /** 生成可注入 prompt 的短块；exclude 里的内容（当前话题等）不重复列出。 */
-  contextBlock(query, { scopes, ownerKey, limit = 6, maxChars = MEMORY_DEFAULTS.maxChars, exclude = [], asOf = null } = {}) {
+  contextBlock(query, { scopes, ownerKey, limit = 6, maxChars = MEMORY_DEFAULTS.maxChars, minConfidence = MEMORY_DEFAULTS.minConfidence, exclude = [], asOf = null } = {}) {
     const excluded = new Set((Array.isArray(exclude) ? exclude : []).map((x) => normalize(x).toLowerCase()));
-    const facts = this.search(query, { scopes, ownerKey, limit: Math.max(limit * 2, limit), asOf })
+    const facts = this.search(query, { scopes, ownerKey, minConfidence, limit: Math.max(limit * 2, limit), asOf })
       .filter((f) => !excluded.has(normalize(f.fact).toLowerCase()))
       .slice(0, limit);
     if (!facts.length) return '';
@@ -275,17 +276,18 @@ export class MemoryStore {
     let used = lines[0].length;
     for (const f of facts) {
       const line = `- ${f.topic ? `${f.topic}：` : ''}${f.fact}${f.weight > 1 ? `（提到 ${f.weight} 次）` : ''}`;
-      if (used + line.length > maxChars) break;
+      if (used + line.length + 1 > maxChars) break;
       lines.push(line);
-      used += line.length;
+      used += line.length + 1;
     }
     return lines.length > 1 ? lines.join('\n') : '';
   }
 
-  list({ scope = '', ownerKey = '', source = '', limit = 100, includeExpired = false, asOf = null } = {}) {
+  list({ scope = '', ownerKey = '', source = '', limit = 100, minConfidence = null, includeExpired = false, asOf = null } = {}) {
     const at = this.now();
     const where = [];
     const params = [];
+    if (minConfidence != null) { where.push('confidence >= ?'); params.push(minConfidence); }
     if (scope) { where.push('scope = ?'); params.push(scope); }
     if (ownerKey) { where.push('owner_key = ?'); params.push(ownerKey); }
     if (source) { where.push('source = ?'); params.push(source); }

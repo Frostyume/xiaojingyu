@@ -15,12 +15,13 @@ export function createSnowLumaAsr({
   logger = () => {}
 } = {}) {
   const base = String(httpUrl).replace(/\/+$/, '');
-  const cache = new Map(); // messageId -> { text, at }
+  const cache = new Map(); // conversation scope + QQ id -> { text, at }
 
-  async function transcribe(messageId) {
+  async function transcribe(messageId, scope = '') {
     const id = String(messageId ?? '').trim();
     if (!id) return { ok: false, error: '缺少 messageId' };
-    const hit = cache.get(id);
+    const cacheKey = JSON.stringify([scope, id]);
+    const hit = cache.get(cacheKey);
     if (hit && now() - hit.at < cacheTtlMs) return { ok: true, text: hit.text, cached: true };
     try {
       const token = typeof accessToken === 'function' ? accessToken() : accessToken;
@@ -39,7 +40,7 @@ export function createSnowLumaAsr({
       if (!ok || !text) {
         return { ok: false, error: ok ? '上游没有返回转写文本' : `HTTP ${res.status}` };
       }
-      cache.set(id, { text, at: now() });
+      cache.set(cacheKey, { text, at: now() });
       if (cache.size > 500) {
         for (const key of [...cache.keys()].slice(0, cache.size - 500)) cache.delete(key);
       }

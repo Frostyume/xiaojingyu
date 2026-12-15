@@ -71,6 +71,7 @@ await test('R1 无令牌智能体调用：closed-agent 可发送/探测，仿真
   const h = await bridgeHarness();
   try {
     h.setMode('closed-agent');
+    h.setSnowlumaConnected(true);
     await withServer(h, async (port) => {
       // 状态探测（legacyReadToolAllowed 走这条），必须回最小对象且不含管理字段
       const status = await call(port, '/api/status', { headers: { 'x-agent-call': '1' } });
@@ -108,13 +109,18 @@ await test('R2 send-burst 失败路径进入重试队列，不抛作用域错误
   try {
     h.setMode('simulation');
     const st = h.getSimulationState('group:456');
+    h.setSnowlumaConnected(true);
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
       const res = await call(port, '/api/simulation/send-burst', {
         method: 'POST', token: st.agentToken, body: { key: 'group:456', messages: ['a', 'b'] }
       });
-      // Stage 1 起：已落盘的消息不会因为网关一次失败就丢 —— 返回 200 + queued，由 outbox 重试。
-      assert.equal(res.status, 200, `网关失败时应排队而不是丢消息，实际 ${res.status} ${res.body}`);
+      // Stage 1 起：已落盘的消息不会因为网关一次失败就丢 —— 返回 409 + queued，由 outbox 重试。
+      assert.equal(res.status, 409, '未确认不得上报成功');
+      assert.equal(res.json?.ok, false);
+      assert.equal(res.json?.sent, 0);
+      assert.equal(res.json?.failed, 0);
+      assert.match(res.json?.error, /请勿重复发送/);
       assert.equal(res.json?.queued, 2, `两条都应进入重试队列，实际：${res.body}`);
       assert.ok(!/st is not defined/.test(String(res.json?.error ?? '')), '不得泄露作用域错误');
     });
@@ -383,13 +389,18 @@ await test('R15 /api/send/* 网关失败时进入重试队列，不抛作用域�
   try {
     // closed-agent = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
     h.setMode('closed-agent');
+    h.setSnowlumaConnected(true);
     const st = h.getSimulationState('private:123');
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
       const res = await call(port, '/api/send/private', {
         method: 'POST', headers: { 'x-agent-call': '1' }, body: { userId: '123', message: '你好' }
       });
-      assert.equal(res.status, 200, `网关失败时应排队而不是丢消息，实际 ${res.status} ${res.body}`);
+      assert.equal(res.status, 409, '未确认不得上报成功');
+      assert.equal(res.json?.ok, false);
+      assert.equal(res.json?.sent, 0);
+      assert.equal(res.json?.failed, 0);
+      assert.match(res.json?.error, /请勿重复发送/);
       assert.equal(res.json?.queued, 1, `消息应进入重试队列，实际：${res.body}`);
       const err = String(res.json?.error ?? '');
       assert.ok(!/is not defined/.test(err), '不得把作用域错误当成给模型的错误信息');

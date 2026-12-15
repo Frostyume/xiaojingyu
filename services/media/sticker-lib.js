@@ -72,6 +72,19 @@ export function normalizeStickerEntry(raw) {
   };
 }
 
+// 只有能逐项辨认的快照才可用于替换本地记录。不能静默丢弃坏行后保存剩余数据。
+function checkedStickerIds(rows, remote = false) {
+  if (!Array.isArray(rows)) throw new Error('表情列表不是数组');
+  const seen = new Set();
+  for (const item of rows) {
+    const raw = remote ? (item?.emoji_id || item?.resId || item?.id) : (item?.id || item?.emoji_id || item?.resId);
+    const id = typeof raw === 'string' || Number.isSafeInteger(raw) ? String(raw).trim() : '';
+    if (!id || seen.has(id)) throw new Error('表情 ID 缺失或重复');
+    seen.add(id);
+  }
+  return seen;
+}
+
 /**
  * 读取本地表情库。
  *
@@ -95,8 +108,8 @@ export function loadStickerStore(file) {
   try {
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     const parsed = JSON.parse(text);
-    if (!Array.isArray(parsed)) throw new Error('顶层不是数组');
-    return parsed.map(normalizeStickerEntry).filter(Boolean);
+    checkedStickerIds(parsed);
+    return parsed.map(normalizeStickerEntry);
   } catch (error) {
     throw new Error(`表情库内容损坏（${error?.message ?? error}），已拒绝按空库继续以免覆盖已有收藏`);
   }
@@ -123,15 +136,9 @@ export function saveStickerStore(file, entries) {
 export function mergeStickerLibrary(existing, fetched, { complete = true } = {}) {
   const out = existing.map(normalizeStickerEntry).filter(Boolean);
   const byId = new Map(out.map((e) => [e.id, e]));
-  const fetchedIds = new Set();
-  for (const item of Array.isArray(fetched) ? fetched : []) {
-    const id = String(item?.emoji_id || item?.resId || item?.id || '').trim();
-    if (id) fetchedIds.add(id);
-  }
-  for (const item of Array.isArray(fetched) ? fetched : []) {
-    if (!item || typeof item !== 'object') continue;
-    const id = String(item.emoji_id || item.resId || item.id || '').trim();
-    if (!id) continue;
+  const fetchedIds = checkedStickerIds(fetched, true);
+  for (const item of fetched) {
+    const id = String(item.emoji_id || item.resId || item.id).trim();
     const old = byId.get(id);
     const merged = normalizeStickerEntry({
       ...(old || {}),

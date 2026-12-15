@@ -385,6 +385,10 @@
     },
     "lifeButler": {
       "enabled": false,
+      "notify": {
+        "coalesceMs": 600000,
+        "maxPerHour": 6
+      },
       "promptSection": {
         "enabled": false
       },

@@ -62,6 +62,7 @@
     "/api/relationships/summary",
     "/api/relationships/timeline",
     "/api/reliability",
+    "/api/reliability/jobs/acknowledge",
     "/api/reliability/jobs/retry",
     "/api/reliability/outbox/discard",
     "/api/reliability/outbox/retry",

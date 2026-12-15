@@ -34,16 +34,60 @@ test('initial owner private is closed-agent and all other channels simulate', ()
   assert.equal(router.presetFor(ownerKey), 'qsh-closed');
   assert.equal(router.modeFor('private:9'), 'simulation');
   assert.equal(router.modeFor('group:9'), 'simulation');
-  assert.equal(router.presetFor('group:9'), 'qsh-sim');
-  // Whatever this constructor emits must be loadable by it. Keeping the raw
-  // legacy `simulation` spelling in `defaults.mode` next to the canonical
-  // `qsh-sim` preset produces a state this very loader rejects (the legacy
-  // spelling only accepts the legacy preset), so the persisted default is
-  // canonicalised on the way out.
+  assert.equal(router.presetFor('group:9'), 'qq-chat');
+  // The public bridge ships one simulation preset. Keep the persisted
+  // default reloadable and reject names from other installations.
+  assert.deepEqual(router.modePresets.simulation, ['qq-chat']);
+  assert.throws(() => new SessionRouter({ ownerQQ, state: stateWith('group:9', {
+    mode: 'simulation', preset: 'other-simulation',
+  }) }), /unknown or unsafe preset/);
   const reloaded = new SessionRouter({ ownerQQ, state: router.snapshot() });
   assert.equal(reloaded.defaultMode, router.defaultMode);
-  assert.equal(reloaded.presetFor('group:9'), 'qsh-sim');
+  assert.equal(reloaded.presetFor('group:9'), 'qq-chat');
   assert.equal(reloaded.policyFingerprint('group:9'), router.policyFingerprint('group:9'));
+});
+
+test('preset overrides validate names, copy their input and fill unspecified modes', () => {
+  const custom = { simulation: ['fixture-simulation'] };
+  const router = new SessionRouter({ ownerQQ, modePresets: custom });
+  assert.equal(router.presetFor(ownerKey), 'qsh-closed');
+  assert.equal(router.presetFor('group:8'), 'fixture-simulation');
+  custom.simulation.push('unexpected');
+  assert.deepEqual(router.modePresets.simulation, ['fixture-simulation']);
+  assert.throws(() => router.setConversation('group:8', {
+    mode: 'simulation', preset: 'unexpected', updatedBy: 'console',
+  }), /unknown or unsafe preset/);
+  for (const bad of [[], [' '], [' leading'], 'name', [null]]) {
+    const modePresets = { simulation: bad };
+    assert.throws(() => createInitialConversationState(null, { modePresets }), /presets for simulation/);
+    assert.throws(() => new SessionRouter({ modePresets }), /presets for simulation/);
+  }
+});
+
+test('viewing an override cannot edit the stored policy or bypass its audit event', () => {
+  const router = new SessionRouter({ ownerQQ });
+  const original = router.snapshot();
+  const copy = router.overrideFor(ownerKey);
+  assert.ok(copy);
+  if (!Object.isFrozen(copy)) copy.preset = 'fixture-changed';
+  assert.deepEqual(router.snapshot(), original);
+  assert.equal(router.overrideFor('group:9'), null);
+});
+
+test('a saved legacy default keeps its compatible preset when reloaded and edited', () => {
+  const state = createInitialConversationState(ownerQQ);
+  const legacy = new SessionRouter({ ownerQQ }).modePresets.chat[0];
+  state.defaults = { ...state.defaults, mode: 'chat', preset: legacy };
+  const router = new SessionRouter({ ownerQQ, state });
+  assert.equal(router.defaultMode, 'simulation');
+  assert.equal(router.modeFor('group:8'), 'simulation');
+  assert.equal(router.internalModeFor('group:8'), 'chat');
+  assert.equal(router.presetFor('group:8'), legacy);
+  assert.equal(router.permissionsFor('group:8').localExecution, false);
+  assert.deepEqual(router.deleteConversation(ownerKey, { updatedBy: 'console' }).changedKeys, [ownerKey]);
+  const restored = new SessionRouter({ ownerQQ, state: router.snapshot() });
+  assert.equal(restored.presetFor(ownerKey), legacy);
+  assert.equal(restored.modeFor(ownerKey), 'simulation');
 });
 
 test('missing ownerQQ keeps every conversation in simulation', () => {
@@ -89,9 +133,9 @@ test('closed-agent is rejected when no owner is configured', () => {
 
 test('missing and unknown modes fail closed at load', () => {
   for (const policy of [
-    { preset: 'qsh-sim' },
-    { mode: 'simulation', preset: 'qsh-sim' },
-    { mode: 'mystery', preset: 'qsh-sim' },
+    { preset: 'qq-chat' },
+    { mode: 'unknown-simulation', preset: 'qq-chat' },
+    { mode: 'mystery', preset: 'qq-chat' },
     { mode: { toString: () => 'closed-agent' }, preset: 'qsh-closed' },
   ]) {
     assert.throws(() => new SessionRouter({ ownerQQ, state: stateWith('group:8', policy) }));
@@ -108,12 +152,12 @@ test('missing, null, unknown, and cross-mode presets fail closed', () => {
     assert.throws(() => new SessionRouter({ ownerQQ, state: stateWith('group:8', policy) }));
   }
   assert.throws(() => new SessionRouter({ ownerQQ,
-    state: stateWith(ownerKey, { mode: 'closed-agent', preset: 'qsh-sim' }) }));
+    state: stateWith(ownerKey, { mode: 'closed-agent', preset: 'qq-chat' }) }));
 });
 
 test('defaults also require known mode and preset', () => {
   for (const defaults of [
-    { preset: 'qsh-sim' },
+    { preset: 'qq-chat' },
     { mode: 'simulation' },
     { mode: 'simulation', preset: 'standard' },
   ]) {
@@ -130,15 +174,17 @@ test('mode, preset, model, and effort resolve independently per conversation', (
   state.conversations[ownerKey].model = 'owner-model';
   state.conversations[ownerKey].reasoningEffort = 'high';
   state.conversations['group:8'] = {
-    mode: 'simulation', preset: 'qsh-sim-v2', model: null, updatedBy: 'console',
+    mode: 'simulation', preset: 'fixture-simulation', model: null, updatedBy: 'console',
   };
-  const router = new SessionRouter({ ownerQQ, state });
+  const router = new SessionRouter({ ownerQQ, state, modePresets: {
+    simulation: ['qq-chat', 'fixture-simulation'],
+  } });
   assert.deepEqual([router.modeFor(ownerKey), router.presetFor(ownerKey),
     router.modelFor(ownerKey), router.effortFor(ownerKey)],
   ['closed-agent', 'qsh-closed', 'owner-model', 'high']);
   assert.deepEqual([router.modeFor('group:8'), router.presetFor('group:8'),
     router.modelFor('group:8'), router.effortFor('group:8')],
-  ['simulation', 'qsh-sim-v2', null, 'low']);
+  ['simulation', 'fixture-simulation', null, 'low']);
   assert.equal(router.modelFor('private:8'), 'default-model');
 });
 
@@ -164,7 +210,7 @@ test('a policy change reports only its canonical conversation key', () => {
   const ownerBefore = router.policyFingerprint(ownerKey);
   const otherBefore = router.policyFingerprint('group:9');
   const result = router.setConversation('group:0008', {
-    mode: 'simulation', preset: 'qsh-sim-v2', model: 'small', reasoningEffort: 'low',
+    mode: 'simulation', preset: 'qq-chat', model: 'small', reasoningEffort: 'low',
     updatedBy: 'console',
   });
   assert.deepEqual(result.changedKeys, ['group:8']);
@@ -258,7 +304,7 @@ test('unknown legacy mode and unsupported state versions fail closed', () => {
 test('aliased duplicate keys are rejected rather than overwriting policy', () => {
   const state = createInitialConversationState(ownerQQ);
   state.conversations['private:042'] = {
-    mode: 'simulation', preset: 'qsh-sim', updatedBy: 'console',
+    mode: 'simulation', preset: 'qq-chat', updatedBy: 'console',
   };
   assert.throws(() => new SessionRouter({ ownerQQ, state }), /Duplicate conversation key/);
 });
@@ -273,7 +319,7 @@ test('explicit null or damaged state never triggers owner first-run privileges',
 
 test('persisted conversation without a valid updatedBy is rejected', () => {
   const state = createInitialConversationState(ownerQQ, { closedAgentEnabled: false });
-  state.conversations['group:8'] = { mode: 'simulation', preset: 'qsh-sim' };
+  state.conversations['group:8'] = { mode: 'simulation', preset: 'qq-chat' };
   assert.throws(() => new SessionRouter({ ownerQQ, state }), /updatedBy/);
   state.conversations['group:8'].updatedBy = 'command:private:8';
   assert.throws(() => new SessionRouter({ ownerQQ, state }), /updatedBy/);
@@ -284,7 +330,7 @@ test('setConversation requires a live actor and leaves state untouched on reject
   const before = router.snapshot();
   for (const updatedBy of [undefined, '', 'migration', 'first-run', 'command:private:8']) {
     assert.throws(() => router.setConversation('group:8', {
-      mode: 'simulation', preset: 'qsh-sim-v2', updatedBy,
+      mode: 'simulation', preset: 'qq-chat', updatedBy,
     }), /updatedBy/);
     assert.deepEqual(router.snapshot(), before);
   }
@@ -294,7 +340,7 @@ test('setConversation returns actor, time, and before/after for a valid owner co
   const router = new SessionRouter({ ownerQQ, now: () => 1_750_000_000_000 });
   const before = router.policyFor(ownerKey);
   const result = router.setConversation(ownerKey, {
-    mode: 'simulation', preset: 'qsh-sim', updatedBy: 'command:' + ownerKey,
+    mode: 'simulation', preset: 'qq-chat', updatedBy: 'command:' + ownerKey,
   });
   assert.deepEqual(result.changedKeys, [ownerKey]);
   assert.deepEqual(result.auditEvent, {
@@ -345,7 +391,7 @@ test('invalid audit clock cannot commit a policy change', () => {
   const router = new SessionRouter({ ownerQQ, now: () => Number.NaN });
   const before = router.snapshot();
   assert.throws(() => router.setConversation(ownerKey, {
-    mode: 'simulation', preset: 'qsh-sim', updatedBy: 'console',
+    mode: 'simulation', preset: 'qq-chat', updatedBy: 'console',
   }), /audit time/);
   assert.deepEqual(router.snapshot(), before);
   assert.throws(() => router.deleteConversation(ownerKey, { updatedBy: 'console' }), /audit time/);

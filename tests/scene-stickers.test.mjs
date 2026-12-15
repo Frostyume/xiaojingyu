@@ -133,10 +133,10 @@ test('red: 回复链路只出像素贴纸，绝不出场景图（场景不顶替
 
 // ── 主动分享接线：inner-life stub 依赖，pendingShare 审批 → sendGroupShare → 场景附图 ──
 function makeInnerLife(tmp, { sceneSpy, shareSends, cfgExtra = {} }) {
-  const innerLife = { groupShare: { enabled: true, maxPerDay: 20, minGapMs: 0, idleMs: 0, maxChars: 500 }, ...(cfgExtra.simulation?.innerLife || {}) };
+  const innerLife = { enabled: true, groupShare: { enabled: true, maxPerDay: 20, minGapMs: 0, idleMs: 0, maxChars: 500 }, ...(cfgExtra.simulation?.innerLife || {}) };
   const cfg = {
     ownerQQ: '',
-    features: {},
+    features: { share: true, shareModule: true }, allow: { groups: ['456'] },
     simulation: { innerLife, naturalShare: { enabled: false }, nightQuiet: { enabled: false }, ...(cfgExtra.simulation || {}) }
   };
   return createInnerLife({
@@ -144,7 +144,7 @@ function makeInnerLife(tmp, { sceneSpy, shareSends, cfgExtra = {} }) {
     api: {},
     log: () => {},
     stateDir: tmp,
-    sendToQQ: async (key, text) => { shareSends.push({ key, text }); },
+    sendToQQ: async (key, text) => { shareSends.push({ key, text }); return true; },
     onebotSend: async () => {},
     // 真实契约：inner-life 只递文本，推断/开关在 bridge 侧 sendSceneStickerToKey 里做。
     sendSceneSticker: async (key, text, opts) => {

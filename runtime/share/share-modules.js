@@ -255,9 +255,9 @@ export function normalizeShareModule(raw, id) {
   };
   const rawFacets = Array.isArray(value.facets) && value.facets.length ? value.facets : [{}];
   base.facets = rawFacets.map((facet, index) => normalizeFacet(facet, base, index));
-  // 模块级上限兜底：至少覆盖所有 facet 的每日上限之和。
+  // 仅在模块未提供有效上限时，才用各分项之和兜底。显式 0 保留。
   const facetMax = base.facets.reduce((sum, facet) => sum + Math.max(0, Number(facet.limits.maxPerDay) || 0), 0);
-  base.limits.maxPerDay = Math.max(1, Math.min(10, Number(base.limits.maxPerDay) || facetMax || 3));
+  base.limits.maxPerDay = dailyLimit(base.limits.maxPerDay, facetMax || SHARE_LIMITS_DEFAULTS.moduleMaxPerDay);
   return base;
 }
 
@@ -270,10 +270,8 @@ export function normalizeShareConfig(raw) {
     if (normalized.id) modules[normalized.id] = normalized;
   }
   const limits = merge(SHARE_LIMITS_DEFAULTS, value.limits);
-  const globalMax = Number(limits.globalMaxPerDay);
-  limits.globalMaxPerDay = Number.isFinite(globalMax)
-    ? Math.max(0, Math.min(10, Math.floor(globalMax)))
-    : SHARE_LIMITS_DEFAULTS.globalMaxPerDay;
+  limits.moduleMaxPerDay = dailyLimit(limits.moduleMaxPerDay, SHARE_LIMITS_DEFAULTS.moduleMaxPerDay);
+  limits.globalMaxPerDay = dailyLimit(limits.globalMaxPerDay, SHARE_LIMITS_DEFAULTS.globalMaxPerDay);
   limits.windows = normalizeShareWindows(limits.windows);
   return {
     enabled: value.enabled !== false,
@@ -381,7 +379,7 @@ export function validateShareOutput(templateId, obj, module, facet) {
   const min = Math.max(0, Number(content.minChars) || tpl.textMin);
   const max = Math.max(min, Number(content.maxChars) || tpl.textMax);
   if (!text) return { ok: false, error: 'empty-text' };
-  if (text.length < min) return { ok: false, error: 'too-short' };
+  if (text.length < min) return { ok: false, error: 'too-short', min, actual: text.length };
   if (text.length > max) return { ok: false, error: 'too-long' };
   if (tpl.titleMax > 0 && title.length > tpl.titleMax) return { ok: false, error: 'title-too-long' };
   if (tpl.required?.includes('title') && !title) return { ok: false, error: 'missing-title' };
@@ -435,9 +433,22 @@ export function verificationPending(module, moduleState) {
   return status !== 'approved';
 }
 
-export function moduleDayTarget(module, rng = Math.random) {
-  const min = Math.max(0, Math.min(10, Number(module?.limits?.minPerDay) || 0));
-  const max = Math.max(min, Math.min(10, Number(module?.limits?.maxPerDay) || min));
+// A target is a scheduling preference. A configured maximum is a ceiling,
+// including after a configuration change and during an outbox retry.
+function dailyLimit(value, fallback) {
+  const n = Number(value);
+  return Math.max(0, Math.min(10, Math.floor(Number.isFinite(n) ? n : fallback)));
+}
+
+export function moduleDailyCap(module, limits = {}) {
+  if (!module) return 0;
+  const local = dailyLimit(module.limits?.maxPerDay, SHARE_LIMITS_DEFAULTS.moduleMaxPerDay);
+  return Math.min(local, dailyLimit(limits.moduleMaxPerDay, 10));
+}
+
+export function moduleDayTarget(module, rng = Math.random, limits = {}) {
+  const max = moduleDailyCap(module, limits);
+  const min = Math.min(max, dailyLimit(module?.limits?.minPerDay, 0));
   return min + Math.floor(rng() * (max - min + 1));
 }
 

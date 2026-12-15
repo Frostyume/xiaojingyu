@@ -20,15 +20,33 @@ function emptyState() {
 }
 
 export function loadShareState(file, { now = Date.now(), moduleIds = [] } = {}) {
-  let raw = null;
+  let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    raw = null;
+    raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error('分享状态读取失败，已保留原文件并停止分享');
+    raw = emptyState();
   }
-  const state = raw && typeof raw === 'object' ? { ...emptyState(), ...raw } : emptyState();
-  state.groups = state.groups && typeof state.groups === 'object' ? state.groups : {};
-  state.modules = state.modules && typeof state.modules === 'object' ? state.modules : {};
+  const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const optional = v => v == null || object(v);
+  const count = v => v == null || (Number.isSafeInteger(v) && v >= 0);
+  const flag = v => v == null || typeof v === 'boolean';
+  // Reject partial/corrupt records before a normalizing write could discard approvals or quotas.
+  if (!object(raw) || !object(raw.modules) || !optional(raw.groups) || !optional(raw.daily)
+      || !optional(raw.daily?.windows) || !count(raw.daily?.sent) || !Object.values(raw.daily?.windows || {}).every(count)
+      || (raw.daily?.deliveryIds != null && (!Array.isArray(raw.daily.deliveryIds)
+        || raw.daily.deliveryIds.length > (raw.daily.sent ?? 0)
+        || new Set(raw.daily.deliveryIds).size !== raw.daily.deliveryIds.length
+        || raw.daily.deliveryIds.some(id => typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id))))
+      || Object.values(raw.groups || {}).some(g => !object(g) || !count(g.sentToday) || !count(g.hourCount))
+      || Object.values(raw.modules).some(m => !object(m) || !optional(m.facets) ||
+        !flag(m.paused) || !flag(m.autoPaused) || !count(m.sentToday) || !count(m.dailyTarget) ||
+        !optional(m.pending) || !optional(m.verification) || !optional(m.stats) ||
+        !optional(m.pending?.delivery) || !Object.values(m.facets || {}).every(object) ||
+        (m.history != null && (!Array.isArray(m.history) || !m.history.every(object))))) {
+    throw new Error('分享状态结构异常，已保留原文件并停止分享');
+  }
+  const state = { ...emptyState(), ...raw, groups: raw.groups ?? {} };
   const day = localDayKey(now);
   const hour = hourOf(now);
   for (const [key, group] of Object.entries(state.groups)) {
@@ -43,6 +61,7 @@ export function loadShareState(file, { now = Date.now(), moduleIds = [] } = {}) 
     if (state.groups[key].day !== day) {
       state.groups[key].day = day;
       state.groups[key].sentToday = 0;
+      state.groups[key].hourCount = 0;
     }
     if (state.groups[key].hour !== hour) {
       state.groups[key].hour = hour;
@@ -68,6 +87,9 @@ export function loadShareState(file, { now = Date.now(), moduleIds = [] } = {}) 
       _migrated: cur._migrated === true,
       _verificationSet: cur._verificationSet === true,
       stats: cur.stats && typeof cur.stats === 'object' ? cur.stats : { sent: 0, failed: 0 },
+      consecutiveFailures: Math.max(0, Number(cur.consecutiveFailures) || 0),
+      cooldownUntil: Number(cur.cooldownUntil) || 0,
+      autoPaused: cur.autoPaused === true,
       lastError: String(cur.lastError || ''),
       lastErrorAt: Number(cur.lastErrorAt) || 0
     };
@@ -102,7 +124,8 @@ export function loadShareState(file, { now = Date.now(), moduleIds = [] } = {}) 
   state.daily = {
     day: String(dailyRaw.day || day),
     sent: Number.isFinite(Number(dailyRaw.sent)) ? Math.max(0, Math.floor(Number(dailyRaw.sent))) : 0,
-    windows: dailyWindows
+    windows: dailyWindows,
+    ...(dailyRaw.deliveryIds?.length ? { deliveryIds: [...dailyRaw.deliveryIds] } : {})
   };
   if (state.daily.day !== day) {
     state.daily = { day, sent: 0, windows: {} };
@@ -119,10 +142,11 @@ export function groupBudgetCheck(state, key, now, limits = {}) {
   const hour = hourOf(now);
   const group = state.groups?.[key] && typeof state.groups[key] === 'object' ? state.groups[key] : {};
   const sentToday = String(group.day || day) === day ? Number(group.sentToday) || 0 : 0;
-  const hourCount = Number(group.hour) === hour ? Number(group.hourCount) || 0 : 0;
+  const hourCount = String(group.day || day) === day && Number(group.hour) === hour ? Number(group.hourCount) || 0 : 0;
   const lastAt = Number(group.lastAt) || 0;
-  const perDay = Math.max(1, Number(limits.perGroupPerDay) || 8);
-  const perHour = Math.max(1, Number(limits.perGroupPerHour) || 3);
+  const ceiling = (n, fallback) => Number.isFinite(Number(n)) ? Math.max(0, Math.floor(Number(n))) : fallback;
+  const perDay = ceiling(limits.perGroupPerDay, SHARE_LIMITS_DEFAULTS.perGroupPerDay);
+  const perHour = ceiling(limits.perGroupPerHour, SHARE_LIMITS_DEFAULTS.perGroupPerHour);
   const gap = Math.max(0, Number(limits.crossModuleGapMs) || 15 * 60 * 1000);
   if (sentToday >= perDay) return { ok: false, reason: 'group-daily-limit', sentToday, perDay };
   if (hourCount >= perHour) return { ok: false, reason: 'group-hourly-limit', hourCount, perHour };
@@ -135,7 +159,7 @@ export function recordGroupSend(state, key, now) {
   const hour = hourOf(now);
   const cur = state.groups?.[key] && typeof state.groups[key] === 'object' ? state.groups[key] : {};
   const sentToday = String(cur.day || day) === day ? Number(cur.sentToday) || 0 : 0;
-  const hourCount = Number(cur.hour) === hour ? Number(cur.hourCount) || 0 : 0;
+  const hourCount = String(cur.day || day) === day && Number(cur.hour) === hour ? Number(cur.hourCount) || 0 : 0;
   state.groups[key] = { day, sentToday: sentToday + 1, hour, hourCount: hourCount + 1, lastAt: now };
 }
 
@@ -222,7 +246,7 @@ export function globalBudgetCheck(state, now, limits = {}) {
 }
 
 /** 只有确认发送成功后才调用：全局 +1，并给当时所在窗口 +1。 */
-export function recordGlobalSend(state, now = Date.now(), limits = {}) {
+export function recordGlobalSend(state, now = Date.now(), limits = {}, deliveryId = '') {
   if (!state || typeof state !== 'object') return null;
   const { windows } = globalLimits(limits);
   const day = localDayKey(now);
@@ -231,6 +255,12 @@ export function recordGlobalSend(state, now = Date.now(), limits = {}) {
     daily.day = day;
     daily.sent = 0;
     daily.windows = {};
+    delete daily.deliveryIds;
+  }
+  if (deliveryId) {
+    daily.deliveryIds ??= [];
+    if (daily.deliveryIds.includes(deliveryId)) return daily;
+    daily.deliveryIds.push(deliveryId);
   }
   daily.sent = Math.max(0, Number(daily.sent) || 0) + 1;
   if (!daily.windows || typeof daily.windows !== 'object') daily.windows = {};
@@ -240,12 +270,53 @@ export function recordGlobalSend(state, now = Date.now(), limits = {}) {
   return daily;
 }
 
+// A first confirmed text part consumes capacity even if later parts, images,
+// or the final JSON write are still outstanding. This projection is never
+// persisted as a successful post. Continuing parts exclude their own receipt.
+export function shareQuotaView(state, receipts, now, limits, continuingId = '') {
+  const day = localDayKey(now);
+  const hour = hourOf(now);
+  const prior = state.daily?.day === day ? state.daily : {};
+  const daily = { day, sent: prior.sent || 0, windows: { ...prior.windows } };
+  const view = { daily, groups: { ...state.groups }, moduleHolds: new Map(), groupHolds: 0, groupLastAt: new Map() };
+  const seen = new Set(prior.deliveryIds || []);
+  for (const { id, key, at, moduleId } of receipts) {
+    if (seen.has(id) || id === continuingId) continue;
+    seen.add(id);
+    const today = localDayKey(at) === day;
+    if (today) recordGlobalSend(view, at, limits);
+    if (!moduleId) {
+      if (today) view.groupHolds++;
+      view.groupLastAt.set(key, Math.max(view.groupLastAt.get(key) || 0, at));
+      continue;
+    }
+    if (today) view.moduleHolds.set(moduleId, (view.moduleHolds.get(moduleId) || 0) + 1);
+    const g = view.groups[key] || {};
+    const sameDay = !g.day || g.day === day;
+    view.groups[key] = {
+      day, hour,
+      sentToday: (sameDay ? Number(g.sentToday) || 0 : 0) + Number(today),
+      hourCount: (sameDay && g.hour === hour ? Number(g.hourCount) || 0 : 0) + Number(today && hourOf(at) === hour),
+      lastAt: Math.max(Number(g.lastAt) || 0, at)
+    };
+  }
+  return view;
+}
+
+export function resetShareFailures(m) {
+  m.consecutiveFailures = 0;
+  m.cooldownUntil = 0;
+  if (m.autoPaused) m.paused = false;
+  m.autoPaused = false;
+}
+
 export function recordModuleSend(state, moduleId, facetId, now, entry) {
   const day = localDayKey(now);
   const m = state.modules[moduleId];
   if (!m) return;
+  resetShareFailures(m);
+  m.sentToday = (m.day === day ? Number(m.sentToday) || 0 : 0) + 1;
   m.day = day;
-  m.sentToday = (Number(m.sentToday) || 0) + 1;
   m.lastSentAt = now;
   m.history.unshift({
     at: now,
@@ -280,6 +351,13 @@ export function recordModuleFailure(state, moduleId, facetId, now, error) {
   if (!m) return;
   m.lastError = String(error || '').slice(0, 200);
   m.lastErrorAt = now;
+  m.consecutiveFailures = (Number(m.consecutiveFailures) || 0) + 1;
+  if (m.consecutiveFailures >= 3) m.cooldownUntil = now + 6 * 3600000;
+  if (m.consecutiveFailures >= 5) {
+    m.autoPaused = true;
+    m.paused = true;
+    m.nextAt = 0;
+  }
   m.stats = m.stats && typeof m.stats === 'object' ? m.stats : { sent: 0, failed: 0 };
   m.stats.failed = (Number(m.stats.failed) || 0) + 1;
   if (facetId && m.facets[facetId]) m.facets[facetId].lastError = String(error || '').slice(0, 200);

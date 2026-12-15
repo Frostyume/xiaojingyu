@@ -50,6 +50,8 @@ function makeEnv({
     enabled: true,
     digest: { enabled: false },
     quietHours: { enabled: false },
+    // Inspect the immediate formatted message. Window timing is covered by the scheduler tests.
+    notify: { coalesceMs: 0 },
     modules
   });
   let nowMs = NOW;

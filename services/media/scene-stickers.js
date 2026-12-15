@@ -67,10 +67,12 @@ export function inferSceneFromText(text, rng = Math.random, style = 'pixel') {
 }
 
 /** 挑一张指定场景的插图；该场景没有就返回 null（不回退全库，无匹配不附）。 */
-export function pickSceneSticker(scene, rng = Math.random, style = 'pixel') {
+export function pickSceneSticker(scene, rng = Math.random, style = 'pixel', sceneFile = null) {
   const normalized = normalizeStickerStyle(style);
   const list = loadSceneStickers(normalized).filter((s) => s.scene === scene);
   if (!list.length) return null;
-  const s = list[Math.floor(rng() * list.length) % list.length];
+  const s = sceneFile === null ? list[Math.floor(rng() * list.length) % list.length]
+    : list.find(item => item.file === sceneFile);
+  if (!s || typeof s.file !== 'string' || /[\\/:]/.test(s.file) || !s.file.endsWith('.png')) return null;
   return { ...s, style: normalized, path: path.join(sceneStickerDir(normalized), s.file) };
 }

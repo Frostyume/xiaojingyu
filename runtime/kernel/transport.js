@@ -51,7 +51,8 @@ export class TransportAdapter {
     const needsRich = (replyToMessageId !== null && replyToMessageId !== undefined && String(replyToMessageId) !== '')
       || (atUserId !== null && atUserId !== undefined && String(atUserId) !== '');
     if (needsRich && !this.supports('reply')) throw new Error(`当前传输（${this.kind}）不支持引用/at`);
-    const useWs = via === 'ws' || (via !== 'http' && this.kind === 'snowluma' && !needsRich);
+    // A persisted WS hint must not override OneBot HTTP or drop reply/at segments.
+    const useWs = this.kind === 'snowluma' && via !== 'http' && !needsRich;
     if (useWs) {
       if (!this.sendWs) throw new Error(`当前传输（${this.kind}）没有 WS 发送通道`);
       return this.sendWs({ kind, id, text: body });

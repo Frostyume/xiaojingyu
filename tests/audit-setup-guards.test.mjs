@@ -43,20 +43,23 @@ for (const preset of ['qq-chat']) {
   for (const needle of ['icacls', '/inheritance:r', '--elevated', 'isHardened', 'process.exit(0)']) {
     assert.ok(helper.includes(needle), `ACL 助手应包含 ${needle}`);
   }
-  // 失败必须降级为非阻断：任何一条 sayAlways/console.log 之后都不得以非 0 退出。
-  assert.ok(!/process\.exit\([1-9]/.test(helper), 'ACL 助手不得以非 0 退出码结束（否则会阻断启动）');
+  // 凭据副本或目录回读失败均应返回失败，不得继续启动。
+  assert.ok(helper.includes('hardenSecretFiles() > 0 || !areFilesHardened(SECRET_FILES)'));
+  assert.ok(helper.includes('process.exit(1)'));
+  assert.ok(helper.includes('isCredentialName'));
   // 提权递归防护：被自己拉起的那一次必须跳过提权重试。
   assert.ok(/!isElevatedRun/.test(helper), '提权重试必须被 --elevated 标记短路，防止递归');
 
   const bat = fs.readFileSync(path.join(root, 'bin/boot.cmd'));
   const batText = bat.toString('latin1');
+  assert.match(batText, /harden-[^\r\n]+--quiet\r?\nif errorlevel 1 exit \/b 1/i);
   const nonAscii = [...bat].filter((b) => b > 127).length;
   assert.equal(nonAscii, 0, 'bin/boot.cmd 必须保持纯 ASCII（否则非 UTF-8 控制台会乱码）');
   assert.equal(batText.match(/(?<!\r)\n/g)?.length ?? 0, 0, 'bin/boot.cmd 必须使用 CRLF');
   assert.ok(batText.includes('harden-acl.mjs'), 'bin/boot.cmd 必须在启动桥接前调用 ACL 助手');
   // 助手必须排在 node app/whale.js 之前，否则"启动时收紧"就不成立
   assert.ok(batText.indexOf('harden-acl.mjs') < batText.indexOf('node app\\whale.js'), 'ACL 助手必须先于桥接启动');
-  console.log('state ACL hardening: helper is non-blocking, recursion-guarded, and wired into bin/boot.cmd');
+  console.log('state ACL hardening: helper fails closed, recursion-guarded, and wired into bin/boot.cmd');
 }
 
 // ── 合规不变量 L6：本程序**只探测、不部署** SnowLuma ────────────────────────────────

@@ -374,7 +374,7 @@ const CARD_LIST = [
     label: '空间评论回复',
     keywords: '空间 评论 回复 @ 提及 mention',
     description: '有人评论你的说说、或在好友动态里 @ 当前角色时，自动起草回复。',
-    onEffect: '定时检查评论和 @；开了「回复前审核」时，先私聊草稿，你回「发回复」才发布。',
+    onEffect: '定时检查评论和 @；开了「回复前审核」时，先私聊草稿，核对后回「发回复 编号」才发布。',
     offEffect: '不再检查评论，也不会再发任何回复；待审草稿不能发布。',
     dangerousOff: false,
     dependencies: [
@@ -613,7 +613,11 @@ const CARD_LIST = [
     onEffect: '按各子开关与用户配置的源进行只读同步，并把简报私聊发给主人。',
     offEffect: '停止所有生活管家任务；已排队的任务取消，不读外部源、不写生活表。',
     dangerousOff: true,
-    dependencies: []
+    dependencies: [],
+    advanced: [
+      { key: 'simulation.lifeButler.notify.coalesceMs', label: '论文、GitHub 和 RSS 合并窗口（分钟，0 不合并）', type: 'number', min: 0, max: 1440, scale: 60000, default: 600000 },
+      { key: 'simulation.lifeButler.notify.maxPerHour', label: '每小时通知上限（0 为不限量）', type: 'number', min: 0, max: 60, default: 6 }
+    ]
   },
   {
     id: 'paper',

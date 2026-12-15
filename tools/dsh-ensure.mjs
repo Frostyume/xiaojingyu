@@ -15,10 +15,12 @@ import {
   parseNetstatListens, parseProcessList, isDshProcess,
   listeningPortsOf, probeDshPorts, parseUrlSafe
 } from '../runtime/kernel/health.js';
-import { backupConfigFile } from '../runtime/kernel/config-backup.js';
+import { atomicWriteJson } from '../runtime/kernel/state-file.js';
+import { createConfigWriter } from '../runtime/kernel/config-store.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
+const configWriter = createConfigWriter({ configFile: CONFIG_FILE, write: atomicWriteJson });
 const args = new Set(process.argv.slice(2));
 const JSON_OUT = args.has('--json');
 const FIX = args.has('--fix');
@@ -33,12 +35,6 @@ function readJson(file) {
     const raw = fs.readFileSync(file, 'utf8');
     return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch { return null; }
-}
-
-function atomicWriteJson(file, obj) {
-  const tmp = `${file}.dsh-ensure.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
 }
 
 async function main() {
@@ -64,10 +60,7 @@ async function main() {
 
   let fixed = false;
   if (FIX && target && target !== configuredPort) {
-    const backup = backupConfigFile(CONFIG_FILE, { tag: 'dsh' });
-    if (!backup) throw new Error('备份 config.json 失败，已中止写回');
-    cfg.dsh = { ...(cfg.dsh ?? {}), baseUrl: `http://127.0.0.1:${target}` };
-    atomicWriteJson(CONFIG_FILE, cfg);
+    configWriter.repairDshPort(target, cfg.dsh?.baseUrl);
     fixed = true;
   }
 

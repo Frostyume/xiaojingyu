@@ -1,6 +1,7 @@
 // Exercise MCP callbacks with a fake transport: no network, config or stdio server.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import vm from 'node:vm';
 import { test } from 'node:test';
@@ -99,6 +100,7 @@ function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
     McpServer,
     StdioServerTransport: class {},
     z,
+    crypto,
     URL,
     URLSearchParams,
     fetch: fetchImpl,
@@ -170,6 +172,25 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
 // 回归：桥接个别分支会把 error 回成**对象**。直接 `new Error(obj)` 会变成
 // "[object Object]"（r3 的已知未修项里就有一条线上记录：qq_wait_for_messages 报
 // `error: "\"Error: [object Object]\""`）。必须序列化成可读文本。
+test('send callbacks keep an uncertain receipt visible and never replay the POST', async () => {
+  const calls = [];
+  const callTool = loadSnowlumaTools(async (_url, options) => {
+    calls.push(options);
+    return Response.json({ ok: false, deliveryPending: true, uncertain: 1 }, { status: 409 });
+  }, {});
+  const text = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture' });
+  const sticker = await callTool('qq_send_sticker', { key: 'group:456', token: 'fixture-session', stickerId: 'fixture' });
+  assert.equal(calls.length, 2);
+  for (const [index, result] of [text, sticker].entries()) {
+    assert.equal(result.isError, true);
+    assert.equal(JSON.parse(result.content[0].text).deliveryPending, true);
+    assert.equal(calls[index].method, 'POST');
+    assert.equal(calls[index].redirect, 'manual');
+  }
+  assert.match(calls[0].headers['x-delivery-id'], /^[\da-f-]{36}$/);
+  assert.equal(calls[1].headers['x-delivery-id'], undefined);
+});
+
 test('object-shaped bridge errors are rendered readably, not as [object Object]', async () => {
   const callTool = loadSnowlumaTools(async () => Response.json(
     { ok: false, error: { code: 'send/rejected', message: '消息含敏感信息，已阻止发送' } },

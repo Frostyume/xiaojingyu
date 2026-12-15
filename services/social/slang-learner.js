@@ -64,7 +64,7 @@ export function normalizeSlangEntry(raw) {
   const normalizeResearch = (raw) => {
     const r = raw && typeof raw === 'object' ? raw : null;
     if (!r) return null;
-    const confidence = Number(r.confidence);
+    const confidence = r.confidence == null ? NaN : Number(r.confidence);
     return {
       confirmed: r.confirmed === true,
       meaning: clip(r.meaning, SLANG_FIELD_MAX),
@@ -125,7 +125,7 @@ export function capSlangEntries(entries, max = SLANG_MAX_ENTRIES) {
  * 必须分开处理。旧实现一律 `catch { return [] }`，于是一次杀软占用或一次半截写入
  * 就会让整库看起来是空的 —— 而调用方察觉不到，紧接着的保存就把空数组写回去，
  * 学到的词条（花 LLM 钱研究出来的、不可复现）永久消失。
- * 现在：解析失败时把原始文件另存为 `.corrupt-<时间戳>` 并抛错，让上层决定是否继续。
+ * 加载失败时尝试隔离原文并抛错。onCorrupt 的第二个参数仅供管理员只读检查。
  */
 export function loadSlang(file, { onCorrupt } = {}) {
   let text;
@@ -136,26 +136,37 @@ export function loadSlang(file, { onCorrupt } = {}) {
     // 文件存在但读不出来：绝不能当成「空库」，否则下一次保存会覆盖掉它。
     throw new Error(`黑话库读取失败（${error?.code || 'unknown'}）：${error?.message ?? error}`);
   }
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (!text.trim()) return [];
+  function corrupt(reason, recovered = []) {
+    const quarantine = file + '.corrupt-' + Date.now();
+    let detail = '请保留原文件并手动修复';
+    try {
+      fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      detail = '原文已另存为 ' + quarantine;
+    } catch {}
+    const message = reason + '，' + detail;
+    onCorrupt?.(message, recovered);
+    throw new Error(message);
+  }
   let parsed;
   try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    const quarantine = `${file}.corrupt-${Date.now()}`;
-    try { fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600 }); } catch {}
-    const message = `黑话库 JSON 解析失败，原文已另存为 ${quarantine}：${error?.message ?? error}`;
-    onCorrupt?.(message);
-    throw new Error(message);
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    corrupt('黑话库 JSON 解析失败');
   }
-  if (!Array.isArray(parsed)) {
-    const quarantine = `${file}.corrupt-${Date.now()}`;
-    try { fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600 }); } catch {}
-    const message = `黑话库顶层不是数组，原文已另存为 ${quarantine}`;
-    onCorrupt?.(message);
-    throw new Error(message);
+  if (!Array.isArray(parsed)) corrupt('黑话库顶层不是数组');
+  const entries = [];
+  const ids = new Set();
+  const words = new Set();
+  for (const raw of parsed) {
+    if (typeof raw?.content !== 'string') continue;
+    const entry = normalizeSlangEntry(raw);
+    if (!entry.content || ids.has(entry.id) || words.has(entry.content)) continue;
+    ids.add(entry.id);
+    words.add(entry.content);
+    entries.push(entry);
   }
-  return parsed.map(normalizeSlangEntry).filter((e) => e.content);
+  if (entries.length !== parsed.length) corrupt('黑话库存在无效或重复的词条', entries);
+  return entries;
 }
 
 export function saveSlang(file, entries, { max = SLANG_MAX_ENTRIES } = {}) {
@@ -378,8 +389,20 @@ export function extractJsonArray(text) {
   return fallback;
 }
 
-export function parseExtractionJson(text) {
+export function parseExtractionJson(text, { messages } = {}) {
   const data = extractJsonArray(text);
+  if (messages) {
+    // A genuine [] consumes the batch. A malformed, misattributed or invented
+    // item makes the whole batch retryable, without incrementing any counts.
+    const invalid = !Array.isArray(data) || data.length > 20 || data.some(item => {
+      const content = typeof item?.content === 'string' ? item.content.trim() : '';
+      const source = item?.source_id;
+      if (!content || normalizeSlangEntry({ content }).content !== content
+          || !['number', 'string'].includes(typeof source) || !/^[1-9]\d*$/.test(String(source).trim())) return true;
+      return !messages[Number(source) - 1]?.text?.includes(content);
+    });
+    if (invalid) throw new Error('学习结果与本批素材不匹配');
+  }
   if (!Array.isArray(data)) return [];
   return data
     .filter((item) => item && typeof item === 'object' && String(item.content ?? '').trim())
@@ -401,7 +424,7 @@ export function parseResearchJson(text) {
       example: String(item.example ?? '').trim(),
       risk: String(item.risk ?? '').trim(),
       sources: Array.isArray(item.sources) ? item.sources.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 10) : [],
-      confidence: Number.isFinite(Number(item.confidence)) ? Math.min(1, Math.max(0, Number(item.confidence))) : null,
+      confidence: item.confidence != null && Number.isFinite(Number(item.confidence)) ? Math.min(1, Math.max(0, Number(item.confidence))) : null,
       confirmed: item.confirmed === true,
     }));
 }

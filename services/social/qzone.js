@@ -136,8 +136,19 @@ export async function getQzoneFeeds(cfg, { pageNum = 1, count = 20, timeoutMs = 
   return { ok: false, error: errorText(body), feeds: [], raw: body };
 }
 
+// Accept only an explicit acknowledgement. Empty objects and coerced
+// null/false values must leave a reply pending for manual reconciliation.
+function commentAccepted(body, nested = false) {
+  const zero = value => value === 0 || value === '0';
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (body.status !== undefined && body.status !== 'ok') return false;
+  if (body.ok === false || body.success === false || body.error) return false;
+  if (nested ? !zero(body.code) : !zero(body.retcode) && !zero(body.code)) return false;
+  return ['retcode', 'code', 'subcode'].every(k => !Object.hasOwn(body, k) || zero(body[k]));
+}
+
 /** 评论一条说说（纯文字）。target_uin 是说说主人的 QQ 号。 */
-export async function commentQzone(cfg, tid, content, { targetUin = '', replyTo = null, timeoutMs = 20000 } = {}) {
+export async function commentQzone(cfg, tid, content, { targetUin = '', replyTo = null, beforePublish = null, timeoutMs = 20000 } = {}) {
   const text = String(content ?? '').trim();
   if (!text) throw new Error('评论内容为空');
   // 有被回复评论的 uin/id 时走“回复”，避免变成新的一条顶层评论。
@@ -146,14 +157,15 @@ export async function commentQzone(cfg, tid, content, { targetUin = '', replyTo 
       targetUin,
       t2Uin: replyTo.uin,
       t2Tid: replyTo.id,
-      t2Name: replyTo.name || '',
+      t2Name: replyTo.name || '', beforePublish,
       timeoutMs
     });
   }
   const params = { tid: String(tid), content: text };
   if (targetUin) params.target_uin = String(targetUin);
+  beforePublish?.();
   const body = await action(cfg, 'comment_qzone', params, { timeoutMs });
-  if (!isOk(body)) throw new Error(`评论说说失败：${errorText(body)}`);
+  if (!commentAccepted(body)) throw new Error('空间评论回执未确认');
   return { ok: true, raw: body };
 }
 
@@ -197,7 +209,7 @@ function qzoneBkn(cookies) {
 }
 
 /** 直接回复某条空间评论（t2_uin/t2_tid），而不是发一条新的普通评论。 */
-export async function replyQzoneComment(cfg, tid, content, { targetUin = '', t2Uin = '', t2Tid = '', t2Name = '', timeoutMs = 20000 } = {}) {
+export async function replyQzoneComment(cfg, tid, content, { targetUin = '', t2Uin = '', t2Tid = '', t2Name = '', beforePublish = null, timeoutMs = 20000 } = {}) {
   const text = String(content ?? '').trim();
   if (!text) throw new Error('回复内容为空');
   if (!t2Uin || !t2Tid) throw new Error('缺少被回复评论的 uin/id');
@@ -236,6 +248,7 @@ export async function replyQzoneComment(cfg, tid, content, { targetUin = '', t2U
     t2_tid: String(t2Tid)
   });
   const url = `https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds?g_tk=${qzoneBkn(cookies)}`;
+  beforePublish?.();
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -250,11 +263,7 @@ export async function replyQzoneComment(cfg, tid, content, { targetUin = '', t2U
   const raw = await res.text();
   let body = null;
   try { body = raw ? JSON.parse(raw) : null; } catch {}
-  if (!res.ok) throw new Error(`空间回复 HTTP ${res.status}: ${raw.slice(0, 200)}`);
-  if (!body) throw new Error(`空间回复返回非 JSON: ${raw.slice(0, 200)}`);
-  if (Number(body.code) !== 0 || Number(body.subcode ?? 0) !== 0) {
-    throw new Error(`空间回复失败: code=${body.code ?? ''} ${body.message || body.wording || ''}`.trim());
-  }
+  if (!res.ok || !commentAccepted(body, true)) throw new Error('空间回复回执未确认');
   return { ok: true, commentId: String(body.commentid ?? body.commentId ?? ''), raw: body };
 }
 

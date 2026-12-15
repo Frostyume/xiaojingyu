@@ -4,6 +4,8 @@
 // 不直接接触 bridge.js / memory / outbox / prompt-*。桥接（或测试）负责把
 // 日志、数据库、任务队列、私聊通知和抓取实现注入进来。
 
+import { createHash } from 'node:crypto';
+
 /**
  * @param {{
  *   getConfig: () => object,
@@ -32,6 +34,10 @@ export function createBridgeLifePort({ getConfig, log, now, db, scheduler, notif
     db,
     scheduler,
     notify,
+    noticeRecipient: () => {
+      const owner = getConfig()?.ownerQQ;
+      return owner ? createHash('sha256').update('life-owner:' + String(owner)).digest('hex') : '';
+    },
     http: { fetch: fetchFn }
   };
 }

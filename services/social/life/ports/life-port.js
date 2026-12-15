@@ -10,7 +10,10 @@
  * @property {(level: string, message: string, meta?: object) => void} log
  * @property {{ now: () => number }} clock
  * @property {object} db                  仅 life_* 表 + jobs；需 get/all/run/exec/transaction
- * @property {(text: string, opts?: object) => Promise<object>} notify
+ * @property {(text: string, opts: {kind: string, noticeId: string, channel: string, brief?: object}) => Promise<{ok:boolean, state?:string, retryAfterMs?:number}>} notify
+ * Only ok:true acknowledges delivery. Only ok:false with state 'not-sent' permits a new attempt.
+ * Pending outbox entries and uncertain transfers must never be submitted again by the scheduler.
+ * @property {() => string} [noticeRecipient] Opaque identity for delayed owner-only content.
  * @property {object} scheduler           { enqueue(input), register(type, handler) | registerHandler(type, handler), cancel(dedupeKey) }
  * @property {{ fetch: Function }} http   受限抓取（仅 HTTPS + 白名单）；也可直接传函数
  * @property {object} [memory]            remember/search/forget（P0 未使用）

@@ -27,7 +27,9 @@ import * as presetPrompt from '../services/persona/preset-prompt.js';
 import * as roleCard from '../services/persona/role-card.js';
 import * as quietHours from '../services/persona/quiet-hours.js';
 import * as stateAcl from '../runtime/kernel/state-acl.mjs';
+import * as supervisor from '../runtime/kernel/supervisor.js';
 import * as coreDb from '../runtime/kernel/db.js';
+import * as reminderStorage from '../services/social/reminders.js';
 import * as coreOutbox from '../runtime/kernel/outbox.js';
 import * as coreJobs from '../runtime/kernel/jobs.js';
 import * as coreInbox from '../runtime/kernel/inbox.js';
@@ -88,10 +90,10 @@ import * as outerWorldNovel from '../services/social/outer-world/sources/novel.j
 import * as outerWorldPolicy from '../services/social/outer-world/policy.js';
 import * as outerWorldRatelimit from '../services/social/outer-world/ratelimit.js';
 import * as outerWorldSubtitle from '../services/social/outer-world/media/subtitle.js';
-import { unwrap, createTurnCollector } from '../channels/dsh/client.js';
+import { workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector } from '../channels/dsh/client.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {} } = {}) {
+export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {}, guarded = false } = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-bridge-'));
   fs.mkdirSync(path.join(temp, 'src'));
   fs.mkdirSync(path.join(temp, 'state'));
@@ -100,6 +102,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     allow: { private: ['123'], groups: ['456'] }, consolePort: 0,
     consoleToken: 'fixture-console-token', slang: { enabled: false },
     ...config,
+    storage: { ...(config.storage ?? {}), dbPath: 'state/db/bridge.db', backupDir: 'state/backups' },
     // 离线夹具默认把模块总开关全开：既有回归验证的是各功能行为，不是默认关闭。
     // 总开关默认值/关闭行为由 tests/feature-switches.test.mjs 单独覆盖。
     features: {
@@ -118,7 +121,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   for (const [rel, content] of Object.entries(files)) {
     const target = path.join(temp, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, typeof content === 'string' ? content : JSON.stringify(content));
+    fs.writeFileSync(target, typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content));
   }
   const calls = { created: [], archived: [], sent: [], prompts: [], follows: [], cancelled: [], images: [], faces: [], http: [], models: [] };
   // 语音发送在桥接里是**直接 fetch 网关**（与文本/表情共用 sendChain，但要自己带 record 段），
@@ -149,26 +152,27 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     events: { follow: (id) => calls.follows.push(id) },
     // settings.describe 的默认桩：没有 qq-mode 命名空间 ⇒ refreshMode() 回退到本地 mode.json。
     // 测试可覆盖它来验证「DSH 设置里的空 ownerQQ 不得覆盖 config.json」等契约。
+    agentPresets: { list: async () => success({ presets: ['standard', 'qq-chat-legacy', 'qq-chat'].map((id, i) => ({ id, isDefault: i === 0 })) }) },
     settings: {
       describe: async () => success({ namespaces: [] }),
       update: async () => success({ updated: true })
     },
     workspace: {
       create: async () => success({ created: false, workspace: { workspaceId: 'fixture-workspace' } }),
-      archiveSession: async ({ sessionId }) => { calls.archived.push(sessionId); return success({}); },
+      archiveSession: async ({ sessionId }) => { calls.archived.push(sessionId); return success({ archivedSessionIds: [sessionId] }); },
     },
     sessions: {
       create: async (params) => { calls.created.push(params); return success({ sessionId: `fixture-${calls.created.length}` }); },
       selectModel: async (params) => { calls.models.push(params); return success({ selected: { provider: params?.provider ?? 'fixture', model: params?.model ?? 'fixture', reasoningEffort: params?.reasoningEffort } }); },
-      prompt: async (params) => { calls.prompts.push(params); return success({}); },
+      prompt: async (params) => { calls.prompts.push(params); return success({ accepted: true }); },
     },
     respond: async () => success({}),
     stopSessionWork: async (sessionId) => { calls.cancelled.push(sessionId); return { removed: 0 }; },
     callUnary: async (method, params) => { calls.cancelled.push({ method, params }); return success({ accepted: true }); },
   };
   class FakeBot {
-    async sendPrivateMessage(id, text) { calls.sent.push({ kind: 'private', id, text }); }
-    async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); }
+    async sendPrivateMessage(id, text) { calls.sent.push({ kind: 'private', id, text }); return { message_id: calls.sent.length }; }
+    async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); return { message_id: calls.sent.length }; }
     async getImage({ file }) {
       calls.images.push(file);
       // Valid 1 × 1 PNG, supplied entirely in memory by the fixture gateway.
@@ -197,19 +201,25 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   }, { out: [], droppingImport: false }).out.join('\n');
   source = source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(path.join(temp, 'app/whale.js')).href));
   source = source.slice(0, source.indexOf("process.on('SIGINT'"));
+  // The fixture mux is a finite async iterable. Never reconnect after its final frame.
+  if (!source.includes('      await sleep(retryMs);')) throw new Error('Mux boundary not found');
+  source = source.replace('      await sleep(retryMs);', '      return;');
+  if (!source.includes('  bot.onPrivateMessage(async (event) => {')) throw new Error('Harness boundary not found');
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
-    ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, drainPromptQueue,
-    sendToQQ, sendSticker, handleIncoming, startConsoleServer, cfg, state, api, promptQueues,
+    queueSlangTask, runSlangExtraction, runSlangResearch, handleLearnerEvent, slangWindows, learnerWaiters,
+    getSlangTask: () => slangTaskChain, getSlangEntries: () => slangEntries, learnerSessions,
+    appendSummary, ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, drainPromptQueue,
+    sendToQQ, sendBurstToQQ, sendSticker, handleIncoming, startConsoleServer, cfg, state, api, promptQueues,
     maybeSendPixelSticker, noteStickerSent, noteTextSent, buildStickerCadenceLine, claimStickerTurn, sendSceneStickerToKey, maybeSendMoodVoice,
-    getSimulationState, appendSimulationMessage, recordSentMessages,
+    getSimulationState, appendSimulationMessage, appendSimulationPoke, recordSentMessages,
     globalActivityMode, isDeepDive, resyncActivityControl,
     appendMemory, formatMemory,
     buildWakePrompt, buildWakeSnapshot, sendWakePrompt, simulation,
     renderWakePrompt, commitWakePrompt, invalidateRoleCards, currentRoleName, isCustomRoleName,
     relationshipStore, relationshipsEnabledForKey, buildRelationshipSnapshot, buildLiveSnapshot,
     blacklistStore, blacklistCfg, handleBlacklistOwnerCommand,
-    refreshMode, modeAllowed, trackTurnEvent, replayPendingWakeReasons,
+    runMuxFixture: pumpMux, refreshMode: checkDsh, modeAllowed, trackTurnEvent, replayPendingWakeReasons,
     collectors, setupSleepTimer,
     scheduleProactiveCheck, cancelProactiveCheck, cancelAllProactiveChecks,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPrompt,
@@ -226,24 +236,30 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     getMode() { return currentMode; },
     signatureState,
     runOuterWorld, outerWorldStatus, stopOuterWorld, syncOuterWorldJob,
-    getJobQueue: () => jobQueue,
+    finishBridgeExit,
+    saveExitState: () => exitSavers.map(save => save()).every(ok => ok === true),
+    recordSessionUsage, refreshLiveUsage,
+    getTestDatabase: () => db, getJobQueue: () => jobQueue, supervisorStatus, supervisorInstance, prepareGuardedRestart, syncReminderJobs, handleReminderJob, processDueReminders,
+    runSleepConsolidation, syncSleep: syncCognitionSleepJob,
+    onebotSend, sendFixtureImage: sendImage, getOutbox: () => outbox, retireShareDelivery, shareQuotaReceipts, persistToolRead, captureSendGuard,
+    pending, recordInbound, processInbound, replayInbox, getInbox: () => inbox,
     getLifeButler: () => lifeButlerInstance,
     getSocialMemory: () => socialMemory,
     syncLifeButler,
     handleSignatureJob,
     handleSignatureOwnerCommand,
-    handleDailyReportJob,
+    handleDailyReportJob, syncDailyReportJobs, resyncFeatureSchedules,
     getStickerEntries: () => stickerEntries,
     collectSticker,
     processPendingStickers,
-    getImageEntries: () => imageEntries,
+    getImageEntries: () => imageEntries, shareImageLibrary,
     buildSignaturePreview,
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');
       selfUserId = String(id ?? '');
       selfNickname = selfDisplayName.toLowerCase() || 'deepseek';
     },
-    flushQueue, retireSession, disposeConversation,
+    flushQueue, retireSession, disposeConversation, maybeBroadcastEsports,
     // 控制面分层（docs/CONTROL-TIERS-PLAN-2026-10-30.md）：授权判定与待确认动作，
     // 集成测试既走 HTTP，也直接断言判定表与 /确认 回放。
     canActOn, canReadAcrossSessions, ownerDirectiveFreshFor, controlTierCfg,
@@ -252,8 +268,15 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     hashActionArgs, createPendingAction, isHighRiskOwnerAction, describePendingAction,
     voiceCfg, voiceLibrary, resolveSimulationVoicePath, resolveVoicePathForOperator,
     voiceBudgetCheck, sendVoiceFile, sendVoiceForConversation, assertOutboundAuditOk,
-    setMode(value) { currentMode = value; },
+    setMode(value) { currentMode = value; inboundModeReady = true; },
+    setModePending() { inboundModeReady = false; },
+    checkDsh, isDshReady: () => dshReady, isReplayingInbox: () => replayingInbox,
     setReady(value) { dshReady = value; },
+    setTestHealthyUpstreams() {
+      dshReady = true;
+      dshPolicyIssue = '';
+      Object.assign(snowlumaHealth, { connected: true, accountOnline: true, good: true, lastPacketAt: Date.now() });
+    },
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
     setSnowlumaConnected(value) { snowlumaHealth.connected = value === true; },
     setInnerLife(value) { innerLife = value; },
@@ -270,7 +293,6 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const context = vm.createContext({
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
-    // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
     // 固定桩掉：测试不应该真去 netstat 宿主机。
     execFileSync: () => '',
     // GIF 压缩会真实调用 python；测试里注入真实 spawnSync，缺 Pillow 的环境会自行跳过。
@@ -278,16 +300,16 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // uptime 供 /api/live/snapshot 组装展示字段；夹具给一个固定值，断言不依赖真实时钟。
-    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: {}, uptime: () => 1234, exit: (code) => { throw new Error('unexpected exit ' + code); } },
+    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: guarded ? { QQ_BRIDGE_GUARDED: '1' } : {}, uptime: () => 1234, exit: (code) => { throw new Error('unexpected exit ' + code); } },
     // 挂上原始回调：测试需要确定性地触发一次已排队的定时器（不等真实 60s~90min）。
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.__fixtureCallback = fn; timers.add(timer); return timer; },
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
     NodeApiClient: class { constructor() { return api; } },
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
-    discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
+    discoverDshLaunchToken: () => '', workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...imageLib, ...corePixelStickers, ...coreSceneStickers, ...coreMoodVoice, ...coreLifeShare, ...stateAcl, ...presetPrompt, ...quietHours, ...roleCard,
-    ...coreDb, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreConfigStore, ...coreStateFile, ...coreLogger,
+    ...supervisor, ...reminderStorage, ...coreDb, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreConfigStore, ...coreStateFile, ...coreLogger,
     ...coreControllerCli,
     ...consoleAuth, ...consolePolicy, ...consoleLive,
     coreAtomicWriteJson: coreStateFile.atomicWriteJson,
@@ -329,7 +351,10 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     deepMergeConfig: coreHealth.deepMerge,
     // ACL 收紧会 spawn icacls 去改**真实**文件系统；测试不该做这件事（同理见下面的
     // cleanupTemp / processAudioVolume 桩）。桩成成功，让 hardenStateDirAcl 走正常分支。
+    areFilesHardened: () => true,
     hardenDir: () => ({ ok: true, detail: 'stub' }),
+    dailyBackup: () => 'fixture-snapshot',
+    snapshotFileStamp: file => file === 'fixture-snapshot' ? 'fixture-stamp' : coreDb.snapshotFileStamp(file),
     // 音量靠 ffmpeg；测试环境不该真跑 ffmpeg（也不该在沙箱里 spawn）。
     // 默认桩成"按倍数记账但不转码"，调用方可用 globals 覆盖来断言真实行为。
     processAudioVolume: async (file, { volume = 1, normalize = false, loudness = 'normal' } = {}) => {
@@ -347,6 +372,13 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
       };
     },
     cleanupTemp: () => {},
+    // Conversation keywords can trigger background schedule and media requests.
+    // Keep them offline unless a test supplies an explicit transport fixture.
+    safeFetch: async () => { throw new Error('offline fixture: no page response'); },
+    safeFetchBuffer: async () => { throw new Error('offline fixture: no media response'); },
+    // Status pages probe the subtitle binary even when no video is requested.
+    probeSubtitleTool: () => ({ ok: false, reason: 'dependency-missing' }),
+    fetchSubtitleTrack: async () => ({ ok: false, reason: 'dependency-missing' }),
     ...globals,
   });
   // Execute the pure model view in the bridge realm. Its plain-object checks
@@ -354,8 +386,15 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const modelViewSource = fs.readFileSync(path.join(root, 'services/social/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
-  const bridge = await context.auditReady;
+  let bridge;
+  try { bridge = await context.auditReady; }
+  catch (error) {
+    for (const timer of timers) clearTimeout(timer);
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    throw error;
+  }
   bridge.setPresets(['standard', 'qq-chat-legacy', 'qq-chat']);
+  bridge.setMode(bridge.getMode());
   bridge.setReady(true);
   // 夹具模拟「SnowLuma 已连接」：否则 outbox 会把消息留在 pending，测试看不到真实发送。
   bridge.setSnowlumaConnected?.(true);

@@ -6,7 +6,7 @@
 //   或目录属于别的账户时，才会用 Start-Process -Verb RunAs 提权重试一次。
 //
 // 设计原则（必须是"零 bug 风险"的那种实用主义）：
-//   1) 失败即降级：拿不到权限就打印一条可复制的命令然后**以 0 退出**，绝不阻断桥接启动。
+//   1) 失败返回非零退出码，避免在保护失败时继续启动。
 //   2) 不消费参数：桥接进程是 `node app/whale.js`，这里绝不能碰 process.argv 的语义。
 //   3) 输出给人看：中文、直白、给出下一步。
 //
@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { hardenDir, hardenFile, isHardened, manualDirCommand } from '../runtime/kernel/state-acl.mjs';
+import { hardenDir, hardenFile, isCredentialName, isBridgeSnapshotName, areFilesHardened, isHardened, manualDirCommand } from '../runtime/kernel/state-acl.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -40,7 +40,7 @@ function sayAlways(msg) { console.log(msg); }
 // state/ 之外的凭据文件：config.json 里是真实的 SnowLuma OneBot accessToken ——
 // 拿到它等于拿到 QQ 账号的收发控制权。它跟 state/ 一样在仓库树里，继承来的 ACE 同样
 // 对 BUILTIN\Users 可读，所以一并收紧。
-const SECRET_FILES = ['config.json']
+const SECRET_FILES = fs.readdirSync(ROOT).filter(isCredentialName)
   .map((name) => path.join(ROOT, name))
   .filter((file) => fs.existsSync(file));
 
@@ -75,6 +75,7 @@ function elevateAndRetry() {
 
 /** 收紧凭据文件；返回仍未收紧的个数。 */
 function hardenSecretFiles() {
+  if (areFilesHardened(SECRET_FILES)) return 0;
   let stillOpen = 0;
   for (const file of SECRET_FILES) {
     const label = path.relative(ROOT, file);
@@ -88,7 +89,16 @@ function hardenSecretFiles() {
 
 // 凭据文件放在所有 state/ 分支之前：这样即使 state/ 已经收紧、脚本原本会提前 exit，
 // 它们也一定会被收一遍。
-hardenSecretFiles();
+// External archives are opt-in only. Never change the ACL of a mixed-use parent directory.
+const archiveIndex = process.argv.indexOf('--backup-dir');
+if (archiveIndex >= 0) {
+  const dir = process.argv[archiveIndex + 1];
+  if (!dir || !path.isAbsolute(dir) || !fs.lstatSync(dir).isDirectory()) throw new Error('需要备份目录的绝对路径');
+  const files = fs.readdirSync(dir).filter(isBridgeSnapshotName);
+  if (!files.length) throw new Error('未找到匹配的数据库快照');
+  SECRET_FILES.push(...files.map(name => path.join(dir, name)));
+}
+if (hardenSecretFiles() > 0 || !areFilesHardened(SECRET_FILES)) process.exit(1);
 
 if (!fs.existsSync(STATE_DIR)) {
   say(`[harden-acl] state/ 还不存在（首次启动时桥接会创建并自行收紧）：${STATE_DIR}`);
@@ -114,8 +124,7 @@ if (result.ok) {
   process.exit(0);
 }
 
-// 失败是**可接受**的：桥接照常启动，只是在控制台「访问与安全」页会显示告警。
-sayAlways(`[harden-acl] ⚠️ 未能收紧（${result.detail}）。桥接仍会正常启动，但这台机器上的其他登录用户可能读到 state/ 里的令牌与聊天记录。`);
+sayAlways(`[harden-acl] ⚠️ 未能收紧（${result.detail}）。守护启动已中止，本机其他用户可能读到 state/ 里的令牌与聊天记录。`);
 sayAlways('[harden-acl] 你可以手动执行下面这几条命令（管理员终端，一次即可）：');
 sayAlways(`             ${manualDirCommand(STATE_DIR)}`);
-process.exit(0);
+process.exit(1);

@@ -80,7 +80,8 @@ DSH/                         ← 工作区根（不是仓库根）
 | `gen-config-schema.mjs` | 从 `config.example.json` 生成 `config.schema.json` | `npm run schema:config` |
 | `gen-console-api.mjs` | 从 `app/whale.js` 抽取控制台路由，生成 golden 清单 | `--check` 已进 `verify` |
 | `demo-console.mjs` | 离线控制台预览（mock 数据，不发请求） | `npm run preview:console` |
-| `harden-acl.mjs` | 收紧 `state/`、`config.json` 的 ACL；任何路径都以 0 退出，绝不阻断启动 | `npm run harden-acl` / `bin/boot.cmd` |
+| `request-restart.mjs` | 请求本目录受守护实例保存状态并退出，等待替换实例绑定控制台 | `bin/reboot.cmd` |
+| `harden-acl.mjs` | 核验并收紧状态、配置和配置副本的权限，失败时中止守护启动 | `npm run harden-acl` / `bin/boot.cmd` |
 | `diagnose-acl.mjs` | 只读盘点被切断 ACL 继承的路径 | `npm run diagnose:acl` |
 | `privacy-scan.mjs` | 按 `privacy-rules.json` + 内置规则扫描真实标识 | `npm run privacy-scan` |
 | `release-check.mjs` | 发布前清单检查 | `npm run release:check` |

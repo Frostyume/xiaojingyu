@@ -19,7 +19,7 @@
 //    `pumpMux` 的 finally 会清掉所有 per-turn Map（否则重连后回复会重复累加）。
 //    所以每条采样一到就 append 到 JSONL 日志，内存只是它的投影。
 //
-// 存储：`state/token-usage.jsonl`，两种行：
+// 存储：`state/token-usage.jsonl`。除累计、明细和淘汰汇总外，保留预算待补记和补记确认。
 //   {"k":"base", t, sid, key, seq, model, provider, b:{cacheMiss,cacheHit,cacheWrite,output,reasoning}}
 //   {"k":"turn", t, sid, key, seq, turn, step, retry, model, provider, b:{...}}
 // 行数超过上限时按内存态重写（自动去重 + 丢弃被覆盖的旧采样）。
@@ -36,6 +36,77 @@ import {
   ratesAt,
   totalTokensOf
 } from './model-prices.js';
+
+function budgetSample({ sid, t, key, turn, step, retry, seq, model, provider, b, budget }, repair) {
+  return { sessionId: sid, t, key, turn, step, retry, seq, model, provider,
+    buckets: { ...b }, cost: budget.cost, tier: budget.tier,
+    repairOf: repair ? budget.previous ?? null : undefined };
+}
+
+const hasBudget = row => row.budget !== undefined || (typeof row.k === 'string' && row.k.startsWith('budget-'));
+const isCount = n => Number.isSafeInteger(n) && n >= 0;
+const validBuckets = b => ['cacheMiss', 'cacheHit', 'cacheWrite', 'output'].every(k => isCount(b?.[k]))
+  && (b.reasoning === undefined || isCount(b.reasoning)) && isCount(totalTokensOf(b));
+
+function replayBudget(row, pending, receipts) {
+  const { sid, turn, step, retry, budget } = row;
+  if (typeof sid !== 'string' || !sid || ![turn, step, retry].every(isCount)) return false;
+  const sk = sampleKeyOf(sid, turn, step, retry);
+  if (row.k === 'budget-saved') {
+    if (Object.keys(row).some(k => !['k', 'sid', 'turn', 'step', 'retry'].includes(k))) return false;
+    receipts?.set(sk, pending.get(sk));
+    pending.delete(sk);
+    return true;
+  }
+  if (!['turn', 'budget-pending'].includes(row.k) || !Number.isSafeInteger(row.t) || row.t < 1
+      || !Number.isFinite(row.seq) || ![row.key, row.model, row.provider].every(v => v == null || typeof v === 'string')
+      || !validBuckets(row.b) || !(totalTokensOf(row.b) > 0)) return false;
+  const prior = pending.get(sk);
+  if (prior && prior.seq >= 0 && prior.seq >= row.seq) return false;
+  if (row.k === 'turn' && budget === 'saved') {
+    receipts?.set(sk, row);
+    pending.delete(sk);
+    return true;
+  }
+  if (!budget || !Number.isFinite(budget.cost) || budget.cost < 0 || !['peak', 'off'].includes(budget.tier)) return false;
+  const old = budget.previous;
+  if (old !== undefined && (!old || !Number.isSafeInteger(old.at) || old.at < 1
+      || (old.key != null && typeof old.key !== 'string') || !isCount(old.input) || !isCount(old.output))) return false;
+  receipts?.delete(sk);
+  pending.set(sk, row);
+  return true;
+}
+
+// No ledger creation, append, compaction or retry while inspecting an isolated copy.
+export function inspectUsageJournal(raw, compare) {
+  const pending = new Map(), receipts = new Map();
+  const result = { confirmedReceipts: 0, unverifiedReceipts: 0, pendingBudget: 0, invalidBudget: 0, droppedLines: 0,
+    missingCharges: 0, matched: 0, replacements: 0, conflicts: 0 };
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    let row;
+    try { row = JSON.parse(line); }
+    catch { result.droppedLines++; continue; }
+    if (row && hasBudget(row)) {
+      if (!replayBudget(row, pending, receipts)) result.invalidBudget++;
+    } else if (!row || !['base', 'turn', 'evict'].includes(row.k) || typeof row.sid !== 'string' || !row.sid
+        || !validBuckets(row.b) || (row.k === 'turn' && ![row.turn, row.step, row.retry ?? 0].every(isCount))) {
+      result.droppedLines++;
+    } else if (receipts.size && row.k === 'turn') {
+      // A subsequent ordinary sample supersedes this receipt. It may be a
+      // display-only snapshot, so it cannot certify any charge on its own.
+      const sk = sampleKeyOf(row.sid, row.turn, row.step, row.retry ?? 0);
+      if (row.seq > receipts.get(sk)?.seq) receipts.delete(sk);
+    }
+  }
+  for (const row of receipts.values()) {
+    if (row && compare(budgetSample(row, true)) === 'matched') result.confirmedReceipts++;
+    else result.unverifiedReceipts++;
+  }
+  result.pendingBudget = pending.size;
+  for (const row of pending.values()) result[compare(budgetSample(row, true))]++;
+  return result;
+}
 
 /** 采样键：同一回合同一步骤同一次重试只保留一条（后到覆盖先到）。 */
 function sampleKeyOf(sessionId, turn, step, retry) {
@@ -104,6 +175,7 @@ export function createTokenLedger({
   log = () => {},
   priceTable = DEFAULT_PRICE_TABLE,
   resolveKey,
+  onSample,
   maxLines = 20000,
   now = () => Date.now()
 } = {}) {
@@ -115,6 +187,15 @@ export function createTokenLedger({
   const samples = new Map();
   /** sessionId -> { turn, step, retry, seq }：重试轴，用于区分同一步骤的多次计费请求 */
   const retryAxis = new Map();
+  // A reconnect window may begin after a retry marker. The per-session
+  // cursor alone cannot identify attempts in earlier turns after restart.
+  const savedRetries = new Map();
+  function indexRetry(sample) {
+    if (!(sample.retry > 0) || sample.seq < 0) return;
+    const key = sampleKeyOf(sample.sessionId, sample.turn, sample.step, 0);
+    const last = savedRetries.get(key);
+    if (!last || last.seq <= sample.seq) savedRetries.set(key, sample);
+  }
   /** sessionId -> 最近一次见到的会话 key（会话退役后仍可归属到原 QQ 会话） */
   const sessionKeys = new Map();
   /** sessionId -> 被淘汰（只剩累计值、无法再拆到某一轮）的采样汇总 */
@@ -124,9 +205,45 @@ export function createTokenLedger({
   const sessionSeen = new Map();
   /** 落盘行数（含被覆盖的旧采样），用于决定何时压缩 */
   let journalLines = 0;
+  let compactAfter = maxLines;
   let lastIngestAt = 0;
   let lastCompactedAt = 0;
   let droppedLines = 0;
+  let needsNewline = false;
+
+  // Folded samples and their daily budget are separate stores. Keep only
+  // failed writes, including the original quote, across restart and eviction.
+  const pendingBudget = new Map();
+  let journalDirty = false;
+  let unreadable = false;
+  let invalidBudget = 0;
+
+  function recordBudget(row, repair = false) {
+    try { return onSample(budgetSample(row, repair)) === true; }
+    catch { return false; }
+  }
+
+  // A single sweep is bounded. Rotate failed rows to avoid starving other
+  // sessions if one database entry remains inconsistent.
+  function retryBudget(canWrite = null) {
+    if (invalidBudget) return;
+    const limit = onSample ? Math.min(pendingBudget.size, 16) : 0;
+    const started = Date.now();
+    for (let i = 0; i < limit; i++) {
+      if (i && Date.now() - started > 100) break;
+      if (canWrite && !canWrite()) return;
+      const [sk, row] = pendingBudget.entries().next().value;
+      pendingBudget.delete(sk);
+      if (!recordBudget(row, true)) {
+        pendingBudget.set(sk, row);
+        continue;
+      }
+      const { sid, turn, step, retry } = row;
+      if (canWrite && !canWrite()) return;
+      appendLine({ k: 'budget-saved', sid, turn, step, retry });
+    }
+    if (journalDirty && (!canWrite || canWrite())) compact();
+  }
 
   function keyOf(sessionId) {
     let key;
@@ -146,6 +263,10 @@ export function createTokenLedger({
   function applyRecord(record, { fromDisk }) {
     if (!record || typeof record !== 'object') return false;
     const sid = record.sid;
+    if (hasBudget(record)) {
+      if (!replayBudget(record, pendingBudget)) invalidBudget++;
+      if (record.k !== 'turn') return true;
+    }
     if (typeof sid !== 'string' || !sid) return false;
     if (record.key) sessionKeys.set(sid, record.key);
     const seq = Number.isFinite(Number(record.seq)) ? Number(record.seq) : -1;
@@ -167,8 +288,19 @@ export function createTokenLedger({
         },
         estimated: record.estimated === true,
         dropped: Number(record.dropped) || 0,
-        maxSeq: Number.isFinite(Number(record.maxSeq)) ? Number(record.maxSeq) : -1
+        maxSeq: Number.isFinite(Number(record.maxSeq)) ? Number(record.maxSeq) : -1,
+        olderMaxSeq: Number.isSafeInteger(record.olderMaxSeq) ? record.olderMaxSeq : Number(record.maxSeq ?? -1),
+        recent: new Map()
       });
+      if (Array.isArray(record.recent)) {
+        for (const row of record.recent) {
+          if (row && [row.turn, row.step, row.retry, row.seq].every(x => Number.isSafeInteger(x) && x >= 0)
+              && Number.isFinite(row.cost) && row.cost >= 0 && ['peak', 'off'].includes(row.tier)
+              && Object.keys(ZERO_BUCKETS).every(k => Number.isSafeInteger(row.b?.[k]) && row.b[k] >= 0)) {
+            rememberEviction(evicted.get(sid), row);
+          }
+        }
+      }
       if (t > (sessionSeen.get(sid) ?? 0)) sessionSeen.set(sid, t);
       return true;
     }
@@ -200,6 +332,7 @@ export function createTokenLedger({
       // 相等 seq 只可能是同一条事件的重放（重连时 snapshot 会重发），
       // 若放行「相等 seq 覆盖」，旧快照就能把新数据改小 —— 花费会凭空缩水。
       if (prev && seq >= 0 && prev.seq >= seq) return false;
+      if (!acceptEvictedUpdate(sid, sk, seq)) return false;
       samples.set(sk, {
         sessionId: sid,
         key: record.key,
@@ -212,6 +345,7 @@ export function createTokenLedger({
         provider: record.provider,
         buckets
       });
+      indexRetry(samples.get(sk));
       const axis = retryAxis.get(sid);
       if (!axis || axis.seq <= seq) retryAxis.set(sid, { turn, step, retry, seq });
       if (t > (sessionSeen.get(sid) ?? 0)) sessionSeen.set(sid, t);
@@ -224,6 +358,7 @@ export function createTokenLedger({
     baselines.clear();
     samples.clear();
     retryAxis.clear();
+    savedRetries.clear();
     sessionKeys.clear();
     sessionSeen.clear();
     journalLines = 0;
@@ -231,9 +366,12 @@ export function createTokenLedger({
     let raw;
     try {
       raw = fs.readFileSync(file, 'utf8');
-    } catch {
-      return; // 首次运行：文件还不存在
+    } catch (error) {
+      unreadable = error?.code !== 'ENOENT';
+      if (unreadable) log('用量账本无法读取，已暂停写入');
+      return;
     }
+    needsNewline = raw.length > 0 && !raw.endsWith('\n');
     const lines = raw.split('\n');
     for (const line of lines) {
       if (!line) continue;
@@ -256,13 +394,17 @@ export function createTokenLedger({
 
   // ── 落盘 ────────────────────────────────────────────────────────────────
   function appendLine(record) {
+    if (unreadable) { journalDirty = true; return false; }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8');
+      fs.appendFileSync(file, (needsNewline ? '\n' : '') + JSON.stringify(record) + '\n', 'utf8');
+      needsNewline = false;
       journalLines += 1;
       return true;
     } catch (error) {
-      log('token 账本：写入失败', error?.message ?? error);
+      journalDirty = true;
+      needsNewline = true;
+      log('token 账本：写入失败，明细尚未同步到磁盘');
       return false;
     }
   }
@@ -270,7 +412,26 @@ export function createTokenLedger({
   /**
    * 把内存态整体重写回磁盘：顺带丢掉被覆盖的旧采样，控制文件体积。
    */
+  function replaceJournal(contents) {
+    const tmp = file + '.' + process.pid + '.' + Math.random().toString(16).slice(2) + '.tmp';
+    let created = false;
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      created = true;
+      try { fs.writeFileSync(fd, contents, 'utf8'); }
+      finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, file);
+      created = false;
+    } finally {
+      if (created) {
+        try { fs.unlinkSync(tmp); } catch { log('用量账本临时文件清理未完成'); }
+      }
+    }
+  }
+
   function compact() {
+    if (unreadable || invalidBudget) return false;
     const out = [];
     for (const base of baselines.values()) {
       out.push({
@@ -285,30 +446,32 @@ export function createTokenLedger({
         model: s.model, provider: s.provider, b: s.buckets
       });
     }
+    for (const row of pendingBudget.values()) out.push({ ...row, k: 'budget-pending' });
     for (const e of evicted.values()) {
       out.push({
         k: 'evict', t: sessionSeen.get(e.sessionId) ?? 0, sid: e.sessionId, key: e.key,
         b: e.buckets, cost: e.cost, peak: e.byTier.peak, off: e.byTier.off,
+        olderMaxSeq: e.olderMaxSeq, recent: [...e.recent.values()],
         estimated: e.estimated, dropped: e.dropped, maxSeq: Number(e.maxSeq) >= 0 ? Number(e.maxSeq) : -1
       });
     }
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
-      fs.writeFileSync(tmp, out.map((r) => `${JSON.stringify(r)}\n`).join(''), { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, file);
+      replaceJournal(out.map(r => JSON.stringify(r) + '\n').join(''));
       journalLines = out.length;
+      compactAfter = Math.max(maxLines, journalLines + Math.floor(maxLines / 10));
+      journalDirty = false;
+      needsNewline = false;
       evictedDirty = false;
       lastCompactedAt = now();
       return true;
     } catch (error) {
-      log('token 账本：压缩失败', error?.message ?? error);
+      log('token 账本：压缩失败，请检查用量文件');
       return false;
     }
   }
 
   /**
-   * 淘汰最旧的逐轮采样，把内存与磁盘都压在 maxLines 条以内。
+   * 逐轮明细上限为 maxLines。会话汇总和仍未记入预算的凭据另外保留。
    *
    * 为什么必须有淘汰：`compact()` 只是把内存态「重写」一遍 —— 如果内存本身无限增长，
    * 那么一旦条数越过上限，**之后每一条采样**都会触发一次整文件同步重写（多 MB 的
@@ -319,12 +482,18 @@ export function createTokenLedger({
    * 把它归进「未逐轮归属」。这样即使某个会话还没有投影基线，总量也依然精确。
    */
   function evictOldestSamples() {
-    const overflow = samples.size - maxLines;
-    if (overflow <= 0) return 0;
+    if (samples.size <= maxLines) return 0;
+    // Make space for a batch instead of rewriting the entire journal on
+    // every event once the detail limit is reached.
+    const overflow = samples.size - maxLines + Math.floor(maxLines / 10);
     const ordered = [...samples.entries()].sort((a, b) => a[1].t - b[1].t);
     for (let i = 0; i < overflow; i += 1) {
       const [sampleId, sample] = ordered[i];
       samples.delete(sampleId);
+      if (sample.retry > 0) {
+        const key = sampleKeyOf(sample.sessionId, sample.turn, sample.step, 0);
+        if (savedRetries.get(key) === sample) savedRetries.delete(key);
+      }
       const acc = evicted.get(sample.sessionId) ?? {
         sessionId: sample.sessionId,
         key: sample.key,
@@ -333,9 +502,7 @@ export function createTokenLedger({
         byTier: { peak: 0, off: 0 },
         estimated: false,
         dropped: 0,
-        // 被淘汰采样里最大的 seq：一旦更新的投影基线覆盖到它，这些桶就已经包含在
-        // 基线里了，再相加就是重复计费（见 evictionCovered()）。
-        maxSeq: -1
+        olderMaxSeq: -1, recent: new Map(), maxSeq: -1
       };
       acc.buckets = addBuckets(acc.buckets, sample.buckets);
       const sampleSeq = Number(sample.seq);
@@ -343,6 +510,10 @@ export function createTokenLedger({
         acc.maxSeq = Math.max(Number(acc.maxSeq) >= 0 ? Number(acc.maxSeq) : -1, sampleSeq);
       }
       const p = priceUsage(sample.buckets, { model: sample.model, at: sample.t || now(), table: priceTable });
+      if (Number.isSafeInteger(sample.seq) && sample.seq >= 0) {
+        rememberEviction(acc, { turn: sample.turn, step: sample.step, retry: sample.retry, seq: sample.seq,
+          b: sample.buckets, cost: p.cost.total, tier: p.rates.tier });
+      }
       acc.cost += p.cost.total;
       acc.byTier[p.rates.tier] += p.cost.total;
       acc.estimated ||= p.rates.estimated;
@@ -354,24 +525,70 @@ export function createTokenLedger({
     return overflow;
   }
 
-  /**
-   * 被淘汰的累计桶是否已经被更**新的投影基线**整块覆盖。
-   *
-   * 为什么必须判断：基线（session/follow 快照的 tokenUsage）本身就是"整条会话日志"的
-   * 权威累计，包含 seq <= asOfSeq 的全部事件；而淘汰桶没有 seq，旧代码无条件把它和基线
-   * 相加 —— 一旦重连后拿到的基线覆盖了被淘汰的采样，这部分 token 与花费就被算了两遍
-   * （实测 +33%，且只有 reset() 能清掉）。
-   */
-  function evictionCovered(entry) {
-    if (!entry) return false;
+  // Retain the identity and amounts for the last follow window (the DSH
+  // clients request 200 records). Older entries stay in the aggregate. A
+  // maximum sequence alone cannot tell a replay from an out-of-order gap.
+  const replayWindow = 200;
+
+  function rememberEviction(entry, row) {
+    const sk = sampleKeyOf(entry.sessionId, row.turn, row.step, row.retry);
+    entry.recent.set(sk, row);
+    indexRetry({ ...row, sessionId: entry.sessionId });
+    if (entry.recent.size <= replayWindow) return;
+    let oldest;
+    for (const item of entry.recent.values()) if (!oldest || item.seq < oldest.seq) oldest = item;
+    const { sessionId } = entry;
+    entry.recent.delete(sampleKeyOf(sessionId, oldest.turn, oldest.step, oldest.retry));
+    entry.olderMaxSeq = Math.max(entry.olderMaxSeq, oldest.seq);
+    const retryKey = sampleKeyOf(sessionId, oldest.turn, oldest.step, 0);
+    if (savedRetries.get(retryKey)?.seq === oldest.seq) savedRetries.delete(retryKey);
+  }
+
+  function adjustUsage(entry, row, sign) {
+    for (const name of Object.keys(ZERO_BUCKETS)) {
+      entry.buckets[name] = Math.max(0, entry.buckets[name] + sign * row.b[name]);
+    }
+    entry.cost = Math.max(0, entry.cost + sign * row.cost);
+    entry.byTier[row.tier] = Math.max(0, entry.byTier[row.tier] + sign * row.cost);
+  }
+
+  // Apply the same replacement when folding an append after a prior compact.
+  function acceptEvictedUpdate(sid, sk, seq) {
+    const entry = evicted.get(sid);
+    const previous = entry?.recent.get(sk);
+    if (!previous) return true;
+    if (seq <= previous.seq) return false;
+    adjustUsage(entry, previous, -1);
+    entry.recent.delete(sk);
+    entry.dropped--;
+    if (!entry.dropped) evicted.delete(sid);
+    else if (previous.seq === entry.maxSeq) {
+      entry.maxSeq = Math.max(entry.olderMaxSeq, ...Array.from(entry.recent.values(), r => r.seq));
+    }
+    return true;
+  }
+
+  // A moving baseline may cover only part of the aggregate. If the old
+  // prefix is covered, sum just the newer tail. Otherwise keep the prefix
+  // and subtract any known covered tail records.
+  function uncoveredUsage(entry) {
+    if (!entry) return null;
     const base = baselines.get(entry.sessionId);
-    const maxSeq = Number(entry.maxSeq);
-    if (!base || !Number.isFinite(maxSeq) || maxSeq < 0) return false;
-    return Number(base.seq) >= maxSeq;
+    if (!base || entry.maxSeq < 0) return entry;
+    if (base.seq >= entry.maxSeq) return null;
+    const covered = entry.olderMaxSeq <= base.seq;
+    const result = covered
+      ? { buckets: { ...ZERO_BUCKETS }, cost: 0, byTier: { peak: 0, off: 0 }, estimated: entry.estimated }
+      : { ...entry, buckets: { ...entry.buckets }, byTier: { ...entry.byTier } };
+    for (const row of entry.recent.values()) {
+      if (covered && row.seq > base.seq) adjustUsage(result, row, 1);
+      if (!covered && row.seq <= base.seq) adjustUsage(result, row, -1);
+    }
+    return result;
   }
 
   function maybeCompact() {
-    if (journalLines <= maxLines && samples.size <= maxLines && !evictedDirty) return;
+    if (journalLines <= compactAfter && samples.size <= maxLines && !evictedDirty) return;
     const dropped = evictOldestSamples();
     if (dropped > 0) log(`token 账本：逐轮明细超过 ${maxLines} 条，已淘汰最旧的 ${dropped} 条（累计总量不受影响）`);
     compact();
@@ -390,21 +607,24 @@ export function createTokenLedger({
    * @param {string} [args.provider]
    * @returns {boolean} 是否产生了新的账本记录
    */
-  function ingestEvent({ sessionId, event, origin = 'live', at, model, provider } = {}) {
+  function ingestEvent({ sessionId, event, origin = 'live', at, model, provider, snapshotAxis } = {}) {
     if (typeof sessionId !== 'string' || !sessionId || !event || typeof event !== 'object') return false;
     // 时间优先取事件自带的 `time`（Unix 毫秒，由 DSH 写入），它决定峰谷档位；
     // 取不到才回落到「收到时间」，避免机器时钟/重放顺序影响计价。
-    const t = Number.isFinite(Number(at)) ? Number(at)
-      : (Number.isFinite(Number(event.time)) ? Number(event.time) : now());
+    const eventTime = Number(at ?? event.time);
+    const timed = Number.isFinite(eventTime) && eventTime > 0;
+    const t = timed ? eventTime : now();
     const seq = Number.isFinite(Number(event.seq)) ? Number(event.seq) : -1;
-    const eventModel = model ?? event.data?.model ?? event.data?.usage?.model;
-    const eventProvider = provider ?? event.data?.provider;
+    const eventModel = event.data?.usage?.model ?? event.data?.model ?? model;
+    const coord = value => value != null && String(value).trim() && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    const eventProvider = event.data?.provider ?? provider;
 
     if (event.type === 'llm/retry-started') {
-      const turn = Number(event.data?.turn);
-      const step = Number(event.data?.step);
+      const turn = coord(event.data?.turn);
+      const step = coord(event.data?.step);
       if (!Number.isFinite(turn) || !Number.isFinite(step)) return false;
-      const retry = Number.isFinite(Number(event.data?.retry)) ? Number(event.data.retry) : 1;
+      const retry = coord(event.data?.retry) ?? 1;
+      snapshotAxis?.set(sessionId, { turn, step, retry, seq });
       const axis = retryAxis.get(sessionId);
       if (axis && axis.seq > seq) return false;
       retryAxis.set(sessionId, { turn, step, retry, seq });
@@ -414,18 +634,23 @@ export function createTokenLedger({
     if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return false;
     const raw = usageOfEvent(event);
     if (!raw) return false;
-    const turn = Number(event.data?.turn);
-    const step = Number(event.data?.step);
+    const turn = coord(event.data?.turn);
+    const step = coord(event.data?.step);
     if (!Number.isFinite(turn) || !Number.isFinite(step)) return false;
-    const axis = retryAxis.get(sessionId);
-    const retry = axis && axis.turn === turn && axis.step === step ? axis.retry : 0;
+    const axis = snapshotAxis?.get(sessionId) ?? retryAxis.get(sessionId);
+    const inAttempt = axis && axis.turn === turn && axis.step === step && (seq < 0 || axis.seq <= seq);
+    const saved = savedRetries.get(sampleKeyOf(sessionId, turn, step, 0));
+    const explicit = coord(event.data?.retry);
+    if (explicit == null && !inAttempt && saved && seq >= 0 && seq <= saved.seq) return false;
+    const retry = explicit ?? (inAttempt ? axis.retry : saved?.retry ?? 0);
     const buckets = normalizeUsage(raw);
     if (totalTokensOf(buckets) === 0) return false;
 
     const key = keyOf(sessionId);
     const sk = sampleKeyOf(sessionId, turn, step, retry);
     const prev = samples.get(sk);
-    if (prev && seq >= 0 && prev.seq >= seq) return false;
+    if (prev && prev.seq >= 0 && prev.seq >= seq) return false;
+    if (!acceptEvictedUpdate(sessionId, sk, seq)) return false;
 
     const record = {
       k: 'turn', t, sid: sessionId, key, seq,
@@ -439,7 +664,27 @@ export function createTokenLedger({
       model: record.model, provider: record.provider, buckets
     });
     if (t > (sessionSeen.get(sessionId) ?? 0)) sessionSeen.set(sessionId, t);
+    indexRetry(samples.get(sk));
     lastIngestAt = now();
+    // The usage event may be replayed with the same seq. Record a failed
+    // projection on its own turn line so a duplicate can repair it without
+    // being ingested again. Undated history has no reliable billing day.
+    if (onSample && (origin !== 'snapshot' || timed)) {
+      const quote = priceUsage(buckets, { model: record.model, at: t, table: priceTable });
+      record.budget = { cost: quote.cost.total, tier: quote.rates.tier };
+      if (recordBudget(record)) {
+        if (pendingBudget.delete(sk)) record.budget = 'saved';
+        else delete record.budget;
+      } else {
+        const previous = pendingBudget.get(sk);
+        // Consecutive failed corrections still refer to the last saved charge.
+        if (previous) record.budget.previous = previous.budget.previous;
+        else if (prev) record.budget.previous = {
+          at: prev.t, key: prev.key, input: totalTokensOf(prev.buckets) - prev.buckets.output, output: prev.buckets.output
+        };
+        pendingBudget.set(sk, record);
+      }
+    }
     appendLine(record);
     maybeCompact();
     return true;
@@ -482,13 +727,20 @@ export function createTokenLedger({
   }
 
   /** 摄入 snapshot 的全部历史记录（逐轮明细回填）。 */
-  function ingestSnapshotRecords({ sessionId, records, at } = {}) {
+  function ingestSnapshotRecords({ sessionId, records, at, model, provider } = {}) {
+    retryBudget();
     if (!Array.isArray(records)) return 0;
     let n = 0;
+    // An older snapshot can contain multiple retries before the latest live marker.
+    const snapshotAxis = new Map();
     for (const entry of records) {
       const event = entry?.type === 'event' ? entry.event : entry;
       if (!event || typeof event !== 'object') continue;
-      if (ingestEvent({ sessionId, event, origin: 'snapshot', at })) n += 1;
+      if (event.type === 'model/selection') {
+        model = event.data?.model ?? model;
+        provider = event.data?.provider ?? provider;
+      }
+      if (ingestEvent({ sessionId, event, origin: 'snapshot', at, model, provider, snapshotAxis })) n += 1;
     }
     return n;
   }
@@ -588,8 +840,7 @@ export function createTokenLedger({
     for (const sid of sessionIds) {
       const base = baselines.get(sid);
       const entry = index.get(sid) ?? null;
-      const rawGone = evicted.get(sid) ?? null;
-      const gone = evictionCovered(rawGone) ? null : rawGone;
+      const gone = uncoveredUsage(evicted.get(sid));
       const liveBuckets = entry?.liveBuckets ?? { ...ZERO_BUCKETS };
       const cumulative = addBuckets(base?.buckets ?? ZERO_BUCKETS, gone?.buckets ?? ZERO_BUCKETS);
       const total = addBuckets(cumulative, liveBuckets);
@@ -790,8 +1041,9 @@ export function createTokenLedger({
     // 非 live 采样绝不能计入：基线已经包含了它的历史，再算一次就是重复计费，offChartCost 会凭空变大。
     let ledgerCost = 0;
     let ledgerBuckets = { ...ZERO_BUCKETS };
-    for (const e of evicted.values()) {
-      if (evictionCovered(e)) continue; // 已被投影基线覆盖：再加一次就是重复计费
+    for (const row of evicted.values()) {
+      const e = uncoveredUsage(row);
+      if (!e) continue;
       ledgerCost += Number(e.cost) || 0;
       ledgerBuckets = addBuckets(ledgerBuckets, e.buckets);
     }
@@ -899,12 +1151,27 @@ export function createTokenLedger({
     return out;
   }
 
+  // Either a confirmed SQL charge or a persisted retry is sufficient to exit.
+  function hasVolatileBudget() {
+    return pendingBudget.size > 0 && journalDirty;
+  }
+
+  function flushBudget(canWrite) {
+    if (hasVolatileBudget()) retryBudget(canWrite);
+    return !hasVolatileBudget();
+  }
+
+  function budgetStatus() {
+    return { pendingBudget: pendingBudget.size, invalidBudget, journalDirty, unreadable };
+  }
+
   function stats() {
     return {
       file,
       journalLines,
       maxLines,
       droppedLines,
+      ...budgetStatus(),
       sessions: new Set([...baselines.keys(), ...sessionSeen.keys()]).size,
       baselines: baselines.size,
       samples: samples.size,
@@ -916,9 +1183,20 @@ export function createTokenLedger({
 
   /** 清空账本（控制台手动重置）。 */
   function reset() {
+    // Clearing display history must not destroy the only pending budget proof.
+    if (unreadable || invalidBudget || pendingBudget.size) return false;
+    try {
+      replaceJournal('');
+    } catch {
+      log('token 账本：重置失败，已保留原记录');
+      return false;
+    }
+    needsNewline = false;
+    journalDirty = false;
     baselines.clear();
     samples.clear();
     retryAxis.clear();
+    savedRetries.clear();
     sessionKeys.clear();
     sessionSeen.clear();
     // 被淘汰采样汇总是「权威累计」的一部分：漏清它，控制台点完重置仍会报出旧花费，
@@ -930,18 +1208,19 @@ export function createTokenLedger({
     droppedLines = 0;
     lastCompactedAt = 0;
     journalLines = 0;
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, '', { encoding: 'utf8', mode: 0o600 });
-    } catch (error) {
-      log('token 账本：重置失败', error?.message ?? error);
-    }
+    compactAfter = maxLines;
     lastIngestAt = 0;
+    return true;
   }
 
   load();
+  retryBudget();
 
   return {
+    budgetStatus,
+    hasVolatileBudget,
+    flushBudget,
+    retryBudget,
     ingestEvent,
     ingestBaseline,
     ingestSnapshotRecords,

@@ -360,7 +360,7 @@ export function normalizePendingLifeShare(raw) {
   const createdAt = Number(raw.createdAt) || 0;
   const expiresAt = Number(raw.expiresAt) || 0;
   if (!text || !scene || !target) return null;
-  if (!(createdAt > 0) || !(expiresAt > createdAt)) return null;
+  if (!(createdAt > 0) || !(expiresAt > createdAt) || !Number.isFinite(expiresAt)) return null;
   const sceneFile = /^[A-Za-z0-9._-]+\.png$/.test(String(raw.sceneFile ?? '')) ? String(raw.sceneFile) : '';
   return {
     text,
@@ -368,6 +368,18 @@ export function normalizePendingLifeShare(raw) {
     style: normalizeStickerStyle(raw.style),
     sceneLabel: String(raw.sceneLabel ?? '').slice(0, 20),
     sceneFile,
+    ...(typeof raw.sceneDigest === 'string' && /^[0-9a-f]{64}$/.test(raw.sceneDigest) && sceneFile
+      ? { sceneDigest: raw.sceneDigest }
+      : Object.hasOwn(raw, 'sceneDigest') ? { assetInvalid: true } : {}),
+    ...(raw.assetInvalid === true ? { assetInvalid: true } : {}),
+    ...(raw.previewPending === true ? { previewPending: true } : {}),
+    ...(Object.hasOwn(raw, 'messageId') ? { messageId: raw.messageId } : {}),
+    ...(Object.hasOwn(raw, 'previewVisibility') ? { previewVisibility: raw.previewVisibility } : {}),
+    ...(Object.hasOwn(raw, 'delivery') ? {
+      delivery: typeof raw.delivery?.id === 'string' && raw.delivery.id && Number.isFinite(raw.delivery.startedAt)
+        ? { id: raw.delivery.id, startedAt: raw.delivery.startedAt }
+        : { invalid: true }
+    } : {}),
     target,
     targetKind: lifeShareTargetKind(target),
     createdAt,

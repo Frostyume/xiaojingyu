@@ -14,6 +14,7 @@
 // 与 AI 用的工具完全同一条路径（避免 CLI 成为绕过闸门的后门）。
 // `--direct` 可绕过桥接直连 SnowLuma，仅用于桥接没启动时的应急排查。
 import fs from 'node:fs';
+import { Outbox } from '../runtime/kernel/outbox.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -87,7 +88,8 @@ const fail = (msg, code = 1) => { console.error(`❌ ${msg}`); process.exit(code
 
 // ── OneBot 直连（用于 list/status/check 的只读查询；发送默认走桥接） ─────────
 async function onebot(action, params = {}, { timeoutMs = 15000 } = {}) {
-  const res = await fetch(`${httpUrl}/${action}`, {
+  const url = `${httpUrl}/${action}`;
+  const options = {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -95,7 +97,9 @@ async function onebot(action, params = {}, { timeoutMs = 15000 } = {}) {
     },
     body: JSON.stringify(params),
     signal: AbortSignal.timeout(timeoutMs)
-  });
+  };
+  if (action === 'send_private_msg' || action === 'send_group_msg') return postVoice(url, options, true);
+  const res = await fetch(url, options);
   if (res.status === 426) {
     throw new Error(`HTTP 426：httpUrl 指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl（当前 ${httpUrl}）`);
   }
@@ -107,17 +111,48 @@ async function onebot(action, params = {}, { timeoutMs = 15000 } = {}) {
   return body.data;
 }
 
+// A voice send cannot be replayed safely. Read-only calls and previews
+// use the normal query path and never count as a confirmed delivery.
+async function postVoice(url, options, direct) {
+  const unresolved = () => Object.assign(new Error('语音投递结果待核对，请先查看 QQ 聊天记录，勿重复发送'), { deliveryPending: true });
+  let res, body;
+  try {
+    res = await fetch(url, { ...options, redirect: 'manual' });
+    body = await res.json();
+  } catch { throw unresolved(); }
+  if (res.redirected || (res.status >= 300 && res.status < 400) || res.status === 408 || res.status === 504) {
+    throw unresolved();
+  }
+  if (direct) {
+    if (Outbox.isExplicitRejection(body)) throw new Error('网关拒绝发送语音，返回码 ' + body.retcode);
+    if (!res.ok || body?.status !== 'ok' || body.retcode !== 0) throw unresolved();
+  } else {
+    if (res.status >= 500 || body?.deliveryPending || body?.uncertain || body?.queued || body?.dryRun) throw unresolved();
+    if (body?.ok === false && body.messageId == null && !(body.sent > 0)) {
+      throw new Error(body.error || '桥接拒绝发送语音');
+    }
+    if (!res.ok || body?.ok !== true || body.failed) throw unresolved();
+  }
+  const id = direct ? body.data?.message_id : body.messageId;
+  if ((typeof id !== 'string' && !Number.isSafeInteger(id)) || !/^-?[1-9]\d*$/.test(String(id))) throw unresolved();
+  return direct ? body.data : body;
+}
+
 async function bridgeApi(pathname, init = {}) {
   const headers = {
     'content-type': 'application/json',
     ...(consoleToken ? { 'x-console-token': consoleToken } : {}),
     ...(init.headers ?? {})
   };
-  const res = await fetch(`http://127.0.0.1:${consolePort}${pathname}`, {
+  const url = `http://127.0.0.1:${consolePort}${pathname}`;
+  const options = {
     ...init,
     headers,
     signal: AbortSignal.timeout(init.timeoutMs ?? 60000)
-  });
+  };
+  const voice = pathname === '/api/voice/send';
+  if (voice && JSON.parse(init.body).dryRun !== true) return postVoice(url, options, false);
+  const res = await fetch(url, voice ? { ...options, redirect: 'manual' } : options);
   const text = await res.text();
   let body;
   try { body = JSON.parse(text); } catch { body = { raw: text }; }
@@ -126,6 +161,10 @@ async function bridgeApi(pathname, init = {}) {
     err.status = res.status;
     err.body = body;
     throw err;
+  }
+  if (voice && (body?.ok !== true || body.dryRun !== true || body.messageId != null || body.deliveryPending
+      || body.failed || body.queued || body.uncertain || body.sent > 0)) {
+    throw Object.assign(new Error('桥接未返回有效的语音预览结果'), { status: res.status });
   }
   return body;
 }
@@ -369,12 +408,14 @@ async function cmdSend() {
       } catch (error) {
         if (error?.status === 404) {
           console.log('⚠️  桥接还没有 /api/voice/send 端点（需重启桥接）；以下为本地校验结果。');
+        } else if (error?.status != null) {
+          throw error;
         } else {
           console.log(`⚠️  桥接校验不可用（${error?.message ?? error}）；以下为本地校验结果。`);
         }
       }
     }
-    console.log('DRY-RUN：未发送。去掉 --dry-run 即真发。');
+    console.log('DRY-RUN 仅完成本地校验，未发送，无法确认实际投递权限。');
     return;
   }
   if (!allowed && !has('direct')) {
@@ -390,7 +431,7 @@ async function cmdSend() {
       ? { user_id: Number(target.id), message: [{ type: 'record', data: { file: r.path } }] }
       : { group_id: Number(target.id), message: [{ type: 'record', data: { file: r.path } }] };
     const data = await onebot(action, params, { timeoutMs: 180000 });
-    result = { ok: true, direct: true, messageId: data?.message_id ?? null };
+    result = { ok: true, direct: true, messageId: data.message_id };
   } else {
     try {
       result = await bridgeApi('/api/voice/send', {
@@ -410,14 +451,12 @@ async function cmdSend() {
         timeoutMs: 240000
       });
     } catch (error) {
-      if (error?.status === 404) {
-        fail('桥接还没有 /api/voice/send 端点（需要重启桥接加载新版本 bridge.js）。\n   临时可用 --direct 直连网关发送。');
-      }
-      fail(`发送失败：${error?.message ?? error}`);
+      if (error?.deliveryPending) throw error;
+      throw new Error('发送失败，' + (error?.message ?? error));
     }
   }
 
-  console.log(`✅ 已作为语音发出（messageId=${result?.messageId ?? '未知'}${result?.direct ? '，直连模式' : ''}）`);
+  console.log(`✅ 已作为语音发出（messageId=${result.messageId}${result?.direct ? '，直连模式' : ''}）`);
   if (result?.detail) console.log(`   ${result.detail}`);
   if (result?.audioProcessing && result.audioProcessing !== '原始音量') {
     console.log(`   🔊 ${result.audioProcessing}`);

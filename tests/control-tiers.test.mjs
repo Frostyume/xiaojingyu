@@ -81,7 +81,7 @@ function strangerEvent(text) {
 }
 
 async function tierHarness({ controlTiers } = {}) {
-  return bridgeHarness({
+  const h = await bridgeHarness({
     config: {
       allow: { private: ['123'], groups: ['456', '789'] },
       simulation: {
@@ -99,6 +99,8 @@ async function tierHarness({ controlTiers } = {}) {
       inspectAudio: async () => ({ ok: true, size: 1520, duration: 3, codec: 'mp3', formatName: 'mp3', sampleRate: 44100, channels: 1, warnings: [] })
     }
   });
+  h.setSnowlumaConnected(true);
+  return h;
 }
 
 const tokenOf = (h, key) => h.getSimulationState(key).agentToken;
@@ -193,12 +195,16 @@ await test('待确认动作：指纹忽略令牌/确认码，生命周期与裁�
 
 await test('pendingActions 读写：坏文件降级为空列表', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiers-pending-'));
-  const file = path.join(dir, 'pending-actions.json');
-  assert.deepEqual(pendingActionsLoad(file), []);
-  pendingActionsSave(file, [{ id: 'a', code: '1', expiresAt: 1 }]);
-  assert.equal(pendingActionsLoad(file).length, 1);
-  fs.writeFileSync(file, '{"not":"an array"}');
-  assert.deepEqual(pendingActionsLoad(file), []);
+  try {
+    const file = path.join(dir, 'pending-actions.json');
+    assert.deepEqual(pendingActionsLoad(file), []);
+    pendingActionsSave(file, [{ id: 'a', code: '1', expiresAt: 1 }]);
+    assert.equal(pendingActionsLoad(file).length, 1);
+    fs.writeFileSync(file, '{"not":"an array"}');
+    assert.deepEqual(pendingActionsLoad(file), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── 集成：真实 bridge.js + 假网关 + 回环控制台 ──────────────────────────────

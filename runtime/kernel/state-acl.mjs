@@ -26,6 +26,7 @@
 // 最后自检由调用方按需做（{@link isHardened}）。
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 // Authenticated Users=S-1-5-11, BUILTIN\Users=S-1-5-32-545, Everyone=S-1-1-0
@@ -62,6 +63,11 @@ export function isHardened(target) {
   if (process.platform !== 'win32') {
     try { return (fs.statSync(target).mode & 0o077) === 0; } catch { return false; }
   }
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isFile()) return st.nlink === 1 && windowsPrivate(target, 'verify');
+    if (!st.isDirectory()) return false;
+  } catch { return false; }
   const res = icacls([target], 10000);
   if (res.error || res.status !== 0) return false;
   const out = res.stdout ?? '';
@@ -80,8 +86,10 @@ export function hardenDir(dir) {
   }
   const user = process.env.USERNAME;
   if (!user) return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
+  if (isHardened(dir)) return { ok: true, detail: 'verified' };
   const steps = [
-    [dir, '/inheritance:r', '/C', '/Q'],
+    [dir, '/grant:r', user + ':F', '/grant:r', '*S-1-5-18:F', '/grant:r', '*S-1-5-32-544:F', '/Q'],
+    [dir, '/inheritance:r', '/Q'],
     [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/C', '/Q'],
     [dir, '/T', '/C', '/Q', '/grant', `${user}:F`, '/grant', 'SYSTEM:F', '/grant', 'Administrators:F'],
     [dir, '/Q', '/grant', `${user}:(OI)(CI)F`, '/grant', 'SYSTEM:(OI)(CI)F', '/grant', 'Administrators:(OI)(CI)F']
@@ -89,7 +97,7 @@ export function hardenDir(dir) {
   for (const args of steps) {
     const res = icacls(args);
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
-    if (res.error) return { ok: false, detail: res.error.message };
+    if (res.error || res.status !== 0) return { ok: false, detail: res.error?.message ?? 'icacls 失败' };
     // /C 会让 icacls 继续处理剩余文件、即使全失败退出码仍是 0，所以必须看输出。
     if (/access is denied/i.test(out)) {
       return { ok: false, detail: out.split('\n').filter(Boolean).slice(-3).join(' / ') };
@@ -98,7 +106,7 @@ export function hardenDir(dir) {
   // 自检：属主必须仍能读到目录内容（防止把 DACL 清空这种"成功"的破坏）。
   try { fs.readdirSync(dir); }
   catch (error) { return { ok: false, detail: `收紧后目录已不可读，请检查 ACL（${error?.message ?? error}）` }; }
-  return { ok: true, detail: 'icacls' };
+  return isHardened(dir) ? { ok: true, detail: 'icacls' } : { ok: false, detail: '目录 ACL 回读未通过' };
 }
 
 /**
@@ -106,21 +114,103 @@ export function hardenDir(dir) {
  * @param {string} file - 目标文件。
  * @returns {{ok: boolean, detail: string}}
  */
+// 文件只授予当前 SID、SYSTEM 与管理员组。用数字 SID 回读，不依赖 icacls 显示语言。
+// CreateNew 将受保护的 DACL 与空文件同时创建，写入凭据前先复查。拒绝重解析点。
+const protectScript = [
+  "$ErrorActionPreference = 'Stop'",
+  'foreach ($p in (ConvertFrom-Json -InputObject $env:BRIDGE_PRIVATE_FILES)) {',
+  '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+  "$ids = @($sid, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique",
+  '$acl = New-Object System.Security.AccessControl.FileSecurity',
+  '$acl.SetAccessRuleProtection($true,$false)',
+  'foreach ($id in $ids) {',
+  "  $ace = [System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new($id), 'FullControl', 'Allow')",
+  '  $acl.AddAccessRule($ace)',
+  '}',
+  "if ($env:BRIDGE_PRIVATE_ACTION -eq 'create') {",
+  "  $stream = [System.IO.FileStream]::new($p,'CreateNew','Write','None',4096,'None',$acl)",
+  '  $stream.Dispose()',
+  '} else {',
+  '  if ((Get-Item -Force -LiteralPath $p).Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }',
+  "  if ($env:BRIDGE_PRIVATE_ACTION -eq 'protect') { [IO.File]::SetAccessControl($p,$acl) }",
+  '}',
+  '$check = [IO.File]::GetAccessControl($p)',
+  '$entries = $check.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])',
+  'if (!$check.AreAccessRulesProtected -or $entries.Count -ne $ids.Count) { exit 3 }',
+  'foreach ($id in $ids) {',
+  "  if (!($entries | Where-Object { $_.IdentityReference.Value -eq $id -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' })) { exit 4 }",
+  '}',
+  '}'
+].join('\n');
+
+function windowsPrivate(file, action) {
+  const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', protectScript], {
+    windowsHide: true, timeout: 15000, stdio: 'ignore',
+    env: { ...process.env, BRIDGE_PRIVATE_FILES: JSON.stringify([file].flat().map(f => path.resolve(f))), BRIDGE_PRIVATE_ACTION: action }
+  });
+  return !result.error && result.status === 0;
+}
+
+// Run one read-only verification for a batch instead of launching a shell per backup on every boot.
+export function areFilesHardened(files) {
+  try {
+    if (files.some(file => {
+      const st = fs.lstatSync(file);
+      return !st.isFile() || st.nlink !== 1;
+    })) return false;
+    if (process.platform !== 'win32') return files.every(isHardened);
+    for (let i = 0; i < files.length; i += 32) {
+      if (!windowsPrivate(files.slice(i, i + 32), 'verify')) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
 export function hardenFile(file) {
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(file, 0o600); return { ok: true, detail: 'chmod 600' }; }
-    catch (error) { return { ok: false, detail: error?.message ?? String(error) }; }
+  try {
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1) throw new Error('跳过链接或非普通文件');
+    if (process.platform === 'win32') {
+      if (!windowsPrivate(file, 'protect')) throw new Error('文件权限设置或 SID 回读失败');
+    } else {
+      fs.chmodSync(file, 0o600);
+      if (!isHardened(file)) throw new Error('权限回读失败');
+    }
+    return { ok: true, detail: 'verified' };
+  } catch (error) { return { ok: false, detail: error.message }; }
+}
+
+export function writePrivateFile(file, bytes) {
+  if (process.platform === 'win32') {
+    if (!windowsPrivate(file, 'create')) throw new Error('无法创建受保护文件');
+  } else {
+    fs.closeSync(fs.openSync(file, 'wx', 0o600));
   }
-  const user = process.env.USERNAME;
-  if (!user) return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
-  const res = icacls([file, '/inheritance:r',
-    '/grant:r', `${user}:F`, '/grant:r', 'SYSTEM:F', '/grant:r', 'Administrators:F', '/C', '/Q']);
-  const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
-  if (res.error) return { ok: false, detail: res.error.message };
-  if (/access is denied/i.test(out)) {
-    return { ok: false, detail: out.split('\n').filter(Boolean).slice(-2).join(' / ') };
+  try {
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || info.size !== 0) throw new Error('文件已被替换');
+    fs.writeFileSync(file, bytes, { flag: 'r+' });
+  } catch (error) {
+    try { fs.unlinkSync(file); } catch {}
+    throw error;
   }
-  return { ok: true, detail: 'icacls' };
+}
+
+// Only checksum-bearing names participate in automated reuse or retention.
+// Older snapshots still need ACL protection and can be inspected manually.
+export function parseManagedSnapshotName(name) {
+  const match = /^(?<stem>bridge-(?<kind>daily|migration)-(?<scope>[a-f0-9]{16})-(?<date>\d{4}-\d\d-\d\d)T\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{16})-(?<checksum>[a-f0-9]{32})\.db$/.exec(name);
+  return match?.groups ?? null;
+}
+
+export function isBridgeSnapshotName(name) {
+  if (parseManagedSnapshotName(name)) return true;
+  return /^(?:bridge(?:-(?:daily|migration)(?:-[a-f0-9]{16})?)?|memory-before-remap)-\d{4}-\d{2}-\d{2}T[\d-]+Z(?:-[a-f0-9]{6,16})?\.db$/i.test(name);
+}
+
+export function isCredentialName(name) {
+  return /^config\.json(?:\.bak(?:[.-].*)?|\.[\w.-]+\.tmp)?$/i.test(name);
 }
 
 /**

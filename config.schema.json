@@ -1363,6 +1363,25 @@
               "default": false,
               "description": "默认关闭；关闭时不排任务、不读外部源、不写生活表"
             },
+            "notify": {
+              "type": "object",
+              "properties": {
+                "coalesceMs": {
+                  "title": "通知合并窗口（ms）",
+                  "type": "number",
+                  "default": 600000,
+                  "minimum": 0,
+                  "maximum": 86400000
+                },
+                "maxPerHour": {
+                  "title": "每小时通知上限",
+                  "type": "number",
+                  "default": 6,
+                  "minimum": 0,
+                  "maximum": 60
+                }
+              }
+            },
             "promptSection": {
               "type": "object",
               "properties": {
@@ -6942,6 +6961,26 @@
       "type": "number",
       "restart": "none",
       "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.notify.coalesceMs",
+      "label": "通知合并窗口（ms）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 0,
+      "max": 86400000
+    },
+    {
+      "key": "simulation.lifeButler.notify.maxPerHour",
+      "label": "每小时通知上限",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": false,
+      "min": 0,
+      "max": 60
     },
     {
       "key": "simulation.lifeButler.promptSection.enabled",

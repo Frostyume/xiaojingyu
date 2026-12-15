@@ -128,6 +128,7 @@ test('默认关闭：普通文字回合后 agent 原生表情包不再被自动�
     if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
     const headers = { 'content-type': 'application/json', 'x-agent-token': st.agentToken };
+    h.setSnowlumaConnected(true);
     const textRes = await fetch(`${base}/api/simulation/send-message`, {
       method: 'POST',
       headers,
@@ -220,6 +221,6 @@ test('接线锁：互斥闸挂在像素钩子/表情工具/turn 事件三处', (
   assert.ok(bridge.includes("const releasePixelClaim = claimStickerTurn(st, 'pixel');"), '像素应在排队前同步占坑');
   assert.ok(bridge.includes("releaseMemeClaim = claimStickerTurn(st, 'meme');"), '表情包工具应在 await 发送前同步占坑');
   assert.ok(bridge.includes('if (!sentData) { releasePixelClaim(); return; }'), '像素复查放弃应回滚占坑');
-  assert.ok(bridge.includes('} catch { releasePixelClaim(); }'), '像素发送失败应回滚占坑');
+  assert.ok(bridge.includes("if (error?.code !== 'OUTBOX_TIMEOUT') releasePixelClaim();"), '像素发送失败应回滚占坑');
   assert.ok(bridge.includes('if (releaseMemeClaim) releaseMemeClaim();'), '表情包发送失败应回滚占坑');
 });

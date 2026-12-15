@@ -110,26 +110,12 @@ console.log('## 音频校验（体积/空文件）');
 
 console.log('## 配置项（AI 发语音默认关闭，等语音库准备好再开）');
 {
-  // 这一段查的是**「出厂默认就应该是关的」**这类契约。该契约的权威声明是
-  // `config.example.json` —— 它随仓库发布、代表本项目承诺的默认值。
-  //
-  // ⚠️ 刻意**只查 example，不查用户的 config.json**（早期版本查的是后者，两个毛病）：
-  //   ① 全新 clone 里根本没有 config.json（它是 .gitignore 的本机配置）⇒ 直接 ENOENT 崩溃，
-  //      于是"照 README 克隆完跑自检"会看到假红；
-  //   ② 更要紧的是语义错了：AI 发语音是**受支持的功能**，用户按文档打开它之后，
-  //      这条断言会去断言**用户的当前状态**并失败 —— 测试不该因为用户用了功能而变红。
-  // 用户当前值只做提示，不参与判定。
+  // 默认值检查只使用随仓库发布的样例，当前账号的配置留给显式启用的 live 测试。
   const exCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.example.json'), 'utf8'));
   ok(exCfg.simulation?.tools?.sendVoice === false, 'config.example.json tools.sendVoice=false（出厂默认不给 AI 发语音）');
   ok(exCfg.simulation?.voice?.enabled === false, 'config.example.json voice.enabled=false（出厂默认总闸关闭）');
   ok(exCfg.simulation?.voice?.allowAbsolutePath === false, '出厂默认禁止绝对路径（安全默认）');
   ok(Number(exCfg.simulation?.voice?.maxPerHour) > 0, '出厂默认带每小时限流');
-  try {
-    const localCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
-    console.log(`  ℹ  你本机的值（仅供参考，不参与判定）：tools.sendVoice=${localCfg.simulation?.tools?.sendVoice} / voice.enabled=${localCfg.simulation?.voice?.enabled}`);
-  } catch {
-    console.log('  ℹ  本机没有 config.json（不入库）——本段只查随仓库发布的出厂默认');
-  }
   const cfg = exCfg;
   const ex = exCfg;
   ok(ex.simulation?.voice?.dir === 'audio', 'config.example.json 含 voice 段');

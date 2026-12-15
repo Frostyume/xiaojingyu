@@ -2,6 +2,7 @@
 // 复用内存 SQLite 与假 port.scheduler，不接触真实 jobs 表与网络。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { JobQueue } from '../runtime/kernel/jobs.js';
 import { openDatabase } from '../runtime/kernel/db.js';
 import { normalizeLifeConfig } from '../services/social/life/config.js';
 import { createPipeline } from '../services/social/life/kernel/pipeline.js';
@@ -276,4 +277,369 @@ test('stop 之后不再处理任务；未知类型/未知适配器安全跳过',
 
   env.scheduler.stop();
   assert.equal((await env.scheduler.handleJob({ type: 'life.sync', payload: { adapter: 'rss' } })).skipped, 'stopped');
+});
+
+function noticeFixture(t, notify, { maxPerHour = 6 } = {}) {
+  const env = makeEnv({
+    adapters: [makeAdapter('paper')],
+    config: {
+      digest: { enabled: true }, notify: { maxPerHour },
+      modules: { paper: { enabled: true }, weeklyReview: { enabled: true } }
+    }
+  });
+  t.after(() => env.db.close());
+  const events = [];
+  env.port.notify = notify;
+  const scheduler = createScheduler({
+    port: env.port, config: env.config, clock: env.port.clock, health: env.health, pipeline: env.pipeline,
+    adapters: [makeAdapter('paper')], audit: { record(event) { events.push(event); } }
+  });
+  scheduler.start();
+  const push = (payload = {}) => scheduler.handleJob({
+    type: 'life.push', dedupeKey: 'life:push:paper:sample', payload: {
+      module: 'paper', text: 'offline sample', count: 1, ...payload
+    }
+  });
+  const brief = () => scheduler.handleJob({
+    type: 'life.brief', dedupeKey: 'life:brief:morning:sample', payload: { kind: 'morning' }
+  });
+  return { ...env, scheduler, events, push, brief };
+}
+
+test('life receipts: a negative acknowledgment cannot mark a push or digest delivered or create a second retry', async t => {
+  const env = noticeFixture(t, async () => ({ ok: false, state: 'pending' }));
+  const before = env.enqueued.length;
+  for (const outcome of [await env.push(), await env.brief()]) {
+    assert.equal(outcome.delivered, false);
+    assert.equal(outcome.deliveryState, 'pending');
+  }
+  assert.equal(env.enqueued.length, before, 'the outbox owns deferred delivery');
+  assert.ok(!env.events.some(e => e.action === 'push.sent' || e.decision === 'executed'));
+  assert.ok(env.events.some(e => e.action === 'push.pending'));
+  assert.ok(env.events.some(e => e.action === 'brief.morning' && e.decision === 'pending'));
+});
+
+test('life receipts: unknown results and ambiguous failures are never retried as new messages', async t => {
+  for (const notify of [async () => false, async () => null, async () => ({}), async () => ({ ok: false }),
+    async () => { throw new Error('lost response'); }]) {
+    const env = noticeFixture(t, notify);
+    const before = env.enqueued.length;
+    for (const outcome of [await env.push(), await env.brief()]) {
+      assert.equal(outcome.delivered, false);
+      assert.equal(outcome.deliveryState, 'uncertain');
+    }
+    assert.equal(env.enqueued.length, before);
+  }
+});
+
+test('life receipts: a delayed notification cannot regress the source cursor or clear a newer failure', async t => {
+  const env = noticeFixture(t, async () => ({ ok: true }));
+  env.health.recordSuccess('paper', { cursor: 'latest', items: 5 });
+  env.health.recordFailure('paper', new Error('later sync failed'));
+  const before = env.health.snapshot('paper');
+  env.advance(1000);
+  assert.equal((await env.push({ cursor: 'old', latencyMs: 1 })).delivered, true);
+  assert.deepEqual(env.health.snapshot('paper'), before);
+});
+
+test('life receipts: reserve a shared hourly slot before awaiting delivery', async t => {
+  let complete;
+  let calls = 0;
+  const env = noticeFixture(t, () => {
+    calls++;
+    return calls === 1 ? new Promise(resolve => { complete = resolve; }) : Promise.resolve({ ok: true });
+  }, { maxPerHour: 1 });
+  const active = env.brief();
+  const other = await env.push();
+  complete({ ok: true });
+  assert.equal((await active).delivered, true);
+  assert.equal(other.rateLimited, true);
+  assert.equal(calls, 1);
+  const deferred = env.enqueued.find(job => job.payload?.text === 'offline sample');
+  assert.ok(deferred);
+  env.advance(60 * MINUTE);
+  assert.equal((await env.scheduler.handleJob(deferred)).delivered, true);
+  assert.equal(calls, 2);
+});
+
+test('life receipts: only definite non-submission retries, with stable identity and a finite limit', async t => {
+  for (const kind of ['push', 'brief']) {
+    const ids = [];
+    const env = noticeFixture(t, async (_, meta) => { ids.push(meta.noticeId); return { ok: false, state: 'not-sent' }; });
+    const pending = () => env.enqueued.filter(job => job.payload?.attempts);
+    await env[kind]();
+    for (let i = 0; i < 2; i++) {
+      assert.equal(pending().length, i + 1);
+      env.advance(5 * MINUTE);
+      await env.scheduler.handleJob(pending()[i]);
+    }
+    assert.equal(pending().length, 2);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 1);
+    assert.ok(ids[0]);
+  }
+});
+
+function windowFixture(t, { notify, settings, enqueue, failSync } = {}) {
+  const env = makeEnv({ config: {
+    notify: settings ?? {}, modules: {
+      paper: { enabled: true }, github: { enabled: true, notifyNoChanges: true },
+      rssDigest: { enabled: true }, calendarMorning: { enabled: true }
+    }
+  } });
+  t.after(() => env.db.close());
+  const queue = new JobQueue({ db: env.db, now: env.now });
+  const adapters = ['paper', 'github', 'rss', 'calendar-ics'].map(id => makeAdapter(id));
+  let title, cursor, recipient = 'test-owner-A', syncs = 0, scheduler;
+  const port = {
+    ...env.port, noticeRecipient: () => recipient, notify: notify ?? env.port.notify,
+    scheduler: {
+      ...env.port.scheduler,
+      enqueue(input) {
+        if (input.type !== 'life.notify') return env.port.scheduler.enqueue(input);
+        return enqueue ? enqueue(queue, input) : queue.enqueue(input);
+      }
+    }
+  };
+  const pipeline = {
+    ...env.pipeline,
+    async syncAdapter() {
+      syncs++;
+      if (failSync) throw new Error('late sync failure');
+      return { items: [{ title, kind: 'paper', payload: {} }], cursor, inserted: 1, updated: 0, latencyMs: 0 };
+    }
+  };
+  function restart() {
+    scheduler?.stop();
+    scheduler = createScheduler({ port, config: env.config, clock: port.clock, health: env.health, pipeline, adapters });
+    scheduler.start();
+    queue.register('life.notify', job => scheduler.handleJob(job));
+  }
+  restart();
+  return {
+    ...env, queue, restart, sync() { return scheduler.syncOnce('paper', 'manual'); }, stop() { scheduler.stop(); }, get syncs() { return syncs; },
+    owner(id) { recipient = id; },
+    windows() { return queue.list({ limit: 100 }).filter(row => row.type === 'life.notify'); },
+    publish(id, text = id, module = 'paper') {
+      title = text;
+      cursor = 'cursor-' + id;
+      return scheduler.handleJob({ type: 'life.push', payload: { module }, dedupeKey: 'sample:' + id });
+    }
+  };
+}
+
+test('notice window: same-category automatic updates survive restart and close once at the first deadline', async t => {
+  const f = windowFixture(t);
+  const first = await f.publish('first', 'Alpha notice');
+  assert.equal(first.delivered, false);
+  assert.equal(first.deliveryState, 'coalescing');
+  assert.equal(f.notified.length, 0);
+  assert.equal(f.windows().length, 1);
+  const deadline = NOW + 10 * MINUTE;
+  assert.equal(f.windows()[0].runAfter, deadline);
+  f.advance(4 * MINUTE);
+  f.restart();
+  const second = await f.publish('second', 'Beta notice');
+  await f.publish('third', 'Alpha notice');
+  await f.publish('first', 'replay must not replace the original');
+  assert.equal(f.syncs, 3);
+  assert.equal(f.windows().length, 1);
+  assert.equal(f.windows()[0].runAfter, deadline);
+  assert.equal(f.health.snapshot('paper').cursor, 'cursor-third');
+  f.setNow(deadline - 1);
+  assert.equal(await f.queue.runDueOnce(), 'idle');
+  f.advance(1);
+  assert.equal(await f.queue.runDueOnce(), 'done');
+  assert.equal(f.notified.length, 1);
+  assert.ok(f.notified[0].text.indexOf('Alpha notice') < f.notified[0].text.indexOf('Beta notice'));
+  assert.ok(f.notified[0].text.includes('Alpha notice'));
+  assert.equal(f.notified[0].text, first.text + '\n\n' + second.text);
+  assert.equal(f.notified[0].text.split(first.text).length, 2, 'identical summaries occur once');
+  assert.equal(f.notified[0].meta.kind, 'life-push-paper');
+  await f.publish('second', 'replay');
+  assert.equal(f.syncs, 3);
+  assert.equal(await f.queue.runDueOnce(), 'idle');
+  assert.equal(f.windows().length, 1);
+});
+
+test('notice window: zero delivers immediately and a short custom window keeps module and deadline boundaries', async t => {
+  const f = windowFixture(t, { settings: { coalesceMs: 0 } });
+  assert.equal((await f.publish('A')).delivered, true);
+  assert.equal((await f.publish('B')).delivered, true);
+  assert.equal(f.windows().length, 0);
+  const g = windowFixture(t, { settings: { coalesceMs: 12000 } });
+  await g.publish('A');
+  await g.publish('B', 'repo', 'github');
+  await g.publish('C', 'feed', 'rssDigest');
+  assert.equal(g.windows().length, 3);
+  assert.equal(g.notified.length, 0);
+  assert.equal((await g.publish('D', 'calendar', 'calendarMorning')).delivered, true);
+  g.advance(12000);
+  await g.publish('E');
+  assert.equal(g.windows().length, 4, 'an expired window cannot absorb late input');
+  assert.equal(await g.queue.runDue(), 3);
+  assert.equal(g.notified.length, 4);
+  g.advance(12000);
+  assert.equal(await g.queue.runDue(), 1);
+  assert.equal(g.notified.length, 5);
+});
+
+test('notice window: quiet deferral and hourly backpressure retain the original immutable batch', async t => {
+  const f = windowFixture(t, { settings: { maxPerHour: 1, coalesceMs: MINUTE } });
+  const a = await f.publish('A', 'First release');
+  const b = await f.publish('B', 'Second release');
+  f.config.quietHours = { enabled: true, start: '00:00', end: '00:00' };
+  f.advance(MINUTE);
+  assert.equal(await f.queue.runDueOnce(), 'retry');
+  assert.equal(f.notified.length, 0);
+  assert.equal(f.windows()[0].attempts, 0);
+  const held = f.windows()[0];
+  f.config.quietHours.enabled = false;
+  f.setNow(held.runAfter);
+  await f.publish('C', 'Next release');
+  assert.equal(await f.queue.runDueOnce(), 'done');
+  assert.equal(f.notified[0].text, a.text + '\n\n' + b.text);
+  f.advance(MINUTE);
+  assert.equal(await f.queue.runDueOnce(), 'retry');
+  assert.equal(f.notified.length, 1);
+  f.advance(60 * MINUTE);
+  assert.equal(await f.queue.runDueOnce(), 'done');
+  assert.equal(f.notified.length, 2);
+});
+
+test('notice window: a pending or uncertain submission is owned by the outbox, never attempted twice', async t => {
+  for (const state of ['pending', 'uncertain']) {
+    const attempts = [];
+    const f = windowFixture(t, { notify: async (_, meta) => { attempts.push(meta.noticeId); return { ok: false, state }; } });
+    await f.publish('original');
+    f.advance(10 * MINUTE);
+    assert.equal(await f.queue.runDueOnce(), 'done');
+    f.restart();
+    await f.publish('original');
+    f.advance(24 * 60 * MINUTE);
+    assert.equal(await f.queue.runDueOnce(), 'idle');
+    assert.equal(attempts.length, 1);
+  }
+});
+
+test('notice window: an aborted enqueue cannot commit the cursor or modify a pending batch', async t => {
+  let fail = false;
+  const f = windowFixture(t, { enqueue(queue, input) {
+    const result = queue.enqueue(input);
+    if (fail) throw new Error('fixture refusal after update');
+    return result;
+  } });
+  await f.publish('A');
+  const original = f.windows()[0];
+  fail = true;
+  await assert.rejects(f.publish('B'), /fixture refusal/);
+  assert.deepEqual(f.windows(), [original]);
+  assert.equal(f.health.snapshot('paper').cursor, 'cursor-A');
+  fail = false;
+  await f.publish('B');
+  assert.equal(f.health.snapshot('paper').cursor, 'cursor-B');
+  assert.equal(f.windows().length, 1);
+});
+
+test('notice window: never merge or release content for a changed recipient or disabled module', async t => {
+  const f = windowFixture(t);
+  await f.publish('A', 'private A');
+  f.owner('test-owner-B');
+  await f.publish('B', 'private B');
+  assert.equal(f.windows().length, 2);
+  f.advance(10 * MINUTE);
+  await f.queue.runDue();
+  assert.equal(f.notified.length, 1);
+  assert.match(f.notified[0].text, /private B/);
+  assert.doesNotMatch(f.notified[0].text, /private A/);
+  await f.publish('C');
+  f.config.modules.paper.enabled = false;
+  f.advance(10 * MINUTE);
+  await f.queue.runDue();
+  assert.equal(f.notified.length, 1);
+});
+
+test('notice window: a full batch opens another window without clipping or reordering formatted text', async t => {
+  const f = windowFixture(t);
+  const a = await f.publish('one', 'A'.repeat(1300));
+  const b = await f.publish('two', 'B'.repeat(970));
+  const c = await f.publish('three', 'small');
+  assert.equal(f.windows().length, 2);
+  f.advance(10 * MINUTE);
+  assert.equal(await f.queue.runDue(), 2);
+  assert.deepEqual(f.notified.map(entry => entry.text), [a.text, b.text + '\n\n' + c.text]);
+  const g = windowFixture(t);
+  for (let i = 0; i < 65; ++i) {
+    if (i && i % 25 === 0) g.advance(61000);
+    await g.publish('source-' + i, 'same');
+  }
+  assert.deepEqual(g.windows().map(job => job.payload.members.length), [1, 64]);
+  assert.equal(g.health.snapshot('paper').cursor, 'cursor-source-64');
+  const h = windowFixture(t);
+  const x = await h.publish('emoji', '🐳'.repeat(1100));
+  const y = await h.publish('after', 'still fits');
+  assert.equal(h.windows().length, 1);
+  assert.equal(h.windows()[0].payload.text, x.text + '\n\n' + y.text);
+});
+
+test('notice window: invalid stored text cannot be sent or absorb a new cursor', async t => {
+  const f = windowFixture(t);
+  await f.publish('A');
+  const row = f.windows()[0];
+  f.db.run('UPDATE jobs SET payload_json = ? WHERE id = ?', JSON.stringify({ ...row.payload, text: 'bad' }), row.id);
+  await assert.rejects(f.publish('B'), /合并记录不完整/);
+  assert.equal(f.health.snapshot('paper').cursor, 'cursor-A');
+  f.advance(10 * MINUTE);
+  assert.equal(await f.queue.runDueOnce(), 'retry');
+  assert.equal(f.notified.length, 0);
+});
+
+test('notice window: definite non-submission retries the same identity at most three times', async t => {
+  const attempts = [];
+  const f = windowFixture(t, { notify: async (text, meta) => {
+    attempts.push({ id: meta.noticeId, text });
+    return { ok: false, state: 'not-sent' };
+  } });
+  await f.publish('A');
+  for (const expected of ['retry', 'retry', 'dead']) {
+    f.setNow(f.windows()[0].runAfter);
+    assert.equal(await f.queue.runDueOnce(), expected);
+    f.restart();
+  }
+  f.advance(24 * 60 * MINUTE);
+  assert.equal(await f.queue.runDueOnce(), 'idle');
+  assert.equal(attempts.length, 3);
+  assert.ok(attempts[0].id);
+  assert.deepEqual(attempts, Array(3).fill(attempts[0]));
+  assert.equal(f.windows().length, 1);
+  assert.equal(f.windows()[0].attempts, 3);
+});
+
+test('notice window: after stop, neither a late result nor a late error can update adapter health', async t => {
+  for (const failSync of [false, true]) {
+    const f = windowFixture(t, { failSync });
+    const before = f.health.snapshot('paper');
+    const pending = f.publish('late');
+    assert.equal(f.syncs, 1);
+    f.stop();
+    assert.equal((await pending).skipped, 'stopped');
+    assert.deepEqual(f.health.snapshot('paper'), before);
+    assert.equal(f.windows().length, 0);
+    assert.equal(f.notified.length, 0);
+  }
+});
+
+test('notice window: a stopped manual sync cannot overwrite the new scheduler cursor or health', async t => {
+  for (const failSync of [false, true]) {
+    const f = windowFixture(t, { failSync });
+    const pending = f.sync();
+    assert.equal(f.syncs, 1);
+    f.restart();
+    f.health.recordSuccess('paper', { latencyMs: 1, items: 1, cursor: 'new-generation' });
+    const before = f.health.snapshot('paper');
+    const queued = f.enqueued.length;
+    assert.equal((await pending).skipped, 'stopped');
+    assert.deepEqual(f.health.snapshot('paper'), before);
+    assert.equal(f.enqueued.length, queued);
+  }
 });

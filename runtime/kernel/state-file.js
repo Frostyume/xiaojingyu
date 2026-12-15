@@ -5,6 +5,7 @@
 // 等于数据丢了。这里统一成桥接原本的实现——只重试 rename（Windows 上 EPERM 常来自
 // Defender/编辑器拿着句柄），绝不先删目标。
 import fs from 'node:fs';
+import { writePrivateFile, isCredentialName } from './state-acl.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -12,9 +13,10 @@ import crypto from 'node:crypto';
  * 原子替换：Windows 上 rename 覆盖一个「正被打开」的目标会抛 EPERM/EBUSY/EACCES，
  * 退避重试；其它错误直接抛。目标文件在任何时刻都是完整的旧版或新版。
  */
-export function renameWithRetry(from, to, attempts = 4) {
+export function renameWithRetry(from, to, attempts = 4, beforeReplace = null) {
   let lastError;
   for (let i = 0; i < attempts; i += 1) {
+    beforeReplace?.();
     try {
       fs.renameSync(from, to);
       return;
@@ -33,12 +35,13 @@ function tempName(file) {
 }
 
 /** 原子写 JSON（2 空格缩进 + 结尾换行，便于 diff）。失败时清掉临时文件再抛。 */
-export function atomicWriteJson(file, obj) {
+export function atomicWriteJson(file, obj, { beforeReplace } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempName(file);
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    renameWithRetry(tmp, file);
+    if (isCredentialName(path.basename(file))) writePrivateFile(tmp, `${JSON.stringify(obj, null, 2)}\n`);
+    else fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameWithRetry(tmp, file, 4, beforeReplace);
   } catch (error) {
     try { fs.unlinkSync(tmp); } catch {}
     throw error;
@@ -50,7 +53,8 @@ export function atomicWriteText(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempName(file);
   try {
-    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
+    if (isCredentialName(path.basename(file))) writePrivateFile(tmp, text);
+    else fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
     renameWithRetry(tmp, file);
   } catch (error) {
     try { fs.unlinkSync(tmp); } catch {}

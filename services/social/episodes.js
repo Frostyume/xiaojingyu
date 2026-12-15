@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import { ensureSocialSchema } from './social-schema.js';
 
+export const EPISODE_EDGE_WEIGHT = 0.35;
 export const EPISODE_LIMITS = Object.freeze({
   summaryChars: 240,
   topicChars: 40,
@@ -502,10 +503,20 @@ export class EpisodeStore {
       const episode = rowToEpisode(row);
       const participants = episode.participants.filter((p) => p.personId)
         .filter((p) => this.db.get('SELECT 1 AS ok FROM persons WHERE id = ?', p.personId));
+      const people = [...new Set(participants.map(p => p.personId))];
+      if (dryRun) {
+        // Count candidate writes without calling external sinks or changing graph state.
+        if (sink) {
+          result.profiles += people.length;
+          result.edges += people.length * (people.length - 1) / 2;
+        }
+        result.processed++;
+        continue;
+      }
       const factIds = [...episode.memoryFactIds];
       try {
         if (typeof onFact === 'function') {
-          for (const personId of [...new Set(participants.map((p) => p.personId))]) {
+          for (const personId of people) {
             const out = onFact({
               episode,
               personId,
@@ -529,12 +540,14 @@ export class EpisodeStore {
           // 画像/边只支持 public/group/owner：私聊 episode 的细节按 owner 处理，避免进群。
           const graphVisibility = episode.visibility === 'group' ? 'group'
             : (episode.visibility === 'public' ? 'public' : 'owner');
-          for (const personId of [...new Set(participants.map((p) => p.personId))]) {
+          for (const personId of people) {
             try {
               sink.setRecentState(personId, {
                 text: episode.topic ? `最近在聊${episode.topic}：${episode.summary}` : episode.summary,
                 provenance: 'observed',
                 visibility: graphVisibility,
+                origin: 'episode', episodeId: episode.id,
+                expiresAt: episode.expiresAt,
                 at: episode.occurredAt
               });
               result.profiles += 1;
@@ -542,14 +555,13 @@ export class EpisodeStore {
               if (error?.code !== 'person_not_found') throw error;
             }
           }
-          const people = [...new Set(participants.map((p) => p.personId))];
           for (let i = 0; i < people.length; i += 1) {
             for (let j = i + 1; j < people.length; j += 1) {
               sink.upsertEdge({
                 kind: 'person_person',
                 from: { kind: 'person', id: people[i] },
                 to: { kind: 'person', id: people[j] },
-                weight: 0.35,
+                weight: EPISODE_EDGE_WEIGHT,
                 confidence: 0.55,
                 evidence: { type: 'episode', id: episode.id },
                 visibility: graphVisibility,
@@ -559,12 +571,10 @@ export class EpisodeStore {
             }
           }
         }
-        if (!dryRun) {
-          this.db.run(
-            'UPDATE episodes SET consolidated_at = ?, memory_fact_ids = ? WHERE id = ?',
-            now, JSON.stringify(normalizeIds(factIds)), episode.id
-          );
-        }
+        this.db.run(
+          'UPDATE episodes SET consolidated_at = ?, memory_fact_ids = ? WHERE id = ?',
+          now, JSON.stringify(normalizeIds(factIds)), episode.id
+        );
         result.processed += 1;
       } catch (error) {
         result.skipped += 1;

@@ -94,7 +94,9 @@ export function isStickerConsoleOnly(pathname) {
  */
 export function readonlyStoreFor(pathname, method, { slangStoreWritable, stickerStoreWritable }) {
   if (method === 'GET') return '';
-  if (!slangStoreWritable && (READONLY_SLANG_PATHS.has(pathname) || READONLY_SLANG_PREFIXES.some((p) => pathname.startsWith(p)))) {
+  const slangEntryWrite = ((method === 'PATCH' || method === 'DELETE') && /^\/api\/slang\/[^/]+$/.test(pathname))
+    || (method === 'POST' && /^\/api\/slang\/[^/]+\/(?:confirm|reject)$/.test(pathname));
+  if (!slangStoreWritable && (slangEntryWrite || READONLY_SLANG_PATHS.has(pathname) || READONLY_SLANG_PREFIXES.some((p) => pathname.startsWith(p)))) {
     return '黑话库';
   }
   if (!stickerStoreWritable && READONLY_STICKER_PATHS.has(pathname)) return '表情库';

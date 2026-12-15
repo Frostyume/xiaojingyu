@@ -98,11 +98,8 @@ console.log('## sticker-lib 纯函数');
 
 console.log('## 配置文件');
 {
-  // 公开仓默认不带 config.json（本机配置被 gitignore）；没有就退回到随库发布的示例配置。
-  const cfgPath = fs.existsSync(path.join(ROOT, 'config.json'))
-    ? path.join(ROOT, 'config.json')
-    : path.join(ROOT, 'config.example.json');
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  // 默认值检查无需访问本机配置。
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.example.json'), 'utf8'));
   const tools = cfg.simulation?.tools ?? {};
   ok(tools.listStickers === true, 'config listStickers=true');
   ok(tools.getStickerImage === true, 'config getStickerImage=true');

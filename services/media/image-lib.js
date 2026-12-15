@@ -82,22 +82,70 @@ export function normalizeImageEntry(raw) {
   };
 }
 
-export function loadImageStore(file) {
+// Missing is a new library. Never interpret an unreadable or malformed
+// index as permission to replace it with an empty list.
+const indexVersions = new WeakMap();
+
+function storeError() {
+  return Object.assign(new Error('图片库读写异常或内容已变化，请核对索引和文件'), { code: 'IMAGE_STORE' });
+}
+
+function readIndex(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw storeError();
+  }
   try {
-    const raw = fs.readFileSync(file, 'utf8');
-    const data = raw.trim() ? JSON.parse(raw) : [];
-    const list = Array.isArray(data) ? data : (Array.isArray(data?.images) ? data.images : []);
-    return list.map(normalizeImageEntry).slice(0, MAX_ENTRIES);
-  } catch {
-    return [];
+    const data = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!Array.isArray(data) && !Array.isArray(data?.images)) throw storeError();
+    return data;
+  } catch { throw storeError(); }
+}
+
+function indexVersion(data) {
+  return crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+
+function checkIndex(list) {
+  if (!Array.isArray(list) || list.length > MAX_ENTRIES) throw storeError();
+  const ids = new Set();
+  for (const entry of list) {
+    const file = entry?.file;
+    if (typeof file !== 'string' || !file.trim() || path.isAbsolute(file)
+        || /^(?:[a-z]:|[/\\])/i.test(file) || file.split(/[\\/]/).some(part => part === '..' || part === '.')) throw storeError();
+    if (entry.id) {
+      const id = String(entry.id).toLowerCase();
+      if (ids.has(id)) throw storeError();
+      ids.add(id);
+    }
   }
 }
 
-export function saveImageStore(file, entries) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const capped = (Array.isArray(entries) ? entries : []).slice(0, MAX_ENTRIES);
-  atomicWriteJson(file, capped);
-  return capped;
+export function loadImageStore(file) {
+  const data = readIndex(file);
+  const list = data === null ? [] : Array.isArray(data) ? data : data.images;
+  checkIndex(list);
+  const entries = list.map(normalizeImageEntry);
+  indexVersions.set(entries, indexVersion(data));
+  return entries;
+}
+
+export function assertImageIndexCurrent(file, previous) {
+  // Reject changes by an offline importer since this instance's last load/save.
+  // A second writer must still be stopped during operations on the same library.
+  if (indexVersions.has(previous) && indexVersion(readIndex(file)) !== indexVersions.get(previous)) throw storeError();
+}
+
+export function saveImageStore(file, entries, previous = entries) {
+  checkIndex(entries);
+  assertImageIndexCurrent(file, previous);
+  const next = entries.slice();
+  const version = indexVersion(next);
+  atomicWriteJson(file, next);
+  indexVersions.set(next, version);
+  return next;
 }
 
 /** 解析库文件的绝对路径，并挡住 ../ 逃逸。 */
@@ -211,6 +259,13 @@ export function buildImageStrategyHint() {
   ].join('\n');
 }
 
+function verifyImageBytes(abs, buffer) {
+  try {
+    const stat = fs.lstatSync(abs);
+    if (!stat.isFile() || stat.size !== buffer.length || !fs.readFileSync(abs).equals(buffer)) throw storeError();
+  } catch { throw storeError(); }
+}
+
 /**
  * 把一段图片字节写入库目录并登记。按 md5 去重。
  * @returns {{ entry: object, created: boolean }}
@@ -221,13 +276,27 @@ export function addImageBuffer({ dir, entries, buffer, name, note, tags, sourceU
   const mime = detectImageMime(buffer) || 'image/png';
   const ext = EXT_BY_MIME[mime] || '.png';
   const md5 = crypto.createHash('md5').update(buffer).digest('hex');
-  const existing = findImage(entries, md5);
-  if (existing) return { entry: existing, created: false };
+  const existing = entries.find(e => String(e.md5 || e.id).toLowerCase() === md5);
+  if (existing) {
+    verifyImageBytes(imageFilePath(dir, existing), buffer);
+    return { entry: existing, created: false };
+  }
+  if (entries.length >= MAX_ENTRIES || entries.some(e => String(e.id).toLowerCase() === md5)) throw storeError();
   const safeSub = String(subdir || 'saved').replace(/[^a-z0-9_-]/gi, '') || 'saved';
-  const rel = `${safeSub}/${md5}${ext}`;
+  const rel = safeSub + '/' + md5 + ext;
   const abs = path.join(path.resolve(String(dir)), rel);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, buffer);
+  let adopted = false;
+  try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    if (fs.lstatSync(path.dirname(abs)).isSymbolicLink()) throw storeError();
+    fs.writeFileSync(abs, buffer, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    // A retry after an index write failure can adopt identical unindexed bytes.
+    // Never overwrite a conflicting file or remove a file of unknown ownership.
+    if (error?.code !== 'EEXIST') throw storeError();
+    verifyImageBytes(abs, buffer);
+    adopted = true;
+  }
   const entry = normalizeImageEntry({
     id: md5,
     name: name || md5.slice(0, 8),
@@ -246,5 +315,5 @@ export function addImageBuffer({ dir, entries, buffer, name, note, tags, sourceU
     updatedAt: nowIso()
   });
   entries.push(entry);
-  return { entry, created: true };
+  return { entry, created: true, adopted };
 }

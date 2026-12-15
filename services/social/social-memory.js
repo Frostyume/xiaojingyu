@@ -156,7 +156,7 @@ export class SocialMemory {
   }
 
   _ready() {
-    if (!this.db) return false;
+    if (!this.enabled) return false;
     if (!this.graph) this.graph = new SocialGraph({ db: this.db, now: this.now, logger: this.logger });
     if (!this.episodes) {
       this.episodes = new EpisodeStore({
@@ -220,7 +220,8 @@ export class SocialMemory {
     const empty = { ok: false, persons: 0, profiles: 0, edges: 0, linkedFacts: 0 };
     if (!this.enabled || !this._ready()) return empty;
     if (this.bootstrapped && !force) return this.lastBootstrap || empty;
-    if (this.settings().bootstrap?.enabled === false) return empty;
+    const settings = this.settings();
+    if (!settings.graph.enabled || !settings.bootstrap.enabled) return empty;
     try {
       const at = this.now();
       let profiles = 0;
@@ -668,9 +669,10 @@ export class SocialMemory {
         topic,
         personNotes: this._personNotesForPersons(key, personIds, userIdByPerson),
         now: this.now(),
-        maxChars: settings.prompt.maxChars,
+        dossierCard,
+        maxChars: settings.prompt.maxChars - 2,
         maxPeople: settings.prompt.maxPeople,
-        maxEpisodes: settings.prompt.maxEpisodes,
+        maxEpisodes: settings.episodes.enabled ? settings.prompt.maxEpisodes : 0,
         ...(tiers && tiers.enabled !== false && settings.contextTiers.enabled ? {
           tiers: {
             ...tiers,
@@ -680,10 +682,7 @@ export class SocialMemory {
           }
         } : {})
       });
-      const tieredOn = Boolean(tiers && tiers.enabled !== false && settings.contextTiers.enabled);
-      // 开启水层后深海已折叠进分层块，不再单独前置档案卡。
-      const combined = tieredOn ? out.text : [dossierCard, out.text].filter(Boolean).join('\n\n');
-      return combined ? `${combined}\n\n` : '';
+      return out.text ? out.text + '\n\n' : '';
     } catch (error) {
       this.logger(`[social] 社会上下文生成失败（忽略）：${error?.message ?? error}`);
       return '';
@@ -839,7 +838,8 @@ export class SocialMemory {
 
   consolidate({ limit = 200 } = {}) {
     const settings = this.settings();
-    if (!settings.enabled || !settings.consolidate.enabled || !this._ready()) return { done: false, reason: 'disabled' };
+    if (!settings.enabled || !settings.graph.enabled || !settings.episodes.enabled || !settings.consolidate.enabled
+        || !this._ready()) return { done: false, reason: 'disabled' };
     try {
       const result = this.episodes.consolidate({ now: this.now(), limit, graph: this.graph });
       this._liveDossiersCache = null;

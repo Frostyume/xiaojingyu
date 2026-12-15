@@ -21,13 +21,19 @@ import {
   classifyLogLines, deepMerge, freeDiskSpace, pidAlive
 } from '../runtime/kernel/health.js';
 import { validateConfigObject, migrateConfigObject, CONFIG_VERSION } from '../runtime/kernel/config-schema.js';
-import { backupConfigFile } from '../runtime/kernel/config-backup.js';
+import { supervisorView, runtimeBuild, ownsConsole, checkConsoleReply, receiveStatus } from '../runtime/kernel/supervisor.js';
+import { atomicWriteJson } from '../runtime/kernel/state-file.js';
+import { createConfigWriter } from '../runtime/kernel/config-store.js';
+import { Inbox } from '../runtime/kernel/inbox.js';
+import { Outbox } from '../runtime/kernel/outbox.js';
+import { JobQueue } from '../runtime/kernel/jobs.js';
 import { SCHEMA_VERSION } from '../runtime/kernel/db.js';
 import { sessionFileFor, wakeStatus } from '../runtime/control/controller-cli.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const STATE_DIR = path.join(ROOT, 'state');
 const CONFIG_FILE = path.join(ROOT, 'config.json');
+const configWriter = createConfigWriter({ configFile: CONFIG_FILE, write: atomicWriteJson });
 const args = new Set(process.argv.slice(2));
 const JSON_OUT = args.has('--json');
 const FIX_DSH_PORT = args.has('--fix-dsh-port');
@@ -53,16 +59,6 @@ function run(cmd, argv, timeout = 8000) {
   try {
     return execFileSync(cmd, argv, { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return ''; }
-}
-
-function atomicWriteJson(file, obj) {
-  const tmp = `${file}.doctor-${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
-}
-
-function backupConfig() {
-  return backupConfigFile(CONFIG_FILE, { tag: 'doctor' });
 }
 
 function writableDir(dir) {
@@ -149,7 +145,9 @@ async function main() {
       const byState = Object.fromEntries(outboxRows.map((r) => [r.state, Number(r.n)]));
       const jobsRows = db.all('SELECT state, COUNT(*) AS n FROM jobs GROUP BY state');
       const jobs = Object.fromEntries(jobsRows.map((r) => [r.state, Number(r.n)]));
-      const inbox = Number(db.get("SELECT COUNT(*) AS n FROM events WHERE direction='in' AND processed_at IS NULL")?.n ?? 0);
+      const inbox = new Inbox({ db }).stats();
+      const localUpdates = Outbox.localUpdateStats(db);
+      const { pendingSettlements, invalidSettlements, stoppedSettlements } = JobQueue.settlementStats(db);
       const version = Number(db.get('SELECT MAX(version) AS v FROM schema_migrations')?.v ?? 0);
       db.close();
       const stat = fs.statSync(dbPath);
@@ -157,10 +155,33 @@ async function main() {
       add('db.migrations', version === SCHEMA_VERSION ? 'ok' : 'warn', 'SQLite 迁移', `已应用 v${version}（期望 v${SCHEMA_VERSION}）`);
       add('outbox', (byState.uncertain || byState.dead) ? 'warn' : 'ok', '出站队列',
         `pending=${byState.pending ?? 0} sent=${byState.sent ?? 0} uncertain=${byState.uncertain ?? 0} dead=${byState.dead ?? 0}`,
-        { byState });
-      add('jobs', (jobs.dead ?? 0) > 0 ? 'warn' : 'ok', '任务队列',
+        { byState, ...localUpdates });
+      if (localUpdates.unconfirmedDirectReplies) {
+        add('reply.delivery', 'warn', '文字直发', '待核对=' + localUpdates.unconfirmedDirectReplies + '，请先核对 QQ 记录，勿直接重发');
+      }
+      if (localUpdates.unconfirmedLifeNotices) {
+        add('life.delivery', 'warn', '生活通知直发', '待核对=' + localUpdates.unconfirmedLifeNotices + '，请先核对 QQ 记录，勿直接重发');
+      }
+      if (localUpdates.unconfirmedDirectReminders) {
+        add('reminder.delivery', 'warn', '提醒直发', '待核对=' + localUpdates.unconfirmedDirectReminders + '，请先核对 QQ 记录，勿直接重发');
+      }
+      const syncPaused = cfg.storage?.outboxEnabled === false;
+      const waiting = localUpdates.pendingHistoryUpdates + localUpdates.pendingReadUpdates;
+      add('outbox.local', syncPaused && waiting ? 'warn' : 'ok', '会话同步',
+        '前台记录待同步=' + localUpdates.pendingHistoryUpdates + ' 已读及补发回执待同步=' + localUpdates.pendingReadUpdates
+          + (syncPaused && waiting ? ' 出站队列已停用，自动同步暂停' : ''), localUpdates);
+      if (invalidSettlements || stoppedSettlements) {
+        add('jobs.settlement-invalid', 'fail', '任务结果记录异常',
+          '运行中=' + invalidSettlements + '，已停止=' + stoppedSettlements + '。请核对实际执行结果，勿直接重试。');
+      }
+      if (pendingSettlements) {
+        add('jobs.settlement', 'warn', '任务结果待补写', '待补写=' + pendingSettlements +
+          (cfg.storage?.jobsEnabled === false ? ' 任务队列已停用，自动补写暂停' : ' 请检查本地存储，勿重复执行任务'));
+      }
+      add('jobs', (jobs.dead ?? 0) > 0 || pendingSettlements || invalidSettlements || stoppedSettlements ? 'warn' : 'ok', '任务队列',
         `pending=${jobs.pending ?? 0} running=${jobs.running ?? 0} dead=${jobs.dead ?? 0}`, { byState: jobs });
-      add('inbox', inbox > 50 ? 'warn' : 'ok', '入站队列', `未处理=${inbox}`);
+      add('inbox', (inbox.unprocessed > 50 || inbox.uncertain || inbox.expired || inbox.rejected) ? 'warn' : 'ok', '入站队列',
+        '未处理=' + inbox.unprocessed + ' 待核对=' + inbox.uncertain + ' 已过期=' + inbox.expired + ' 已拒收=' + (inbox.rejected ?? 0), { inbox });
     } catch (error) {
       add('db.open', 'fail', 'SQLite', `打不开：${error?.message ?? error}`);
     }
@@ -210,10 +231,7 @@ async function main() {
       add('dsh.fix', 'fail', '修正 DSH 端口', '没有发现可用的 DSH 端口，未修改 config.json');
     } else {
       try {
-        const backup = backupConfig();
-        const file = readJson(CONFIG_FILE, {});
-        file.dsh = { ...(file.dsh ?? {}), baseUrl: `http://127.0.0.1:${target}` };
-        atomicWriteJson(CONFIG_FILE, file);
+        const { backup } = configWriter.repairDshPort(target, cfg.dsh?.baseUrl, 'doctor');
         add('dsh.fix', 'ok', '修正 DSH 端口', `dsh.baseUrl → 端口 ${target}；备份 ${path.basename(backup)}；需重启桥接生效`);
       } catch (error) {
         add('dsh.fix', 'fail', '修正 DSH 端口', error?.message ?? String(error));
@@ -245,38 +263,87 @@ async function main() {
   const lockPid = Number(String(fs.existsSync(path.join(STATE_DIR, 'bridge.lock'))
     ? fs.readFileSync(path.join(STATE_DIR, 'bridge.lock'), 'utf8').trim() : '0')) || 0;
   const alive = pidAlive(lockPid);
-  add('bridge.process', alive ? 'ok' : 'warn', '桥接进程', alive ? `运行中（PID ${lockPid}）` : '未运行 / 锁文件不存在');
-  const consolePort = Number(cfg.consolePort) || 3100;
-  const consoleListening = listens.some((l) => l.port === consolePort && /^(127\.0\.0\.1|0\.0\.0\.0|::)$/.test(l.addr));
-  add('bridge.port', consoleListening ? 'ok' : 'warn', '控制台端口', consoleListening ? `${consolePort} LISTENING` : `${consolePort} 未监听`);
+  const view = alive ? supervisorView(STATE_DIR, lockPid) : null;
+  add('bridge.process', view ? 'ok' : 'warn', '桥接进程', view ? '实例锁与心跳一致' :
+    alive ? '锁对应进程存在，实例身份未确认' : '未运行 / 锁文件不存在');
+  const entryBuild = runtimeBuild(ROOT, path.join(ROOT, 'app/whale.js'));
+  const sameBuild = !!view?.entryHash && view.entryHash === entryBuild.entryHash &&
+    !!view.version && view.version === entryBuild.version;
+  add('bridge.runtime', alive && view ? 'ok' : 'warn', '本目录实例心跳',
+    alive && view ? (view.guarded ? '心跳有效，受守护' : '心跳有效，未受守护') : '未取得可核验的本目录心跳');
+  let health = view;
+  let verifiedReply = false;
+  const consolePort = cfg.consolePort === 0 ? view?.consolePort : Number(cfg.consolePort) || 3100;
+  const consoleListening = ownsConsole({ alive, pid: lockPid, listeners: listens, port: consolePort, view });
+  add('bridge.port', consoleListening ? 'ok' : 'warn', '控制台端口',
+    consoleListening ? `${consolePort} 与本目录实例一致` : '未确认监听端口属于本目录实例');
 
+  let privateHealth = view;
   let token = String(cfg.consoleToken ?? '').trim();
-  if (!token) {
+  if (consoleListening && !token) {
     try { token = fs.readFileSync(path.join(STATE_DIR, 'console-token'), 'utf8').trim(); } catch {}
   }
   if (consoleListening && token) {
     try {
       const res = await fetch(`http://127.0.0.1:${consolePort}/api/status`, {
-        headers: { 'x-console-token': token }, signal: AbortSignal.timeout(2500)
+        headers: { 'x-console-token': token }, redirect: 'error', signal: AbortSignal.timeout(2500)
       });
       const body = await res.json().catch(() => ({}));
-      add('bridge.api', res.ok ? 'ok' : 'fail', '控制台 API', res.ok ? '鉴权与响应正常' : `HTTP ${res.status}`);
-      if (res.ok && body) {
+      const apiReady = res.ok && checkConsoleReply(body, view);
+      add('bridge.api', apiReady ? 'ok' : 'fail', '控制台 API',
+        apiReady ? '鉴权、实例和响应结构已核验' : res.ok ? '运行实例不匹配或响应无效' : 'HTTP ' + res.status);
+      if (apiReady) {
+        // A verified live read may be newer than the last heartbeat.
+        verifiedReply = true;
+        health = body.supervisor;
+        privateHealth = health;
+        if (body.privateStateUnverified !== undefined || body.privateSessions !== undefined) privateHealth = body;
         add('bridge.mode', 'ok', '当前模式', `${body.mode ?? '?'}；角色 ${body.role || '无'}（${body.roleMode ?? '?'}）`);
         const groups = Array.isArray(body.allowGroups) ? body.allowGroups.length : 0;
         const privates = Array.isArray(body.allowPrivate) ? body.allowPrivate.length : 0;
         add('qq.allow', groups + privates > 0 ? 'ok' : 'warn', '发送白名单', `群 ${groups} 个 / 私聊 ${privates} 个`);
-        add('bridge.dsh', body.dshReady ? 'ok' : 'warn', 'DSH 就绪', body.dshReady ? '会话可用' : '桥接尚未连上 DSH');
-        add('bridge.snowluma', body.snowluma?.connected ? 'ok' : 'warn', 'SnowLuma 链路',
-          body.snowluma?.connected
-            ? `已连接；good=${body.snowluma.good ?? '?'}；最近事件 ${Math.round(Number(body.snowluma.lastPacketAgoMs) || 0) / 1000}s 前`
-            : '未连接（检查 SnowLuma 是否登录 / token 是否随账号变化）');
+        const ready = body.dshReady && !body.dshPolicyIssue;
+        add('bridge.dsh', ready ? 'ok' : 'warn', 'DSH 就绪', ready ? '会话可用'
+          : body.dshPolicyIssue ? 'DSH 策略或初始化状态待核对' : '桥接尚未连上 DSH');
+        const conflicts = body.replyCheckpointConflicts;
+        const verified = Number.isSafeInteger(conflicts) && conflicts >= 0;
+        add('reply.checkpoints', verified && conflicts === 0 ? 'ok' : conflicts === undefined ? 'warn' : 'fail',
+          '回复进度', !verified ? '实例未提供有效的回复进度核验结果，请检查桥接版本、聊天文件和数据库'
+            : conflicts ? '进度冲突会话数=' + conflicts + '，请核对配套备份和实际投递回执' : '未发现回复进度冲突');
+        const receive = receiveStatus(body.snowluma);
+        const explanation = { ok: '已连接，有近期事件且接收自检良好', disconnected: '未连接',
+          unknown: '已连接，缺少接收自检或近期事件证据', degraded: '已连接，接收自检异常、账号离线或长时间静默' };
+        add('bridge.snowluma', receive === 'ok' ? 'ok' : receive === 'degraded' ? 'fail' : 'warn',
+          'SnowLuma 链路', explanation[receive]);
       }
     } catch (error) {
       add('bridge.api', 'fail', '控制台 API', String(error?.message ?? error));
     }
   } else {
-    add('bridge.api', 'warn', '控制台 API', consoleListening ? '没有可用的控制台令牌' : '控制台未监听，跳过');
+    add('bridge.api', 'warn', '控制台 API', consoleListening ? '没有可用的控制台令牌' : '未核验监听实例，跳过鉴权请求');
+  }
+
+  add('bridge.version', sameBuild && verifiedReply ? 'ok' : 'warn', '运行版本与本地源码',
+    !sameBuild ? '版本或运行源码不一致，或缺少启动指纹'
+      : verifiedReply ? '启动版本、运行源码指纹、心跳和控制台响应一致' : '磁盘与心跳相符，未取得匹配的控制台响应');
+  if (health) {
+    if (health.volatileJobResult) {
+      add('bridge.job-result', 'fail', '任务结果仅存于内存', '请保留当前实例，检查 SQLite 写入。核对任务结果后再重启。');
+    }
+    add('bridge.writable', health.stateWritable ? 'ok' : 'fail', '关键状态写入',
+      health.stateWritable ? '未触发只读降级' : '会话或提醒存储已降级，自动重启将被拒绝');
+    add('bridge.backup', health.backupError ? 'fail' : health.storage ? 'ok' : 'warn', '存储与每日快照',
+      health.backupError ? '每日快照校验失败' : health.storage ? '存储已初始化，未报告快照错误' : '存储未启用或未就绪');
+  }
+  if (privateHealth) {
+    const { privateSessions: count, privateStateUnverified: dirty } = privateHealth;
+    const unknown = dirty == null && count == null;
+    const valid = dirty === false && Number.isSafeInteger(count) && count >= 0;
+    add('bridge.private-turns', unknown ? 'warn' : valid ? 'ok' : 'fail', '后台静默保护',
+      unknown ? '当前实例未提供保护状态，请核对运行版本'
+        : dirty === true ? '静默记录写入待核对。保留原实例，检查会话文件和数据库。'
+        : !valid ? '保护状态无效，请检查运行版本和会话存储'
+        : count ? '受保护会话数=' + count + '，回退前请核对后台回合' : '没有待核对的静默记录');
   }
 
   // ── 角色 / preset ─────────────────────────────────────────────────────────
@@ -374,17 +441,15 @@ async function main() {
     ignoredConfig && ignoredState ? 'config.json 与 state/ 已排除' : 'config.json / state/ 未被忽略，禁止提交');
 
   if (FIX_CONFIG) {
-    const migrated = migrateConfigObject(cfg);
-    if (!migrated.changed) {
-      add('config.fix', 'ok', '配置迁移', '无需修改');
-    } else {
-      try {
-        const backup = backupConfig();
-        atomicWriteJson(CONFIG_FILE, migrated.config);
-        add('config.fix', 'ok', '配置迁移', `已写入 v${CONFIG_VERSION}；备份 ${path.basename(backup)}；需重启桥接`);
-      } catch (error) {
-        add('config.fix', 'fail', '配置迁移', error?.message ?? String(error));
-      }
+    try {
+      const result = configWriter.update(current => {
+        const migrated = migrateConfigObject(current);
+        return migrated.changed ? migrated.config : null;
+      }, 'doctor');
+      add('config.fix', 'ok', '配置迁移', result.changed
+        ? '已写入 v' + CONFIG_VERSION + '；备份 ' + path.basename(result.backup) + '；需重启桥接' : '无需修改');
+    } catch (error) {
+      add('config.fix', 'fail', '配置迁移', error?.message ?? String(error));
     }
   }
 

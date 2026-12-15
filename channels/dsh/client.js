@@ -218,7 +218,8 @@ export const FOLLOW_SNAPSHOT_MESSAGES = 200;
  *         否则会静默漏掉待处理消息（正是上面那个缺陷的形态）。
  */
 export function inboxItemsOfProjections(values) {
-  if (values === null || typeof values !== 'object') return [];
+  if (values == null) return [];
+  if (typeof values !== 'object' || Array.isArray(values)) throw new Error('invalid session inbox projection');
   const inbox = values.inbox;
   // 能力缺失（会话没有活动 agent / 未注册 inbox 投影）⇒ 没有待处理项，不是错误。
   if (inbox === undefined) return [];
@@ -226,6 +227,9 @@ export function inboxItemsOfProjections(values) {
     throw new Error('invalid session inbox projection');
   }
   const items = [];
+  if (!Object.hasOwn(inbox, 'next-turn') && !Object.hasOwn(inbox, 'next-step')) {
+    throw new Error('invalid session inbox projection');
+  }
   for (const boundary of ['next-turn', 'next-step']) {
     const list = inbox[boundary];
     if (list === undefined) continue;
@@ -453,19 +457,31 @@ export class NodeApiClient extends AbstractApiClient {
       // _readSessionQueue 已把 inbox 项校验成 MessageId 列表（取不到 id 会直接抛错）。
       const itemIds = await this._readSessionQueue(sessionId, queueSignal);
       for (const itemId of new Set(itemIds)) {
-        const response = await this.callUnary('session/updateQueue', {
-          sessionId, itemId, action: { kind: 'remove' }
-        }, sig);
-        if (response.result?.ok) removed += 1;
-        else if (response.result?.error?.code !== 'session/queue-item-not-found') unwrap(response, 'session/updateQueue');
-        // 已被 agent 取走的队列项不再存在；接下来的 cancel 会取消当前 turn。
+        try {
+          const response = await this.callUnary('session/updateQueue', {
+            sessionId, itemId, action: { kind: 'remove' }
+          }, sig);
+          const { result } = response;
+          if (result?.ok === true && result.value?.accepted === true) removed += 1;
+          else if (result?.ok !== false || result.error?.code !== 'session/queue-item-not-found') {
+            throw new Error('unconfirmed session/updateQueue receipt');
+          }
+        } catch (error) {
+          // Preserve the first failure but still attempt remaining removals and cancel.
+          failure ??= error;
+          if (sig.aborted) break;
+        }
       }
     } catch (error) {
       failure = error;
     }
     try {
       const response = await this.callUnary('session/cancel', { sessionId }, sig);
-      if (!response.result?.ok && response.result?.error?.code !== 'session/not-found') unwrap(response, 'session/cancel');
+      const { result } = response;
+      if (!(result?.ok === true && result.value?.accepted === true)
+          && !(result?.ok === false && result.error?.code === 'session/not-found')) {
+        throw new Error('unconfirmed session/cancel receipt');
+      }
     } catch (error) {
       failure ??= error;
     }
@@ -492,12 +508,17 @@ export class NodeApiClient extends AbstractApiClient {
     signal?.throwIfAborted();
     try {
       const response = await this.callUnary('session/projections', { sessionId }, signal);
-      if (response.result?.ok) {
+      if (response.result?.ok === true) {
         // value === null ⇒ 会话不在宿主注册表里（已归档/从未挂载）⇒ 没有待处理项。
-        return inboxItemIds(inboxItemsOfProjections(response.result.value?.values));
+        const block = response.result.value;
+        if (block === null) return [];
+        if (!block?.values || typeof block.values !== 'object' || Array.isArray(block.values)) {
+          throw new Error('invalid session/projections response');
+        }
+        return inboxItemIds(inboxItemsOfProjections(block.values));
       }
       // `session/not-found` 同样意味着没有队列可清；其余错误交给回退路径判定。
-      if (response.result?.error?.code === 'session/not-found') return [];
+      if (response.result?.ok === false && response.result.error?.code === 'session/not-found') return [];
       // endpoint 不存在之类的协议级错误 ⇒ 走 control 流回退。
     } catch (error) {
       signal?.throwIfAborted();
@@ -609,6 +630,16 @@ export class NodeApiClient extends AbstractApiClient {
     const full = await response.json();
     if (!full || full.type !== 'server-response' || full.rpcId !== message.rpcId || !full.result) {
       throw new Error(`invalid server-response for ${endpoint}`);
+    }
+    if (endpoint === 'session/prompt') {
+      // The prompt contract requires an explicit acceptance receipt. A
+      // successful RPC alone cannot authorize the model's unread cursor.
+      const { ok, value, error } = full.result;
+      // A contradictory receipt cannot authorize either consumption or a retry.
+      const accepted = ok === true && value?.accepted === true && error == null;
+      const rejected = ok === false && typeof error?.code === 'string' && error.code.trim().length > 0
+        && (value == null || (value?.accepted === false && value.command == null));
+      if (!accepted && !rejected) throw new Error('invalid session/prompt receipt');
     }
     this.onEnvelope(full);
     return { rpcId: full.rpcId, result: full.result };
@@ -921,9 +952,33 @@ export class NodeApiClient extends AbstractApiClient {
   }
 }
 
+// Current SDK responses nest the workspace. Keep the historical flat form
+// only when the nested field is absent. An undefined id would silently create
+// the session outside the selected workspace.
+export function workspaceIdFromCreate(value) {
+  const id = value?.workspace === undefined ? value?.workspaceId : value.workspace?.workspaceId;
+  if (typeof id !== 'string' || !id || id !== id.trim()) {
+    throw Object.assign(new Error('workspace.create 未返回有效工作区标识'), { code: 'DSH_CREATE_RECEIPT' });
+  }
+  return id;
+}
+
+export function sessionIdFromCreate(value, requestedPreset) {
+  const id = value?.sessionId;
+  if (typeof id !== 'string' || !id || id !== id.trim()) {
+    throw Object.assign(new Error('session.create 未返回有效会话标识'), { code: 'DSH_CREATE_RECEIPT' });
+  }
+  // agentPreset is optional in the SDK, but a contradictory receipt cannot
+  // be persisted as if it proved the requested policy.
+  if (requestedPreset && value.agentPreset !== undefined && value.agentPreset !== requestedPreset) {
+    throw Object.assign(new Error('session.create 返回的 preset 与请求不符'), { code: 'DSH_CREATE_RECEIPT' });
+  }
+  return id;
+}
+
 /** 把 RpcResponse 的结果槽解出来；业务错误直接抛出。 */
 export function unwrap(response, label) {
-  if (response.result.ok) return response.result.value;
+  if (response.result.ok === true) return response.result.value;
   const { code, message } = response.result.error;
   throw new Error(`${label} failed: ${code}: ${message}`);
 }

@@ -153,6 +153,7 @@ export function createLifeButler(port, options = {}) {
     registerJobHandler(port, 'life.sync', (job) => handleJob(job));
     registerJobHandler(port, 'life.brief', (job) => handleJob(job));
     registerJobHandler(port, 'life.push', (job) => handleJob(job));
+    registerJobHandler(port, 'life.notify', (job) => handleJob(job));
     try {
       retention.run(Number(clock.now()), { adapterIds: adapters.map((adapter) => adapter.id) });
     } catch (error) {

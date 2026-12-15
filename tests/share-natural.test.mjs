@@ -19,7 +19,7 @@ const GROUP = 'group:87654321';
 const NEWS_TEXT = '昨晚那场球打得真好看，我全程盯着屏幕没敢走神。第一局输的时候我还以为要凉了。结果后面越打越稳，节奏完全回来了。最后那波团战太关键，直接让二追三。这种翻盘我看一次激动一次。';
 const NEWS_URL = 'https://example.com/match-1';
 
-function makeHarness({ template = 'news', naturalEnabled = true, mediaMode = 'none', output = null } = {}) {
+function makeHarness({ template = 'news', naturalEnabled = true, mediaMode = 'none', output = null, beforeOutput = null, textReply = null, imageReply = null, ownerReply = null, imageBytes = () => 'fixture', available = true } = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-share-natural-'));
   const sent = [];
   const images = [];
@@ -59,6 +59,7 @@ function makeHarness({ template = 'news', naturalEnabled = true, mediaMode = 'no
     sessions: {
       create: async () => ({ result: { ok: true, value: { sessionId: 'sess1' } } }),
       prompt: async ({ sessionId }) => {
+        beforeOutput?.(innerRef, cfg);
         const text = JSON.stringify(currentOutput ?? {});
         innerRef.handleEvent(sessionId, { type: 'turn/start', data: { turn: 't1' } });
         innerRef.handleEvent(sessionId, { type: 'assistant/message', data: { turn: 't1', message: { content: [{ type: 'text', text }] } } });
@@ -67,12 +68,13 @@ function makeHarness({ template = 'news', naturalEnabled = true, mediaMode = 'no
       }
     }
   };
-  const inner = createInnerLife({
+  const restart = () => createInnerLife({
+    fetchShareIllustrations: async () => [{ buffer: Buffer.from(imageBytes()), host: 'example.com' }],
     cfg, api, stateDir,
     log: () => {},
-    sendToQQ: async (key, msg) => { sent.push({ key, msg: String(msg) }); return true; },
+    sendToQQ: async (key, msg) => { sent.push({ key, msg: String(msg) }); return textReply ? textReply(sent.length) : true; },
     lastSendSucceeded: () => true,
-    onebotSend: async () => ({ message_id: 'm1' }),
+    onebotSend: async (...args) => ownerReply ? ownerReply(...args) : { message_id: 'm1' },
     mdToPlain: (t) => String(t ?? ''),
     getSimulationState: () => ({ recentMessages: [], unread: [], lastIncomingAt: 0 }),
     isSessionAllowedInCurrentMode: () => true,
@@ -87,13 +89,14 @@ function makeHarness({ template = 'news', naturalEnabled = true, mediaMode = 'no
     appendActivity: () => {},
     imageLibrary: {
       sendToKey: async (key, id, opts = {}) => { images.push({ key, id, caption: opts.caption ?? '' }); return true; },
-      sendManyToKey: async (key, ids, opts = {}) => { for (const id of ids) images.push({ key, id, caption: opts.caption ?? '' }); return true; },
-      add: () => ({ id: 'img1' }),
+      sendManyToKey: async (key, ids, opts = {}) => { for (const id of ids) images.push({ key, id, caption: opts.caption ?? '' }); return imageReply ? imageReply() : true; },
+      add: () => available ? { id: 'img1' } : null,
       remove: () => {}
     }
   });
+  const inner = restart();
   innerRef = inner;
-  return { inner, sent, images, stateDir, cfg, setOutput: (o) => { currentOutput = o; } };
+  return { inner, restart: () => (innerRef = restart()), sent, images, stateDir, cfg, setOutput: (o) => { currentOutput = o; } };
 }
 
 function writePending(stateDir, { title, text, sourceUrl = '', links = [], facetId = 'default' }) {
@@ -222,4 +225,203 @@ test('stripShareUrls：去掉正文里的链接，保留点评', async () => {
   assert.equal(typeof stripShareUrls, 'function');
   assert.equal(stripShareUrls('看这个\nhttps://example.com/a\n不错'), '看这个\n不错');
   assert.equal(stripShareUrls('纯点评没有链接'), '纯点评没有链接');
+});
+
+test('generation cannot overwrite pause, module switches or a revoked target', async () => {
+  for (const change of ['pause', 'target', 'off']) {
+    const h = makeHarness({ template: 'news', beforeOutput: (inner, cfg) => {
+      if (change === 'pause') inner.setShareModulePaused('demo', true);
+      const demo = cfg.simulation.shareModules.modules.demo;
+      if (change === 'target') demo.targets = [];
+      if (change === 'off') demo.enabled = false;
+    } });
+    try {
+      h.setOutput({ title: '让二追三', text: NEWS_TEXT, time: '11 月 10 日 22:00', sourceUrl: 'https://example.com/match-2' });
+      const res = await h.inner.runShareModule('demo', { force: true, ignoreGuards: true });
+      assert.equal(res.status, { pause: 'paused', target: 'target-changed', off: 'disabled' }[change]);
+      assert.equal(h.sent.length, 0);
+      if (change === 'pause') {
+        const state = JSON.parse(fs.readFileSync(path.join(h.stateDir, 'share-modules.json'), 'utf8'));
+        assert.equal(state.modules.demo.paused, true);
+        assert.equal(state.modules.demo.nextAt, 0);
+      }
+    } finally { fs.rmSync(h.stateDir, { recursive: true, force: true }); }
+  }
+});
+
+const sampleNews = { title: '让二追三', text: NEWS_TEXT, time: '11 月 10 日 22:00', sourceUrl: NEWS_URL };
+const runDemo = inner => inner.runShareModule('demo', { force: true, ignoreGuards: true });
+const readDemo = h => JSON.parse(fs.readFileSync(path.join(h.stateDir, 'share-modules.json'), 'utf8')).modules.demo;
+
+test('direct image delivery with a missing receipt must never repeat its caption or advance to comments', async t => {
+  for (const naturalEnabled of [false, true]) {
+    for (const failure of ['timeout', 'empty']) {
+      const h = makeHarness({ naturalEnabled, output: sampleNews, mediaMode: 'auto',
+        imageReply: () => {
+          if (failure === 'timeout') throw Object.assign(new Error('no receipt'), { code: 'OUTBOX_TIMEOUT' });
+          return false;
+        } });
+      t.after(() => fs.rmSync(h.stateDir, { recursive: true, force: true }));
+      const result = await runDemo(h.inner);
+      assert.equal(h.images.length, 1);
+      assert.equal(h.sent.length, 0, 'no text fallback once the image has been submitted');
+      assert.equal(result.status, 'delivery-unconfirmed');
+      assert.equal(readDemo(h).sentToday, 0);
+      assert.ok(readDemo(h).pending.delivery.id);
+      assert.equal((await runDemo(h.restart())).status, 'delivery-unconfirmed');
+      assert.equal(h.images.length, 1);
+    }
+  }
+});
+
+test('direct share records intent before sending and holds a partial delivery across restarts', async t => {
+  let marker;
+  const h = makeHarness({ output: sampleNews, textReply: n => {
+    if (n === 1) marker = readDemo(h).pending?.delivery?.id;
+    return n === 1;
+  } });
+  t.after(() => fs.rmSync(h.stateDir, { recursive: true, force: true }));
+  const result = await runDemo(h.inner);
+  assert.equal(h.sent.length, 2);
+  assert.equal(result.status, 'delivery-unconfirmed');
+  assert.ok(marker);
+  assert.equal(readDemo(h).pending.delivery.id, marker);
+  assert.equal(readDemo(h).sentToday, 0);
+  assert.equal(readDemo(h).nextAt, 0);
+  const restarted = h.restart();
+  const pending = restarted.getShareModulesStatus().modules.find(m => m.id === 'demo').pending;
+  assert.equal(pending.needsReview, true);
+  assert.equal(pending.draftId, '');
+  assert.equal((await restarted.publishShareDraft('demo', { force: true })).status, 'delivery-unconfirmed');
+  assert.equal((await runDemo(restarted)).status, 'delivery-unconfirmed');
+  assert.equal(h.sent.length, 2);
+});
+
+test('direct shares finalize once and local image preparation failure still permits text', async t => {
+  for (const available of [true, false]) {
+    const h = makeHarness({ naturalEnabled: false, output: sampleNews, mediaMode: 'auto', available });
+    t.after(() => fs.rmSync(h.stateDir, { recursive: true, force: true }));
+    assert.equal((await runDemo(h.inner)).status, 'sent');
+    assert.equal(h.images.length, Number(available));
+    assert.equal(h.sent.filter(x => x.msg.includes('昨晚那场球')).length, Number(!available));
+    const state = readDemo(h);
+    assert.equal(state.pending, null);
+    assert.equal(state.sentToday, 1);
+    assert.equal(state.history.length, 1);
+  }
+});
+
+const chooseFirst = inner => inner.handleOwnerCommand('用第1种', { kind: 'private', isOwner: true });
+function tipPreview(t, options = {}) {
+  const h = makeHarness({ naturalEnabled: false, output: sampleNews, ...options });
+  t.after(() => fs.rmSync(h.stateDir, { recursive: true, force: true }));
+  h.cfg.features.aiTips = true;
+  const settings = h.cfg.simulation;
+  settings.innerLife.aiTips = { enabled: true, images: false, target: GROUP };
+  settings.shareModules.modules.ai_tips = { ...settings.shareModules.modules.demo, id: 'ai_tips' };
+  return { ...h, settings, file: path.join(h.stateDir, 'share-modules.json') };
+}
+
+test('numbered tip selection cannot send stale legacy previews after a pause', async t => {
+  const h = tipPreview(t);
+  fs.writeFileSync(path.join(h.stateDir, 'ai-tips.json'), JSON.stringify({
+    lastPreview: { at: 1, items: [sampleNews] }, paused: true
+  }));
+  await chooseFirst(h.inner);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.images.length, 0);
+  assert.equal(h.inner.getAiTipsStatus().preview, null);
+});
+
+test('numbered tip selection is single-use and charges the current share ledger once', async t => {
+  const h = tipPreview(t);
+  assert.equal((await h.inner.previewAiTipsToOwner(1)).status, 'ok');
+  assert.equal(h.inner.getAiTipsStatus().preview.count, 1);
+  await Promise.all([chooseFirst(h.inner), chooseFirst(h.inner)]);
+  assert.equal(h.sent.filter(x => x.msg.includes('昨晚那场球')).length, 1);
+  const state = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  assert.equal(state.modules.ai_tips.sentToday, 1);
+  assert.equal(state.groups[GROUP].sentToday, 1);
+  assert.equal(state.daily.sent, 1);
+  assert.equal(h.inner.getAiTipsStatus().preview, null);
+  const restarted = h.restart();
+  restarted.setAiTipsPaused(true);
+  assert.equal(restarted.getAiTipsStatus().today, 1);
+  assert.equal(restarted.getAiTipsStatus().total, 1);
+  await chooseFirst(restarted);
+  assert.equal(h.sent.filter(x => x.msg.includes('昨晚那场球')).length, 1);
+});
+
+test('numbered tips recheck target, mode, permission, expiration and preview receipt', async t => {
+  for (const change of ['pause', 'target', 'off', 'expired', 'owner', 'mode']) {
+    const h = tipPreview(t, { ownerReply: () => change === 'owner' ? null : { message_id: 1 } });
+    const preview = await h.inner.previewAiTipsToOwner(1);
+    assert.equal(preview.status, change === 'owner' ? 'preview-failed' : 'ok', change);
+    if (change === 'pause') h.inner.setShareModulePaused('ai_tips', true);
+    if (change === 'target') h.settings.shareModules.modules.ai_tips.targets = ['group:76543'];
+    if (change === 'off') h.cfg.features.aiTips = false;
+    if (change === 'mode') h.settings.innerLife.dryRun = true;
+    if (change === 'expired') {
+      const state = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+      state.modules.ai_tips.lastPreview.items[0].expiresAt = 1;
+      fs.writeFileSync(h.file, JSON.stringify(state));
+    }
+    await chooseFirst(h.inner);
+    assert.equal(h.sent.length, 0, change);
+    assert.equal(h.images.length, 0, change);
+  }
+});
+
+test('numbered image previews send only matching bytes and never duplicate an uncertain submission', async t => {
+  for (const change of ['none', 'changed', 'owner-timeout', 'group-timeout']) {
+    let bytes = 'reviewed';
+    let count = 0;
+    const h = tipPreview(t, {
+      mediaMode: 'auto', imageBytes: () => bytes, imageReply: () => {
+        count++;
+        if ((change === 'owner-timeout' && count === 1) || (change === 'group-timeout' && count === 2)) {
+          throw new Error('lost receipt');
+        }
+        return true;
+      }
+    });
+    const preview = await h.inner.previewAiTipsToOwner(1);
+    assert.equal(preview.status, change === 'owner-timeout' ? 'preview-failed' : 'ok');
+    if (change === 'changed') bytes = 'different';
+    await chooseFirst(h.inner);
+    const restarted = h.restart();
+    await chooseFirst(restarted);
+    const groupCalls = h.images.filter(image => image.key === GROUP);
+    assert.equal(groupCalls.length, Number(['none', 'group-timeout'].includes(change)), change);
+    assert.equal(h.sent.some(x => x.msg.includes('昨晚那场球')), false);
+    assert.equal(restarted.getAiTipsStatus().today, Number(change === 'none'));
+    if (change === 'group-timeout') {
+      const m = restarted.getShareModulesStatus().modules.find(m => m.id === 'ai_tips');
+      assert.equal(m.pending.needsReview, true);
+      assert.equal(m.pending.draftId, '');
+    } else if (change === 'changed') {
+      assert.equal((await restarted.previewAiTipsToOwner(1)).status, 'ok', 'invalid media does not leave a publishable draft');
+    }
+  }
+});
+
+test('invalid legacy tip state cannot be silently migrated or overwritten via a pause', t => {
+  for (const raw of ['{', 'null', '{"paused":"false"}', '{"history":{}}', '{"sentToday":-1}']) {
+    const h = tipPreview(t);
+    const legacy = path.join(h.stateDir, 'ai-tips.json');
+    fs.writeFileSync(legacy, raw);
+    assert.ok(h.inner.getAiTipsStatus().error);
+    assert.throws(() => h.inner.setAiTipsPaused(true));
+    assert.equal(fs.readFileSync(legacy, 'utf8'), raw);
+    assert.equal(fs.existsSync(h.file), false);
+  }
+});
+
+test('an established tip ledger survives first access with an older preview on disk', t => {
+  const h = tipPreview(t);
+  fs.writeFileSync(h.file, JSON.stringify({ modules: { ai_tips: { sentToday: 2, history: [sampleNews] } } }));
+  fs.writeFileSync(path.join(h.stateDir, 'ai-tips.json'), JSON.stringify({ lastPreview: { items: [sampleNews] } }));
+  assert.equal(h.inner.getAiTipsStatus().today, 2);
+  assert.equal(h.inner.getAiTipsStatus().preview, null);
+  assert.equal(h.inner.getAiTipsStatus().total, 1);
 });

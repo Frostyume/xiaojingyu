@@ -4979,6 +4979,7 @@ button.active,.primary {
         <button class="slang-tab" data-slang-tab="confirmed">已确认</button>
         <button class="slang-tab" data-slang-tab="rejected">已拒绝</button>
       </div>
+      <div class="meta err" id="slangReadOnlyNotice" role="alert" hidden>词库加载失败，当前仅供核对。可读条目可能不完整，已暂停写入和聊天引用。请先保留并修复 state/slang.json，再重启桥接。</div>
       <span class="meta" id="slangMsg"></span>
 
       <!-- 候选词面板 -->
@@ -5111,7 +5112,7 @@ button.active,.primary {
       <input type="text" id="wlPrivate" placeholder="123456789">
       <label>管理员 QQ（ownerQQ，最高权限）</label>
       <input type="text" id="ownerQQ" placeholder="123456789">
-      <div class="meta">管理员是唯一可执行管理命令/审批/closed-agent 的 QQ；可留空清除（清除后无管理员，fail-closed）。</div>
+      <div class="meta" id="ownerSource">留空可清除本地管理员。DSH 另有管理员设置时优先使用 DSH 的值。</div>
       <label>拒绝的群号（黑名单，逗号分隔）</label>
       <input type="text" id="dnGroups" placeholder="">
       <label>拒绝的私聊 QQ（黑名单，逗号分隔）</label>
@@ -5214,20 +5215,22 @@ button.active,.primary {
         <button id="clearWsBtn" class="danger">清空 QQ 聊天工作区</button>
         <span class="meta" id="clearWsMsg"></span>
       </div>
-      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
+      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档聊天会话并清空活动日志，保留内心生活和黑话学习工作区。</div>
     </section>
 <section id="section-reliability" data-page="reliability" class="card span-all">
       <h2>存储与队列</h2>
       <div class="row">
         <button id="relRefresh" class="small">刷新</button>
+        <button id="relReview" class="small" data-rel-action="review">只看待核对项</button>
+        <button id="relReviewFirst" class="small" data-rel-action="first" hidden>回到首批</button>
         <span class="meta" id="relMeta">读取中…</span>
       </div>
       <div class="overview-summary" id="relMetrics" style="margin-top:12px"></div>
-      <h3 style="margin-top:18px">出站队列（最近 20 条）</h3>
+      <h3 style="margin-top:18px">出站队列（每页 20 条）</h3>
       <div id="relOutbox" class="tool-log-table">（读取中…）</div>
-      <h3 style="margin-top:18px">任务队列（最近 20 条）</h3>
+      <h3 style="margin-top:18px">任务队列（每页 20 条）</h3>
       <div id="relJobs" class="tool-log-table">（读取中…）</div>
-      <div class="meta" style="margin-top:10px">uncertain = 进程在发送途中退出，无法确认是否已送达；默认不会自动重发，确认后再点“重试”。</div>
+      <div class="meta" style="margin-top:10px">uncertain 表示原投递结果未知。请先核对聊天记录，重试可能产生重复消息。丢弃会停止后续投递，不能撤回已送达的内容。</div>
     </section>
 <section id="section-config" data-page="reliability" class="card span-all">
       <h2>配置（由 schema 生成）</h2>
@@ -5786,11 +5789,18 @@ button.active,.primary {
   }
 })();
 
-async function api(path, method, body, _retried = 0) {
+async function api(path, method, body, _retried = 0, signal = undefined) {
   const headers = body ? {'content-type':'application/json'} : {};
   const token = localStorage.getItem('consoleToken');
   if (token) headers['x-console-token'] = token;
-  const res = await fetch(path, { method: method || 'GET', headers, body: body ? JSON.stringify(body) : undefined });
+  const voice = path === '/api/voice/send' && method === 'POST';
+  const sending = voice && body?.dryRun !== true;
+  const res = await fetch(path, { method: method || 'GET', headers, signal,
+    ...(voice ? { redirect: 'manual' } : {}), body: body ? JSON.stringify(body) : undefined });
+  if (voice && (res.redirected || res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)
+      || res.status === 408 || res.status >= 500)) {
+    return { ok: false, deliveryPending: sending, error: '未收到有效的桥接响应' };
+  }
   if (res.status === 401) {
     if (_retried >= 2) {
       localStorage.removeItem('consoleToken');
@@ -5799,10 +5809,16 @@ async function api(path, method, body, _retried = 0) {
     const t = prompt('请输入控制台访问令牌：');
     if (t) {
       localStorage.setItem('consoleToken', t.trim());
-      return api(path, method, body, _retried + 1);
+      if (sending) return { ok: false, error: '已更新令牌，语音请求未通过认证。请先核对聊天记录。' };
+      return api(path, method, body, _retried + 1, signal);
     }
     localStorage.removeItem('consoleToken');
+    if (sending) return { ok: false, error: '未授权' };
     throw new Error('未授权');
+  }
+  if (voice && !res.ok) {
+    const data = await res.json();
+    return data?.ok === false ? data : { ok: false, deliveryPending: sending, error: '桥接响应异常' };
   }
   return res.json();
 }
@@ -5904,11 +5920,7 @@ async function saveMode(mode) {
   const r = await api('/api/mode', 'POST', { mode, closedAgentPreset: preset });
   if (r.ok) {
     refresh();
-    // 桥接会把模式写穿到 DSH 设置；写穿失败时本地值会在下一次 5 秒轮询被覆盖回滚。
-    // 不提示的话用户只会看到「刚切过去又自己变回来了」，无从判断原因。
-    if (r.dshSynced === false) {
-      alert('模式已写入本地，但未能同步到 DSH 设置（DSH 未运行？）——\n下一次轮询（约 5 秒）会把模式改回去。请检查 DSH 与桥接日志。');
-    }
+    if (r.dshSynced === false) alert('当前 DSH 未注册桥接模式设置，已使用本地模式。');
   } else {
     alert(r.error || '切换失败');
   }
@@ -6156,7 +6168,11 @@ async function refreshWhitelist() {
     const w = await api('/api/whitelist');
     document.getElementById('wlGroups').value = (w.allow.groups || []).join(', ');
     document.getElementById('wlPrivate').value = (w.allow.private || []).join(', ');
-    document.getElementById('ownerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
+    const owner = 'configuredOwnerQQ' in w ? w.configuredOwnerQQ : w.ownerQQ;
+    document.getElementById('ownerQQ').value = owner == null ? '' : String(owner);
+    document.getElementById('ownerSource').textContent = w.ownerOverridden
+      ? '当前管理员由 DSH 指定，修改此处仅更新本地配置。请先在 DSH 设置中清空管理员，才能使用本地配置。'
+      : '本地管理员可以执行管理命令和审批，并使用封闭模式。留空可清除管理员。';
     document.getElementById('dnGroups').value = (w.deny.groups || []).join(', ');
     document.getElementById('dnPrivate').value = (w.deny.private || []).join(', ');
   } catch {}
@@ -6204,7 +6220,7 @@ async function refreshSessions() {
       }
     }));
     box.querySelectorAll('[data-reset-key]').forEach(btn => btn.addEventListener('click', async () => {
-      if (!confirm('确定清除该会话的上下文？下次消息将开新会话。')) return;
+      if (!confirm('确定清除该会话的上下文及待投递聊天消息？独立提醒会保留。下次消息将开新会话。')) return;
       const r = await api('/api/session/reset', 'POST', { key: btn.dataset.resetKey });
       alert(r.ok ? '✅ 已清除上下文' : ('❌ ' + (r.error || '失败')));
       refreshSessions();
@@ -6816,71 +6832,218 @@ function relTime(ms) {
   if (!ms) return '—';
   try { return new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false }); } catch { return '—'; }
 }
+function dshIssueLabel(issue) {
+  const reasons = { starting: '正在确认模式', unreachable: '设置服务不可达', mode: '模式或管理员配置无效',
+    'mode-write': '本地模式写入失败', presets: '无法取得有效预设清单', 'preset-unavailable': '当前聊天预设缺失或挂载失败' };
+  return reasons[issue] || '未就绪';
+}
 async function refreshReliability() {
+  const current = Symbol();
+  refreshReliability.current = current;
   const meta = document.getElementById('relMeta');
   const metrics = document.getElementById('relMetrics');
   const outboxBox = document.getElementById('relOutbox');
   const jobsBox = document.getElementById('relJobs');
   try {
-    const r = await api('/api/reliability');
+    const review = meta.dataset?.review === '1';
+    const query = new URLSearchParams();
+    if (review) {
+      query.set('review', '1');
+      for (const field of ['outboxBefore', 'jobBefore']) {
+        if (meta.dataset[field]) query.set(field, meta.dataset[field]);
+      }
+    }
+    const toggle = document.getElementById('relReview');
+    if (toggle) toggle.textContent = review ? '返回最近记录' : '只看待核对项';
+    const first = document.getElementById('relReviewFirst');
+    if (first) first.hidden = !(review && (meta.dataset.outboxBefore || meta.dataset.jobBefore));
+    const r = await api('/api/reliability' + (review ? '?' + query.toString() : ''));
+    if (refreshReliability.current !== current) return;
     if (!r.ok) throw new Error(r.error || '读取失败');
     const st = r.storage || {};
     meta.textContent = st.ready ? `SQLite 就绪 · schema v${st.schemaVersion ?? '?'} · ${st.dbPath || ''}` : (r.storage?.enabled === false ? '可靠性层已关闭' : 'SQLite 未就绪');
     meta.className = st.ready ? 'meta ok' : 'meta err';
+    const storageIssues = Array.isArray(st.errors) ? st.errors : [];
+    if (storageIssues.length) {
+      const reasons = storageIssues.map(code => {
+        switch (code) {
+          case 'daily-backup': return '每日快照校验失败，请检查备份目录和可用空间';
+          case 'reply-checkpoint-unavailable': return '无法读取回复进度，已暂停文字回复，请检查会话文件和数据库（reply-checkpoint-unavailable）';
+          case 'reply-checkpoint-conflict': return '回复进度与数据库不一致，请核对聊天文件、数据库和实际投递回执（reply-checkpoint-conflict）';
+          case 'reminder-ledger-missing': return '提醒文件缺失，已暂停提醒投递和写入，请核对配套备份（reminder-ledger-missing）';
+          case 'reminder-ledger-unreadable': return '提醒文件不可读，已暂停提醒投递和写入，请检查原文件（reminder-ledger-unreadable）';
+          default: return '存储异常，请查看日志';
+        }
+      });
+      meta.textContent += ' · ' + reasons.join(' · ');
+      meta.className = 'meta err';
+    }
     const metric = (label, value, hint) => `<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong><small>${esc(hint || '')}</small></div>`;
     const ob = r.outbox || {};
     const jb = r.jobs || {};
     const ib = r.inbox || {};
+    if (r.dsh && !r.dsh.ready) {
+      meta.textContent += ' · DSH ' + dshIssueLabel(r.dsh.issue);
+      if (!r.dsh.policyReady) meta.textContent += '，收发队列等待策略确认';
+      meta.className = 'meta err';
+    }
+    if (jb.invalidSettlements) {
+      meta.textContent += ' · 任务结果记录异常 ' + jb.invalidSettlements + ' 项，请先核对实际执行结果，勿直接重试';
+      meta.className = 'meta err';
+    }
+    if (jb.stoppedSettlements) {
+      meta.textContent += ' · 任务结果记录异常，已停止 ' + jb.stoppedSettlements + ' 项，请核对原任务和回执';
+      meta.className = 'meta err';
+    }
+    if (jb.volatileSettlements) {
+      meta.textContent += ' · 任务结果仅存于内存，请保持原实例运行并检查 SQLite 写入';
+    }
+    if (jb.pendingSettlements) {
+      meta.textContent += ' · 任务结果待补写 ' + jb.pendingSettlements + ' 项，请检查本地存储，勿重复执行任务';
+      if (jb.enabled === false) meta.textContent += '，任务队列已停用，自动补写暂停';
+      meta.className = 'meta err';
+    }
+    if (ob.replyCheckpointConflicts) {
+      meta.className = 'meta err';
+      meta.textContent += ' · 回复进度冲突 ' + ob.replyCheckpointConflicts + ' 个会话，已暂停相关文字回复和销账';
+    }
+    if (r.budget?.pendingBudget) {
+      meta.textContent += ' · 预算待补记 ' + r.budget.pendingBudget + ' 条，今日用量可能偏低';
+      meta.className = 'meta err';
+    }
+    if (r.budget?.journalDirty || r.budget?.unreadable || r.budget?.invalidBudget) {
+      meta.textContent += ' · 用量明细未能完整保存或核实，请检查账本文件';
+      meta.className = 'meta err';
+    }
+    if (ob.conflictingReceipts) {
+      meta.textContent += ' · 发件箱回执冲突 ' + ob.conflictingReceipts + ' 条，请核对聊天记录，勿重试';
+      meta.className = 'meta err';
+    }
+    if (ob.unconfirmedDirectReplies) {
+      meta.textContent += ' · 文字直发待核对 ' + ob.unconfirmedDirectReplies + ' 批，请核对 QQ 记录，勿直接重发';
+      meta.className = 'meta err';
+    }
+    if (ob.unconfirmedLifeNotices) {
+      meta.textContent += ' · 生活通知直发待核对 ' + ob.unconfirmedLifeNotices + ' 条，请核对 QQ 记录，勿直接重发';
+      meta.className = 'meta err';
+    }
+    if (ob.unconfirmedDirectReminders) {
+      meta.textContent += ' · 提醒直发待核对 ' + ob.unconfirmedDirectReminders + ' 条，请核对 QQ 记录，勿直接重发';
+      meta.className = 'meta err';
+    }
+    if (ob.pendingHistoryUpdates || ob.pendingReadUpdates) {
+      meta.textContent += ' · 会话待同步，前台记录 ' + (ob.pendingHistoryUpdates ?? 0)
+        + ' 批，已读及补发回执 ' + (ob.pendingReadUpdates ?? 0) + ' 项。请核对发件箱，勿重复发送';
+      if (ob.enabled === false) {
+        meta.textContent += '，出站队列已停用，自动同步暂停';
+        meta.className = 'meta err';
+      }
+    }
+    const prompts = r.prompts || {};
+    if (prompts.privateStateUnverified) {
+      meta.textContent += ' · 后台静默记录写入待核对，请检查会话文件与数据库';
+      meta.className = 'meta err';
+    }
+    if (prompts.privateSessions) {
+      meta.textContent += ' · 后台静默保护 ' + Number(prompts.privateSessions) + ' 个会话，回退版本前请核对 DSH 回合';
+    }
+    if (prompts.rejected) {
+      meta.textContent += ' · 本次运行 DSH 拒收且不重试 ' + Number(prompts.rejected) + ' 条（含本次入站拒收）';
+      meta.className = 'meta err';
+    }
+    if (prompts.queued || prompts.uncertain) {
+      meta.textContent += ' · DSH 内存待补投 ' + (prompts.queued ?? 0) + ' 条，本次运行提交待核对 ' + (prompts.uncertain ?? 0) + ' 条';
+      if (prompts.uncertain) meta.className = 'meta err';
+    }
+    const pendingIn = Number(ib.unprocessed || 0) + Number(ib.buffered || 0);
+    const inboxHint = '待落盘 ' + (ib.buffered ?? 0) + ' / 待核对 ' + (ib.uncertain ?? 0)
+      + ' / 过期 ' + (ib.expired ?? 0) + ' / 入站拒收 ' + (ib.rejected ?? 0) + ' / 本次丢弃 ' + (ib.dropped ?? 0) + ' / 累计落盘 ' + (ib.total ?? 0);
+    if (ib.uncertain || ib.dropped || ib.buffered || ib.rejected) {
+      meta.textContent += ' · 入站异常，请核对处理结果，勿直接重发';
+      meta.className = 'meta err';
+    }
     metrics.innerHTML = [
       metric('出站待发送', String(ob.pending ?? 0), `uncertain ${ob.uncertain ?? 0} / dead ${ob.dead ?? 0}`),
       metric('任务待执行', String(jb.pending ?? 0), `dead ${jb.dead ?? 0}`),
-      metric('入站未处理', String(ib.unprocessed ?? 0), `累计 ${ib.total ?? 0}`),
+      metric('入站未处理', String(pendingIn), inboxHint),
       metric('最早待发', ob.oldestPendingAgeMs ? fmtAgoMs(ob.oldestPendingAgeMs) : '—', '积压时长')
     ].join('');
     const rows = (list, kindLabel) => (list || []).length
       ? `<table><tr><th>#</th><th>${kindLabel}</th><th>状态</th><th>尝试</th><th>时间</th><th>最近错误</th><th>操作</th></tr>${list.map((x) => {
         const isOutbox = kindLabel === 'key';
-        const canRetry = x.state === 'uncertain' || x.state === 'dead';
-        const canDiscard = isOutbox && canRetry;
+        const actionable = Boolean(x.revision) && ['uncertain', 'dead', 'failed'].includes(x.state);
+        const canRetry = actionable && !x.retryBlocked;
+        const canDiscard = isOutbox && actionable;
         const timeLabel = x.nextAttemptAt ? `下次 ${relTime(x.nextAttemptAt)}` : `创建 ${relTime(x.createdAt)}`;
-        return `<tr><td>${x.id}</td><td><code>${esc(x.key || x.type || '')}</code></td><td>${relStatePill(x.state)}</td><td>${x.attempts ?? 0}/${x.maxAttempts ?? '—'}</td><td class="muted small">${esc(timeLabel)}</td><td>${esc((x.lastError || '').slice(0, 120))}</td><td>${canRetry ? `<button class="small" data-rel-action="${isOutbox ? 'outbox' : 'job'}-retry" data-rel-id="${x.id}" data-rel-state="${esc(x.state)}">重试</button>` : ''}${canDiscard ? ` <button class="small danger" data-rel-action="outbox-discard" data-rel-id="${x.id}" data-rel-state="${esc(x.state)}">丢弃</button>` : ''}</td></tr>`;
+        const attrs = `data-rel-id="${x.id}" data-rel-state="${esc(x.state)}" data-rel-confirm="${x.confirmUncertain ? 1 : 0}" data-rel-revision="${esc(x.revision || '')}"`;
+        const retry = canRetry ? `<button class="small" data-rel-action="${isOutbox ? 'outbox' : 'job'}-retry" ${attrs}>重试</button>` : '';
+        const discard = canDiscard ? `<button class="small danger" data-rel-action="outbox-discard" ${attrs}>丢弃</button>` : '';
+        const acknowledge = !isOutbox && actionable && x.canAcknowledge
+          ? `<button class="small" data-rel-action="job-acknowledge" ${attrs}>已核对，保持停止</button>` : '';
+        const reason = x.retryBlocked ? `<span class="muted small">${esc(x.retryBlocked)}</span>` : '';
+        return `<tr><td>${x.id}</td><td><code>${esc(x.key || x.type || '')}</code></td><td>${relStatePill(x.state)}</td><td>${x.attempts ?? 0}/${x.maxAttempts ?? '—'}</td><td class="muted small">${esc(timeLabel)}</td><td>${esc((x.lastError || '').slice(0, 120))}</td><td>${acknowledge} ${retry} ${discard} ${reason}</td></tr>`;
       }).join('')}</table>`
       : '<div class="empty-state"><strong>队列为空</strong></div>';
-    outboxBox.innerHTML = rows(r.recentOutbox, 'key');
-    jobsBox.innerHTML = rows(r.recentJobs, 'type');
+    const more = (list, name, hasMore) => review && hasMore && list?.length
+      ? `<button class="small" data-rel-action="${name}" data-rel-before="${list.at(-1).id}">查看更早记录</button>` : '';
+    outboxBox.innerHTML = rows(r.recentOutbox, 'key') + more(r.recentOutbox, 'older-outbox', r.moreOutbox);
+    jobsBox.innerHTML = rows(r.recentJobs, 'type') + more(r.recentJobs, 'older-jobs', r.moreJobs);
   } catch (error) {
+    if (refreshReliability.current !== current) return;
     meta.textContent = '读取失败：' + (error?.message ?? error);
     meta.className = 'meta err';
   }
 }
 async function onReliabilityAction(event) {
   const button = event.target.closest('[data-rel-action]');
-  if (!button) return;
+  if (!button || button.disabled) return;
   const action = button.dataset.relAction;
+  if (['review', 'first', 'older-outbox', 'older-jobs'].includes(action)) {
+    const view = document.getElementById('relMeta').dataset;
+    if (action === 'review' || action === 'first') {
+      if (action === 'review') view.review = view.review === '1' ? '0' : '1';
+      delete view.outboxBefore;
+      delete view.jobBefore;
+    } else {
+      view[action === 'older-outbox' ? 'outboxBefore' : 'jobBefore'] = button.dataset.relBefore;
+    }
+    await refreshReliability();
+    return;
+  }
   const id = Number(button.dataset.relId);
-  const state = button.dataset.relState || '';
-  if (action === 'outbox-retry' && state === 'uncertain') {
-    if (!confirm('这条消息处于 uncertain：进程在发送途中退出，无法确认是否已送达。\n重试可能让对方收到两条相同消息。确认仍要重试？')) return;
-  }
-  if (action === 'outbox-discard') {
-    if (!confirm('丢弃后这条消息不会再自动发送，只保留在历史里。确定？')) return;
-  }
+  const revision = button.dataset.relRevision;
+  const uncertain = action === 'outbox-retry' && button.dataset.relState === 'uncertain';
+  if (uncertain && !confirm('请先核对聊天记录。原投递结果未知，重试可能让对方收到两条相同消息。仍要重试吗？')) return;
+  const acknowledge = action === 'job-acknowledge';
+  if (acknowledge && !confirm('已核对实际执行结果，确认保持停止吗？此操作只记录核对决定。记录保留期内，同键任务不会自动重新入队。')) return;
+  const stopped = action === 'job-retry' && button.dataset.relConfirm === '1';
+  if (action === 'job-retry' && !confirm(stopped
+    ? '任务结果记录异常，原任务可能已执行。请先核对外部回执，确认需要再次执行吗？'
+    : '将重新执行此任务。请先核对原任务的执行结果，确认继续吗？')) return;
+  if (action === 'outbox-discard' && !confirm('将停止此条和依赖它的未投递分段，之后不能重试。若为提醒，将取消整条提醒的剩余投递。已送达的内容无法撤回。确定丢弃吗？')) return;
   button.disabled = true;
   try {
     const map = {
       'outbox-retry': '/api/reliability/outbox/retry',
       'outbox-discard': '/api/reliability/outbox/discard',
+      'job-acknowledge': '/api/reliability/jobs/acknowledge',
       'job-retry': '/api/reliability/jobs/retry'
     };
-    const r = await api(map[action], 'POST', { id });
-    showConsoleToast(r.ok ? '操作已提交' : ('失败：' + (r.error || '未知错误')));
+    const r = await api(map[action], 'POST', { id, revision, ...(acknowledge && { confirmStop: true }),
+      ...((uncertain || stopped) && { confirmUncertain: true }) });
+    const confirmation = acknowledge ? '已记录核对结果，任务保持停止'
+      : action === 'outbox-discard' ? '已停止后续投递' : '已重新入队，请核对执行结果';
+    showConsoleToast(r.ok ? (r.warning || confirmation) : (r.error || '操作未生效'));
     await refreshReliability();
   } catch (error) {
-    showConsoleToast('操作失败：' + (error?.message ?? error));
+    showConsoleToast('操作失败，刷新后请先核对结果。' + (error?.message ?? error));
+    await refreshReliability();
   } finally {
     button.disabled = false;
   }
 }
+document.getElementById('relReview').addEventListener('click', onReliabilityAction);
+document.getElementById('relReviewFirst').addEventListener('click', onReliabilityAction);
 document.getElementById('relOutbox').addEventListener('click', onReliabilityAction);
 document.getElementById('relJobs').addEventListener('click', onReliabilityAction);
 document.getElementById('relRefresh').addEventListener('click', refreshReliability);
@@ -7470,7 +7633,7 @@ function fillLifePanel(panel) {
   renderLifeStatus('lifeWeeklyStatus', panel.status?.weeklyReview);
 }
 
-async function refreshReminderPanel() {
+async function refreshReminderPanel(interactive = false) {
   const panel = lifePanelState;
   if (!panel) return;
   const meta = document.getElementById('lifeReminderMeta');
@@ -7478,6 +7641,12 @@ async function refreshReminderPanel() {
   const key = panel.reminder?.ownerKey || '';
   if (!key) {
     if (meta) meta.textContent = '未配置 ownerQQ，暂时无法管理主人私聊提醒。';
+    if (list) list.innerHTML = '';
+    return;
+  }
+  // A background panel refresh must not open a credential prompt.
+  if (!interactive && !localStorage.getItem('consoleToken')) {
+    if (meta) meta.textContent = '点击刷新列表，验证控制台令牌后查看主人提醒。';
     if (list) list.innerHTML = '';
     return;
   }
@@ -7492,7 +7661,7 @@ async function refreshReminderPanel() {
     const items = Array.isArray(r.reminders) ? r.reminders : [];
     if (list) {
       list.innerHTML = items.length ? items.map((item) => `<div class="row" style="justify-content:space-between;gap:8px;margin-top:4px">
-        <span>#${esc(item.number ?? '?')} ${esc(item.dueText || '')} · ${esc(item.text || '')} <span class="muted small">${esc(item.status || '')}${item.remainingText ? ' · ' + esc(item.remainingText) : ''}${item.overdue ? ' · 已逾期' : ''}</span></span>
+        <span>#${esc(item.number ?? '?')} ${esc(item.dueText || '')} · ${esc(item.text || '')} <span class="muted small">${esc(item.deliveryLabel || (item.unconfirmedAt ? '投递结果待核对，不会自动重发' : '待触发'))}${!item.deliveryLabel && !item.unconfirmedAt && item.remainingText ? ' · ' + esc(item.remainingText) : ''}${item.overdue && !item.remainingText && !item.deliveryLabel ? ' · 已逾期' : ''}</span></span>
         <button class="small" type="button" data-reminder-cancel="${esc(item.id)}">取消</button>
       </div>`).join('') : '<div class="muted small">没有待触发的提醒。</div>';
     }
@@ -7502,12 +7671,12 @@ async function refreshReminderPanel() {
   }
 }
 
-async function refreshLifePanel() {
+async function refreshLifePanel(interactive = false) {
   try {
     const panel = await api('/api/features/life-panel');
     if (!panel.ok) throw new Error(panel.error || '读取失败');
     fillLifePanel(panel);
-    await refreshReminderPanel();
+    await refreshReminderPanel(interactive);
   } catch (error) {
     for (const id of ['lifePaperSummary', 'lifeGithubSummary', 'lifeDigestSummary', 'lifeReminderSummary', 'lifeCalendarSummary', 'lifeRssSummary', 'lifeWeeklySummary']) {
       lifePanelMsg(id, '读取失败：' + (error?.message ?? error), 'err');
@@ -7652,7 +7821,7 @@ async function refreshContent() {
     metrics.innerHTML = [
       metric('S16 资讯', esp.enabled === false ? '已关闭' : (esp.title ? (esp.kind === 'result' ? '有赛果' : '有更新') : (esp.error ? '抓取失败' : '暂无')), esp.enabled === false ? '分享引擎或赛事开关未开' : (esp.updatedAt ? '更新于 ' + fmtAgoMs(Date.now() - esp.updatedAt) : '未抓取')),
       metric('今日分享', String(sh.today ?? 0), `目标 ${sh.target || '未设置'} / 上限 ${sh.maxPerDay ?? 0}`),
-      metric('空间说说', `${qz.today ?? 0}/${qz.maxPerDay ?? 0}`, qz.paused ? '已暂停' : (qz.pendingDraft ? '有待审草稿' : '正常运行')),
+      metric('空间说说', `${qz.today ?? 0}/${qz.maxPerDay ?? 0}`, qz.paused ? '已暂停' : (qz.pendingDraft?.deliveryPending ? '投递待核对' : qz.pendingDraft ? '有待审草稿' : '正常运行')),
       metric('跨会话记忆', String(mem.personalCount ?? 0), `长期记忆共 ${mem.total ?? 0} 条`),
       metric('联网搜索', String(se.provider || 'auto'), se.configured ? (se.model || '已配置') : '未配置凭据'),
       metric('资源库', lib.enabled === false ? '已关闭' : `${lib.stickers ?? 0} / ${lib.images ?? 0}`, lib.enabled === false ? '表情包体系已关闭' : '表情 / 图片'),
@@ -7693,7 +7862,7 @@ async function refreshContent() {
     const subs = Array.isArray(r.subscriptions) ? r.subscriptions : [];
     const espSubs = document.getElementById('espSubs');
     espSubs.innerHTML = subs.length
-      ? subs.map((s, i) => `<div class="row" style="justify-content:space-between;gap:8px;margin-top:4px"><span>${esc(s.key)} · ${esc(s.topic)} · 今日 ${s.count}/${s.maxPerDay} · 上次 ${esc(contentTime(s.lastAt))}</span><span class="row" style="gap:6px"><button class="small" data-sub-toggle="${i}">${s.enabled ? '暂停' : '启用'}</button><button class="small" data-sub-del="${i}">删除</button></span></div>`).join('')
+      ? subs.map((s, i) => `<div class="row" style="justify-content:space-between;gap:8px;margin-top:4px"><span>${esc(s.key)} · ${esc(s.topic)} · ${s.reviewRequired ? '播报记录异常，已暂停' : '今日 DSH 已接收 ' + Number(s.count || 0) + ' · 待核对 ' + Number(s.unconfirmed || 0) + ' · 拒收不重试 ' + Number(s.rejected || 0) + ' · 限额 ' + Number(s.maxPerDay)} · 上次接收 ${esc(contentTime(s.lastAt))}</span><span class="row" style="gap:6px"><button class="small" data-sub-toggle="${i}">${s.enabled ? '暂停' : '启用'}</button><button class="small" data-sub-del="${i}">删除</button></span></div>`).join('')
       : '<div class="muted small" style="margin-top:4px">还没有赛事订阅</div>';
 
     // ── 主动分享 ──────────────────────────────────────────────────────────
@@ -7712,9 +7881,15 @@ async function refreshContent() {
       + `<div>目标：${esc((sh.targets?.length ? sh.targets : [sh.target]).filter(Boolean).join('、') || '未设置')} · 每个群轮流分享 · 最小间隔 ${Math.round((sh.minGapMs || 0) / 60000)} 分钟 · 安静窗口 ${Math.round((sh.idleMs || 0) / 60000)} 分钟</div>`
       + `<div>下次好奇：${esc(contentTime(sh.nextAt))}</div>`
       + (sh.last ? `<div style="margin-top:4px">上次分享（${esc(contentTime(sh.last.at))}）：${esc(sh.last.text || '')}${contentSafeUrl(sh.last.url) ? ` <a href="${esc(contentSafeUrl(sh.last.url))}" target="_blank" rel="noopener noreferrer">链接</a>` : ''}</div>` : '<div class="muted small">还没有分享记录</div>');
+    function contentReviewButtons(kind, draft, label) {
+      const button = (action, text) => `<button class="small" data-${kind}-action="${action}" data-draft-id="${esc(draft.draftId || '')}">${text}</button>`;
+      if (draft.deliveryPending) return '投递待核对，可能仍在队列中。' + button('reviewed', '已核对，关闭记录');
+      if (draft.previewPending) return '预览尚未确认。请私聊回复「重看说说草稿」，或放弃当前草稿。' + button('cancel', '放弃');
+      return button('approve', label) + button('cancel', '放弃');
+    }
     const sharePending = sh.pendingShare;
     document.getElementById('shareDraft').innerHTML = sharePending
-      ? `<b>待审群分享草稿</b>（${esc(contentTime(sharePending.createdAt))}，${esc(contentTime(sharePending.expiresAt))} 过期）<div style="margin-top:4px">目标：${esc(sharePending.target || '未设置')}<br>${esc(sharePending.text || '')}${contentSafeUrl(sharePending.url) ? `<br><span class="muted small">${esc(sharePending.url)}</span>` : ''}</div><div class="row" style="margin-top:8px"><button class="small" data-share-action="approve">通过并发群</button><button class="small" data-share-action="cancel">放弃</button></div>`
+      ? `<b>${sharePending.deliveryPending ? '群分享待核对' : '待审群分享草稿'}</b>（${esc(contentTime(sharePending.createdAt))}，${esc(contentTime(sharePending.expiresAt))} 过期）<div style="margin-top:4px">目标：${esc(sharePending.target || '未设置')}<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(sharePending.text || '')}</div>${contentSafeUrl(sharePending.url) ? `<br><span class="muted small">${esc(sharePending.url)}</span>` : ''}</div><div class="row" style="margin-top:8px">${contentReviewButtons('share', sharePending, '通过并发群')}</div>`
       : '<div class="muted small">当前没有待审群分享草稿</div>';
     const shareRecent = Array.isArray(sh.recent) ? sh.recent : [];
     document.getElementById('shareHistory').innerHTML = shareRecent.length
@@ -7746,10 +7921,11 @@ async function refreshContent() {
     const sm = r.shareModules || { modules: [] };
     const smList = Array.isArray(sm.modules) ? sm.modules : [];
     const smSummary = document.getElementById('shareModulesSummary');
-    if (smSummary) smSummary.textContent = `${smList.length} 个模块 · 每群 ${sm.limits?.perGroupPerDay ?? 8}/天 · ${sm.limits?.perGroupPerHour ?? 3}/小时`;
+    if (smSummary) smSummary.textContent = sm.error || `${smList.length} 个模块 · 每群 ${sm.limits?.perGroupPerDay ?? 8}/天 · ${sm.limits?.perGroupPerHour ?? 3}/小时`
+      + (sm.global ? ` · 今日完成 ${sm.global.sentToday}/${sm.global.maxPerDay} · 另占额度 ${sm.global.receiptHolds ?? 0}` : '');
     const smBox = document.getElementById('shareModulesBox');
     if (smBox) {
-      smBox.innerHTML = smList.length ? smList.map((m) => {
+      smBox.innerHTML = sm.error ? '' : smList.length ? smList.map((m) => {
         const verify = m.verification === 'approved' ? '已通过' : '验证中';
         const state = !m.enabled ? '未启用' : (m.paused ? '已暂停' : verify);
         const facets = (m.facets || []).map((f) => {
@@ -7761,12 +7937,14 @@ async function refreshContent() {
           + `<button class="small" data-share-mod="detail" data-id="${esc(m.id)}">编辑</button>`
           + `<button class="small" data-share-mod="${m.paused ? 'resume' : 'pause'}" data-id="${esc(m.id)}">${m.paused ? '恢复' : '暂停'}</button>`
           + (m.verification !== 'approved' ? `<button class="small" data-share-mod="verify" data-id="${esc(m.id)}">验证通过</button>` : '')
-          + (m.pending ? `<button class="small" data-share-mod="publish" data-id="${esc(m.id)}">发草稿</button>` : '');
+          + (m.pending?.reviewId ? `<button class="small" data-share-mod="reviewed" data-id="${esc(m.id)}" data-review-id="${esc(m.pending.reviewId)}">已核对，关闭记录</button>` : '')
+          + (m.pending?.draftId ? `<button class="small" data-share-mod="publish" data-id="${esc(m.id)}" data-draft-id="${esc(m.pending.draftId)}">发草稿</button>` : '');
         return `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #e6ebf3">`
           + `<div><b>${esc(m.label)}</b> <span class="muted small">${esc(m.id)} · ${esc(m.template)}${m.runtime && m.runtime !== 'engine' ? ` · ${esc(m.runtime)}` : ''}${legacyOnly ? ' · 旧链路' : ''}</span></div>`
-          + `<div class="muted small">${esc(state)} · 今日 ${m.today ?? 0}/${m.dailyTarget || '—'} · 下次 ${m.nextAt ? esc(contentTime(m.nextAt)) : (m.facets?.[0]?.trigger === 'feed-event' ? '事件触发' : '未安排')}</div>`
+          + `<div class="muted small">${esc(state)} · 今日 ${m.today ?? 0}/${m.maxPerDay === 0 ? 0 : m.dailyTarget || '—'}${m.receiptHolds ? ' · 另占额度 ' + esc(String(m.receiptHolds)) : ''} · 下次 ${m.nextAt ? esc(contentTime(m.nextAt)) : (m.facets?.[0]?.trigger === 'feed-event' ? '事件触发' : '未安排')}</div>`
           + `<div class="muted small">目标：${esc((m.targets || []).join('、') || '未设置')} · facet：${facets || '—'}</div>`
-          + (m.pending ? `<div class="muted small">待确认：${esc(m.pending.title || '')}（${esc(contentTime(m.pending.expiresAt))} 过期）</div>` : '')
+          + (m.pending?.needsReview ? `<div class="muted small">投递待核对 · ${esc(m.pending.title || m.label)} · ${esc(m.pending.target || '')} · ${esc(contentTime(m.pending.createdAt))}。请检查群消息和待发队列，勿重复发布。</div>`
+            : m.pending ? `<div class="muted small">待确认：${esc(m.pending.title || '')}（${esc(contentTime(m.pending.expiresAt))} 过期）</div>` : '')
           + (m.last ? `<div class="muted small">最近：${esc(m.last.title || m.last.text || '')}</div>` : '')
           + (m.lastError ? `<div class="muted small" style="color:#b45309">最近错误：${esc(m.lastError)}</div>` : '')
           + `<div class="row" style="gap:6px;margin-top:6px">${buttons}</div></div>`;
@@ -7792,7 +7970,7 @@ async function refreshContent() {
     document.getElementById('qzoneMinGapMin').value = String(Math.round((Number(qz.minGapMs) || 0) / 60000));
     document.getElementById('qzoneMaxChars').value = String(qz.maxChars ?? 150);
     document.getElementById('qzoneSkipPct').value = String(Math.round((Number(qz.skipProbability) || 0) * 100));
-    document.getElementById('qzoneSummary').textContent = `${feat.qzone !== true ? '总开关已关闭' : (qz.paused ? '已暂停' : '已开启')} · 今日 ${qz.today ?? 0}/${qz.maxPerDay || 0}${qz.pendingDraft ? ' · 有待审草稿' : ''}`;
+    document.getElementById('qzoneSummary').textContent = `${feat.qzone !== true ? '总开关已关闭' : (qz.paused ? '已暂停' : '已开启')} · 今日 ${qz.today ?? 0}/${qz.maxPerDay || 0}${qz.pendingDraft?.deliveryPending ? ' · 投递待核对' : qz.pendingDraft ? ' · 有待审草稿' : ''}`;
     const pauseBtn = document.getElementById('qzonePause');
     pauseBtn.textContent = qz.paused ? '恢复' : '暂停';
     pauseBtn.dataset.action = qz.paused ? 'resume' : 'pause';
@@ -7805,8 +7983,17 @@ async function refreshContent() {
     qzoneBox.innerHTML = `<div>当前北京时间：${esc(nowBeijing)} · ${qz.paused ? '已暂停' : '随缘发'} · 今日 ${qz.today ?? 0} 条${qz.nextAt ? ` · 下次 ${esc(contentTime(qz.nextAt))}` : ''}</div>`
       + `<div>评论自动回复：${qz.commentReplyEnabled === false ? '已关闭' : '已开启'} · 今日已回 ${cw.repliedToday ?? 0}/${cw.maxPerDay ?? qz.commentReplyMaxPerDay ?? 5} · 上次检查 ${cw.lastCheckAt ? esc(contentTime(cw.lastCheckAt)) : '尚未检查'}${cw.lastResult ? `（${esc(cw.lastResult)}）` : ''}</div>`
       + `<div>@ 回复：${cw.mentionEnabled === false ? '已关闭' : '已开启'} · 今日 ${cw.mentionRepliedToday ?? 0}/${cw.mentionMaxPerDay ?? 5}（好友动态里 @ 小鲸鱼；自己的说说按评论回复处理）</div>`
+      + (cw.unavailable ? '<div class="meta err">空间回复记录不可用，请先核查状态文件。</div>' : '')
       + (cw.pendingReply
-        ? `<div style="margin-top:4px">待确认回复（${cw.pendingReply.source === 'mention' ? '好友说说 @' : '说说评论'}，${esc(contentTime(cw.pendingReply.expiresAt))} 过期）：${esc(cw.pendingReply.commentName || '说说正文')} → ${esc(cw.pendingReply.reply || '')}${cw.pendingReply.images ? ` · 配图 ${cw.pendingReply.images} 张` : ''}${cw.pendingReply.otherComments ? ` · 其他评论 ${cw.pendingReply.otherComments} 条` : ''}<div class="muted small">已在主人私聊发送草稿，回复「发回复」发布或「不发回复」放弃</div></div>`
+        ? '<div style="margin-top:4px">' + (cw.pendingReply.deliveryPending
+          ? '<b>空间回复待核对</b> · 已暂停重发'
+          : '待确认回复 · ' + esc(contentTime(cw.pendingReply.expiresAt)) + ' 过期')
+          + ' · ' + (cw.pendingReply.source === 'mention' ? '好友说说 @' : '说说评论')
+          + ' · ' + esc(cw.pendingReply.commentName || '说说正文') + ' → ' + esc(cw.pendingReply.reply || '')
+          + (cw.pendingReply.images ? ' · 配图 ' + esc(cw.pendingReply.images) + ' 张' : '')
+          + (cw.pendingReply.otherComments ? ' · 其他评论 ' + esc(cw.pendingReply.otherComments) + ' 条' : '')
+          + '<div class="muted small">在主人私聊发送「查看回复」，按当前编号'
+          + (cw.pendingReply.deliveryPending ? '登记核对结果。' : '批准或放弃。') + '</div></div>'
         : '')
       + (recentPosts.length
         ? recentPosts.slice(0, 3).map((p) => `<div style="margin-top:4px">[${esc(contentTime(p.at))}] ${esc(p.status || '')}：${esc(p.text || '')}${p.image ? ` · 配图 ${esc(p.image)}` : ''}</div>`).join('')
@@ -7814,19 +8001,23 @@ async function refreshContent() {
 
     const draft = qz.pendingDraft;
     document.getElementById('qzoneDraft').innerHTML = draft
-      ? `<b>待审草稿</b>（${esc(contentTime(draft.createdAt))}，${esc(contentTime(draft.expiresAt))} 过期）<div style="margin-top:4px">${esc(draft.text || '')}${draft.imageName ? `<div class="muted small">配图：${esc(draft.imageName)}</div>` : ''}</div><div class="row" style="margin-top:8px"><button class="small" data-qzone-action="approve">通过并发布</button><button class="small" data-qzone-action="cancel">放弃</button></div>`
+      ? `<b>${draft.deliveryPending ? '空间发布待核对' : draft.previewPending ? '改稿预览待确认' : '待审草稿'}</b>（${esc(contentTime(draft.createdAt))}，${esc(contentTime(draft.expiresAt))} 过期）<div style="margin-top:4px">可见范围：${esc(draft.visibilityLabel || '请核对空间设置')}<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(draft.text || '')}</div>${draft.imageName ? `<div class="muted small">配图：${esc(draft.imageName)}</div>` : ''}</div><div class="row" style="margin-top:8px">${contentReviewButtons('qzone', draft, '通过并发布')}</div>`
       : '<div class="muted small">当前没有待审草稿</div>';
 
     // ── 生活分享 ──────────────────────────────────────────────────────────
     const ls = r.lifeShare || {};
     document.getElementById('lifeShareMinDays').value = String(ls.minDays ?? 1);
     document.getElementById('lifeShareMaxDays').value = String(ls.maxDays ?? 7);
-    document.getElementById('lifeShareSummary').textContent = `${ls.enabled === false ? '已关闭' : '已开启'} · 每 ${ls.minDays ?? 1}–${ls.maxDays ?? 7} 天一次${ls.pending ? ' · 有待审草稿' : ''}`;
-    document.getElementById('lifeShareBox').innerHTML = `<div>下次可能触发：${ls.nextAt ? esc(contentTime(ls.nextAt)) : '未排期'} · 上次发送：${ls.lastSentAt ? esc(contentTime(ls.lastSentAt)) : '还没有'}${ls.last ? ` · 最近：${esc(ls.last.text || '')}` : ''}</div>`
+    document.getElementById('lifeShareSummary').textContent = `${ls.enabled === false ? '已关闭' : '已开启'} · 每 ${ls.minDays ?? 1}–${ls.maxDays ?? 7} 天一次${ls.pending?.deliveryPending ? ' · 投递待核对' : ls.pending?.previewPending ? ' · 预览待确认' : ls.pending ? ' · 有待审草稿' : ''}`;
+    document.getElementById('lifeShareBox').innerHTML = `<div>下次可能触发：${ls.nextAt ? esc(contentTime(ls.nextAt)) : '未排期'} · 上次发送：${ls.lastSentAt ? esc(contentTime(ls.lastSentAt)) : '还没有'}${ls.last ? ` · 最近：${esc(ls.last.text || '')}${ls.last.partial ? '（文字已发，贴纸未确认）' : ''}` : ''}</div>`
       + '<div class="muted small">目标在「空间说说」和白名单群之间轮换；每次只发一个地方，且必须先经过审核。</div>';
     const lsDraft = ls.pending;
+    const lsButton = (action, text) => `<button class="small" data-lifeshare-action="${action}" data-draft-id="${esc(lsDraft.draftId || '')}">${text}</button>`;
+    const lsControls = !lsDraft ? '' : lsDraft.deliveryPending
+      ? '投递待核对，可能仍在队列中。' + lsButton('reviewed', '已核对，关闭记录')
+      : (lsDraft.previewPending ? '主人预览尚未确认。' : lsButton('approve', '通过并发送')) + lsButton('cancel', '放弃');
     document.getElementById('lifeShareDraft').innerHTML = lsDraft
-      ? `<b>待审生活分享</b>（${esc(contentTime(lsDraft.createdAt))}，${esc(contentTime(lsDraft.expiresAt))} 过期）<div style="margin-top:4px">${esc(lsDraft.text || '')}</div><div class="muted small">场景：${esc(lsDraft.sceneLabel || lsDraft.scene || '')} · 目标：${esc(lsDraft.target === 'qzone' ? '空间说说' : lsDraft.target || '')}</div><div class="row" style="margin-top:8px"><button class="small" data-lifeshare-action="approve">通过并发送</button><button class="small" data-lifeshare-action="cancel">放弃</button></div>`
+      ? `<b>${lsDraft.deliveryPending ? '生活分享待核对' : '待审生活分享'}</b>（${esc(contentTime(lsDraft.createdAt))}，${esc(contentTime(lsDraft.expiresAt))} 过期）<div style="margin-top:4px">${esc(lsDraft.text || '')}</div><div class="muted small">场景：${esc(lsDraft.sceneLabel || lsDraft.scene || '')} · 目标：${esc(lsDraft.target === 'qzone' ? '空间说说 · ' + (lsDraft.visibilityLabel || '请核对空间设置') : lsDraft.target || '')}</div><div class="row" style="margin-top:8px">${lsControls}</div>`
       : '<div class="muted small">当前没有待审的生活分享草稿</div>';
 
     // ── 联网搜索 ──────────────────────────────────────────────────────────
@@ -8026,16 +8217,21 @@ document.getElementById('lifeReminderAdd')?.addEventListener('click', async () =
   }
 });
 
-document.getElementById('lifeReminderRefresh')?.addEventListener('click', refreshLifePanel);
+document.getElementById('lifeReminderRefresh')?.addEventListener('click', () => refreshLifePanel(true));
 
 document.getElementById('lifeReminderList')?.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-reminder-cancel]');
   if (!button) return;
-  if (!window.confirm('取消这条提醒？取消后不会再发送。')) return;
+  if (!window.confirm('取消后续提醒？已发送或正在投递的内容可能无法撤回。')) return;
   const key = lifePanelState?.reminder?.ownerKey || '';
   lifePanelMsg('lifeReminderMsg', '正在取消…');
   try {
     const r = await api('/api/simulation/reminder/cancel', 'POST', { key, id: button.dataset.reminderCancel });
+    if (!r.ok && r.reminder?.status === 'cancelled') {
+      lifePanelMsg('lifeReminderMsg', r.error || '后续投递已取消，请核对在途消息', 'warn');
+      await refreshLifePanel();
+      return;
+    }
     if (!r.ok) throw new Error(r.error || '取消失败');
     lifePanelMsg('lifeReminderMsg', '提醒已取消', 'ok');
     await refreshLifePanel();
@@ -8228,7 +8424,7 @@ function renderShareModuleEditor(mod) {
     + `<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:6px">`
     + `<label>名称 <input id="smEditLabel" value="${esc(mod.label)}"></label>`
     + `<label>每日最少 <input id="smEditMin" type="number" min="0" max="10" value="${Number(mod.limits?.minPerDay) || 0}"></label>`
-    + `<label>每日最多 <input id="smEditMax" type="number" min="1" max="10" value="${Number(mod.limits?.maxPerDay) || 3}"></label>`
+    + `<label>每日最多 <input id="smEditMax" type="number" min="0" max="10" title="填 0 暂停实际发送" value="${Number(mod.limits?.maxPerDay ?? 3)}"></label>`
     + `<label>开始(时) <input id="smEditStart" type="number" min="0" max="23" value="${Number(trig.windowStartHour ?? 9)}"></label>`
     + `<label>结束(时) <input id="smEditEnd" type="number" min="1" max="24" value="${Number(trig.windowEndHour ?? 22)}"></label>`
     + `<label>最小间隔(分) <input id="smEditGap" type="number" min="10" value="${Math.round((Number(trig.minGapMs) || 0) / 60000)}"></label>`
@@ -8242,6 +8438,11 @@ function renderShareModuleEditor(mod) {
   document.getElementById('smEditSave').onclick = async () => {
     const msg = document.getElementById('smEditMsg');
     try {
+      const maxText = document.getElementById('smEditMax').value.trim();
+      const maxPerDay = Number(maxText);
+      if (!maxText || !Number.isInteger(maxPerDay) || maxPerDay < 0 || maxPerDay > 10) {
+        throw new Error('每日最多条数须为 0 到 10 的整数，填 0 暂停实际发送');
+      }
       const facets = JSON.parse(document.getElementById('smEditFacets').value || '[]');
       const targets = [...document.querySelectorAll('.smEditTarget:checked')].map((x) => x.value);
       const config = {
@@ -8249,7 +8450,7 @@ function renderShareModuleEditor(mod) {
         targets,
         limits: {
           minPerDay: Number(document.getElementById('smEditMin').value) || 0,
-          maxPerDay: Number(document.getElementById('smEditMax').value) || 1
+          maxPerDay
         },
         trigger: {
           ...trig,
@@ -8276,6 +8477,7 @@ document.getElementById('shareModulesBox')?.addEventListener('click', async (eve
   const btn = event.target.closest('[data-share-mod]');
   if (!btn) return;
   const action = btn.dataset.shareMod;
+  if (action === 'reviewed' && !confirm('请先核对目标群和发件队列。关闭会取消该次分享尚未投递的排队文字，不会撤回或补发消息。确定已核对吗？')) return;
   const id = btn.dataset.id;
   const box = document.getElementById('shareModulePreview');
   try {
@@ -8286,7 +8488,7 @@ document.getElementById('shareModulesBox')?.addEventListener('click', async (eve
       renderShareModuleEditor(r.module);
       return;
     }
-    const r = await api('/api/inner-life/share-modules', 'POST', { action, id });
+    const r = await api('/api/inner-life/share-modules', 'POST', { action, id, draftId: btn.dataset.draftId, reviewId: btn.dataset.reviewId });
     if (action === 'preview') {
       const x = r.result || {};
       const links = (Array.isArray(x.links) ? x.links : [])
@@ -8301,7 +8503,7 @@ document.getElementById('shareModulesBox')?.addEventListener('click', async (eve
         + (x.sourceUrl ? `<div class="muted small">来源：${esc(x.sourceUrl)}</div>` : '')
         + imgs.map((src, i) => `<img src="${src}" alt="分享预览图${i + 1}" style="display:block;max-width:100%;border-radius:12px;margin-top:10px">`).join('');
     } else {
-      box.textContent = r.ok ? '操作完成' : (r.error || '操作失败');
+      box.textContent = r.ok ? (r.message || '操作完成') : (r.error || r.result?.error || r.result?.status || '操作失败');
       await refreshContent();
     }
   } catch (error) {
@@ -8458,11 +8660,12 @@ document.getElementById('shareDraft')?.addEventListener('click', async (event) =
   const btn = event.target.closest('button[data-share-action]');
   if (!btn) return;
   const action = btn.dataset.shareAction;
+  if (action === 'reviewed' && !confirm('请先核对目标和发件队列。关闭会取消该次分享尚未投递的排队文字，不会撤回、补发或计为成功。确定已核对吗？')) return;
   if (action === 'approve' && !confirm('通过后会立即发到目标群，确定吗？')) return;
   const msg = document.getElementById('shareMsg');
   try {
-    const r = await api('/api/inner-life/share', 'POST', { action });
-    msg.textContent = r.ok ? (action === 'approve' ? '已通过并发群' : '已放弃这条草稿') : (r.error || '操作失败');
+    const r = await api('/api/inner-life/share', 'POST', { action, draftId: btn.dataset.draftId });
+    msg.textContent = r.ok ? (r.message || '操作完成') : (r.error || '操作失败');
     msg.className = r.ok ? 'meta ok' : 'meta err';
     setTimeout(refreshContent, 1200);
   } catch (error) {
@@ -8519,10 +8722,19 @@ document.getElementById('qzoneCheckComments')?.addEventListener('click', async (
   try {
     msg.textContent = '正在检查空间评论…';
     const r = await api('/api/inner-life/qzone-comments/check', 'POST', {});
-    if (!r.ok) throw new Error(r.error || '检查失败');
     const res = r.result || {};
-    msg.textContent = `检查完成：新增 ${res.detected ?? 0} 条，回复 ${res.replies ?? 0} 条（${res.status || 'checked'}）`;
-    msg.className = 'meta ok';
+    const completed = r.ok && (res.status === 'checked' || res.status === 'replied');
+    const notes = {
+      'delivery-unconfirmed': '空间回复待核对，请先查看空间记录，暂勿重发。',
+      'state-unavailable': '空间回复记录无法核验，请检查状态文件和写入权限。',
+      'pending-approval': '有一条空间回复待审批，请在主人私聊发送「查看回复」。',
+      busy: '正在检查或处理空间回复。', disabled: '空间回复已关闭。', paused: '空间回复已暂停。',
+      quiet: '静默时段，已跳过。', dryRun: '演练模式，未发布。', 'daily-limit': '已达到今日回复上限。',
+      'policy-changed': '审核设置已改变，未自动发送。'
+    };
+    msg.textContent = completed ? '检查完成，新增 ' + (res.detected ?? 0) + ' 条，回复 ' + (res.replies ?? 0) + ' 条。'
+      : (notes[res.status] || r.error || '本次检查未完成，请核对状态。');
+    msg.className = completed ? 'meta ok' : r.ok ? 'meta' : 'meta err';
     await refreshContent();
   } catch (error) {
     msg.textContent = '检查失败：' + (error?.message ?? error);
@@ -8551,11 +8763,12 @@ document.getElementById('qzoneDraft')?.addEventListener('click', async (event) =
   const btn = event.target.closest('button[data-qzone-action]');
   if (!btn) return;
   const action = btn.dataset.qzoneAction;
+  if (action === 'reviewed' && !confirm('请先核对目标和发件队列。关闭会取消该次分享尚未投递的排队文字，不会撤回、补发或计为成功。确定已核对吗？')) return;
   if (action === 'approve' && !confirm('通过后会立即发布到空间，确定吗？')) return;
   const msg = document.getElementById('qzoneMsg');
   try {
-    const r = await api('/api/inner-life/qzone', 'POST', { action });
-    msg.textContent = r.ok ? (action === 'approve' ? '已通过并发布' : '已放弃这条草稿') : (r.error || '操作失败');
+    const r = await api('/api/inner-life/qzone', 'POST', { action, draftId: btn.dataset.draftId });
+    msg.textContent = r.ok ? (r.message || '操作完成') : (r.error || '操作失败');
     msg.className = r.ok ? 'meta ok' : 'meta err';
     setTimeout(refreshContent, 1200);
   } catch (error) {
@@ -8594,11 +8807,13 @@ document.getElementById('lifeShareDraft')?.addEventListener('click', async (even
   const btn = event.target.closest('button[data-lifeshare-action]');
   if (!btn) return;
   const action = btn.dataset.lifeshareAction;
+  const draftId = btn.dataset.draftId;
+  if (action === 'reviewed' && !confirm('请先检查目标群或空间和发件队列。关闭会取消该次分享尚未投递的排队文字，不会撤回、补发或计为成功。确定已核对吗？')) return;
   if (action === 'approve' && !confirm('通过后会立即发到目标群或空间，确定吗？')) return;
   const msg = document.getElementById('lifeShareMsg');
   try {
-    const r = await api('/api/inner-life/life-share', 'POST', { action });
-    msg.textContent = r.ok ? (action === 'approve' ? '已通过并发送' : '已放弃这条生活分享') : (r.error || '操作失败');
+    const r = await api('/api/inner-life/life-share', 'POST', { action, draftId });
+    msg.textContent = r.ok ? (r.message || '操作完成') : (r.error || '操作失败');
     msg.className = r.ok ? 'meta ok' : 'meta err';
     setTimeout(refreshContent, 1200);
   } catch (error) {
@@ -8707,6 +8922,8 @@ async function refreshLibrary() {
     ]);
     const stickerList = Array.isArray(stickers.stickers) ? stickers.stickers : [];
     stickerMeta.textContent = `${stickers.matched ?? stickerList.length}/${stickers.total ?? stickerList.length} 条${stickerQuery ? '（已筛选）' : ''}`;
+    if (stickers.fromCache) stickerMeta.textContent += ' · 本地缓存';
+    if (stickers.writable === false) stickerMeta.textContent += ' · 本地库只读或保存失败';
     stickerBox.innerHTML = stickerList.length
       ? stickerList.map((e) => libraryCardHtml({
         imageUrl: `/api/library/stickers/${encodeURIComponent(e.id)}/image`,
@@ -8784,7 +9001,7 @@ document.getElementById('libStickerSync')?.addEventListener('click', async () =>
   const meta = document.getElementById('libStickerMeta');
   try {
     const r = await api('/api/stickers/sync', 'POST', {});
-    meta.textContent = r.ok ? `已从 QQ 同步 ${r.total ?? 0} 个表情` : ('同步失败：' + (r.error || ''));
+    if (!r.ok) throw new Error(r.error || '未获取到最新表情');
     await refreshLibrary();
   } catch (error) {
     meta.textContent = '同步失败：' + (error?.message ?? error);
@@ -8998,7 +9215,7 @@ document.getElementById('wlSave').addEventListener('click', async () => {
     deny: { private: parse(document.getElementById('dnPrivate').value), groups: parse(document.getElementById('dnGroups').value) },
     ownerQQ: document.getElementById('ownerQQ').value.trim()
   });
-  if (r.ok) { refreshWhitelist(); refresh(); alert('白名单已保存并生效'); }
+  if (r.ok) { refreshWhitelist(); refresh(); alert(r.ownerOverridden ? '白名单已保存，当前管理员仍由 DSH 指定' : '白名单已保存并生效'); }
   else alert(r.error || '保存失败');
 });
 document.getElementById('tsSend').addEventListener('click', async () => {
@@ -9010,13 +9227,82 @@ document.getElementById('tsSend').addEventListener('click', async () => {
   document.getElementById('tsMsg2').textContent = r.ok ? ('✅ 已发送 message_id=' + r.message_id) : ('❌ ' + (r.error || '失败'));
   document.getElementById('tsMsg2').className = r.ok ? 'meta ok' : 'meta err';
 });
-document.getElementById('restartBtn').addEventListener('click', async () => {
+async function requestConsoleRestart() {
   if (!confirm('确定重启桥接？')) return;
-  const r = await api('/api/restart', 'POST', {});
-  document.getElementById('restartMsg').textContent = r.message || '正在重启…';
-});
+  const button = document.getElementById('restartBtn');
+  const output = document.getElementById('restartMsg');
+  const show = (message, style = '') => {
+    output.textContent = message;
+    output.className = 'meta ' + style;
+  };
+  button.disabled = true;
+  try {
+    const r = await api('/api/restart', 'POST', {});
+    if (!r.ok) { show(r.error || '重启请求被拒绝', 'err'); return; }
+    if (!r.id) { show(r.message || '未取得可核验的重启回执'); return; }
+    show('请求已提交，等待保存状态及替换实例…');
+    const until = Date.now() + 60000;
+    while (Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      let status;
+      try { status = await api('/api/status', 'GET', undefined, 0, AbortSignal.timeout(3000)); }
+      catch { continue; } // temporary disconnect during a restart
+      const view = status?.supervisor;
+      if (view?.restart?.id !== r.id) continue;
+      if (view.restart.state === 'refused') {
+        if (view.restart.reason === 'private') {
+          show('后台静默记录写入未确认，已拒绝重启。请保留原实例，检查会话文件和数据库后重新提交。', 'err');
+          return;
+        }
+        if (view.restart.reason === 'usage') {
+          show('预算用量仅存于内存，已拒绝重启。请保留原实例，检查用量账本和 SQLite 写入。', 'err');
+          return;
+        }
+        if (view.restart.reason === 'settlement') {
+          show('任务结果仅存于内存，已拒绝重启。请保留原实例，恢复 SQLite 写入后核对任务结果。', 'err');
+          return;
+        }
+        show(view.restart.reason === 'busy'
+          ? '消息投递或任务仍在执行，已拒绝重启。请等待处理完成后重试。'
+          : '原实例拒绝退出，请检查会话文件与存储权限。', 'err');
+        return;
+      }
+      if (view.restart.state === 'replaced') {
+        if (!r.previousRunId || !view.runId || view.runId === r.previousRunId ||
+            view.guarded !== true || view.console !== true || !Number.isInteger(view.consolePort) ||
+            view.consolePort <= 0 || view.consolePort > 65535) {
+          show('已收到替换回执，仍需核查新实例身份和控制台绑定。');
+          return;
+        }
+        const target = r.targetBuild;
+        const matches = !!target?.version && target.version === view.version &&
+          /^[0-9a-f]{16}$/.test(target.entryHash) && target.entryHash === view.entryHash;
+        const snow = status.snowluma;
+        const receiving = view.qq === true && view.receive === 'ok' && snow?.connected === true &&
+          snow.good === true && snow.accountOnline !== false && !snow.degraded && !snow.silent &&
+          Number.isFinite(snow.lastPacketAgoMs) && snow.lastPacketAgoMs >= 0;
+        const services = [
+          !matches && '运行版本及源码指纹', !receiving && 'QQ',
+          (view.dsh !== true || status.dshReady !== true || status.dshPolicyIssue) && 'DSH',
+          view.storage !== true && '存储', view.backupError !== false && '备份',
+          view.stateWritable !== true && '状态文件', view.volatileJobResult !== false && '任务结果',
+          (view.privateStateUnverified !== false || status.privateStateUnverified !== false ||
+            !Number.isSafeInteger(status.privateSessions) || status.privateSessions < 0 ||
+            status.privateSessions !== view.privateSessions) && '静默记录',
+          status.replyCheckpointConflicts !== 0 && '回复进度'
+        ].filter(Boolean);
+        show(services.length ? '新实例已绑定控制台，仍需核查 ' + services.join('、') :
+          '新实例与目标版本一致，QQ 接收自检和 DSH 就绪检查通过。', services.length ? '' : 'ok');
+        return;
+      }
+    }
+    show('未能确认新实例就绪，请核查守护窗口。', 'err');
+  } catch { show('未取得重启回执，请先核查实例状态。', 'err'); }
+  finally { button.disabled = false; }
+}
+document.getElementById('restartBtn').addEventListener('click', requestConsoleRestart);
 document.getElementById('clearWsBtn').addEventListener('click', async () => {
-  if (!confirm('确定清空整个「QQ 聊天」工作区？\n将归档全部 QQ 会话、清除所有上下文映射、清空活动日志。\n此操作不可撤销。')) return;
+  if (!confirm('确定清空整个「QQ 聊天」工作区？\n将归档默认聊天目录中的顶层会话和自定义目录中已映射的 QQ 会话，清除聊天映射、待投递聊天消息和活动日志。独立提醒会保留。\n此操作不可撤销。')) return;
   const r = await api('/api/workspace/reset', 'POST', {});
   document.getElementById('clearWsMsg').textContent = r.ok ? (`✅ 已归档 ${r.archivedCount} 个会话，工作区已清空`) : ('❌ ' + (r.error || '失败'));
   document.getElementById('clearWsMsg').className = r.ok ? 'meta ok' : 'meta err';
@@ -9071,6 +9357,9 @@ async function loadVoiceLibrary(force) {
 }
 
 async function sendVoiceFromConsole() {
+  const unconfirmed = '⚠️ 语音投递结果待核对，请先查看 QQ 聊天记录，勿重复发送';
+  const button = document.getElementById('voiceSendBtn');
+  if (button.disabled) return;
   const msg = document.getElementById('voiceMsg');
   const target = document.getElementById('voiceSendTarget').value.trim();
   const dryRun = document.getElementById('voiceSendDryRun').checked;
@@ -9078,24 +9367,33 @@ async function sendVoiceFromConsole() {
   if (!target) { msg.textContent = '❌ 请填发送目标（如 group:100005）'; msg.className = 'meta err'; return; }
   if (!pick) { msg.textContent = '❌ 先刷新语音库并选中一个音频'; msg.className = 'meta err'; return; }
   const entry = voiceEntries[Number(pick.value)];
+  button.disabled = true;
   msg.textContent = '发送中…'; msg.className = 'meta';
   try {
     const r = await api('/api/voice/send', 'POST', { target, file: entry.name, dryRun });
-    if (r.dryRun) {
-      msg.textContent = '✅ 校验通过（未发送）：' + (r.detail || '');
+    const id = r?.messageId;
+    const validId = (typeof id === 'string' || Number.isSafeInteger(id)) && /^-?[1-9]\d*$/.test(String(id));
+    const pending = r?.deliveryPending || r?.uncertain || r?.queued;
+    if (dryRun && r?.ok === true && r.dryRun === true && id == null && !pending && !r.failed) {
+      msg.textContent = '✅ 校验通过（未发送）' + (r.detail || '');
       msg.className = 'meta ok';
-    } else if (r.ok) {
-      msg.textContent = '✅ 已发出 messageId=' + (r.messageId ?? '?')
+    } else if (!dryRun && r?.ok === true && !r.dryRun && validId && !pending && !r.failed) {
+      msg.textContent = '✅ 已发出 messageId=' + id
         + (r.detail ? '（' + r.detail + '）' : '')
         + (r.verified ? '，已回读校验为语音段' : '，未能回读校验');
       msg.className = 'meta ok';
+    } else if (r?.ok === false && !pending && id == null && !(r.sent > 0)) {
+      msg.textContent = '❌ ' + (r.error || '请求被拒绝');
+      msg.className = 'meta err';
     } else {
-      msg.textContent = '❌ ' + (r.error || '失败');
+      msg.textContent = dryRun ? '未收到有效的语音预览结果' : unconfirmed;
       msg.className = 'meta err';
     }
   } catch (error) {
-    msg.textContent = '❌ ' + (error && error.message ? error.message : error);
+    msg.textContent = dryRun ? '❌ ' + (error?.message || '校验失败') : unconfirmed;
     msg.className = 'meta err';
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -9813,14 +10111,14 @@ document.getElementById('simResumeBtn').addEventListener('click', async () => {
   refreshSimActivity();
 });
 document.getElementById('simResetBtn').addEventListener('click', async () => {
-  if (!confirm('确定重置群聊剧场状态？\n将清空所有仿真会话、唤醒配置、未读消息和定时器；工具调用日志会保留。')) return;
+  if (!confirm('确定重置群聊剧场状态？\n将清空所有仿真会话、唤醒配置、未读消息、待投递聊天消息和定时器。独立提醒和工具调用日志会保留。')) return;
   const r = await api('/api/simulation/reset', 'POST', {});
   const msg = document.getElementById('simConfigMsg');
   msg.textContent = r.ok ? '✅ 已重置群聊剧场状态' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
   refreshSimActivity();
-  document.getElementById('simAllStatesOutput').textContent = '（全部会话状态：空）';
-  document.getElementById('simStateOutput').textContent = '（空）';
+  document.getElementById('simAllStatesOutput').textContent = r.ok ? '（全部会话状态：空）' : '重置未确认，请重新查询。';
+  document.getElementById('simStateOutput').textContent = r.ok ? '（空）' : '重置未确认，请重新查询。';
 });
 document.getElementById('simStateView').addEventListener('click', viewSimState);
 document.getElementById('simForceWake').addEventListener('click', async () => {
@@ -9925,6 +10223,7 @@ function updateSlangSelectAll(status) {
   el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
 }
 
+let slangReadOnly = false;
 function renderSlangPanel() {
   const status = slangActiveTab;
   const containerId = status === 'candidate' ? 'slangCandidateList' : status === 'confirmed' ? 'slangConfirmedList' : 'slangRejectedList';
@@ -9959,6 +10258,7 @@ function renderSlangPanel() {
       actions.push(`<button class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
     }
     actions.push(`<button class="small danger" data-slang-del="${esc(e.id)}">删</button>`);
+    if (slangReadOnly) actions.length = 0;
     html += `<tr>
       <td><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
       <td><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
@@ -10006,7 +10306,12 @@ function renderSlangPanel() {
 async function refreshSlang() {
   try {
     const r = await api('/api/slang');
-    slangEntriesCache = r.entries || [];
+    if (!Array.isArray(r.entries)) throw new Error('词库不可用');
+    slangEntriesCache = r.entries;
+    slangReadOnly = r.writable === false;
+    document.getElementById('slangReadOnlyNotice').hidden = !slangReadOnly;
+    const actions = '#section-slang .slang-panel button[id], #slangAdd, #slangModalDirectConfirm, #slangModalSendResearch';
+    document.querySelectorAll(actions).forEach(button => { button.disabled = slangReadOnly; });
     renderSlangPanel();
   } catch (e) {
     const box = document.getElementById('slangCandidateList');
@@ -10174,11 +10479,11 @@ document.getElementById('slangAdd').addEventListener('click', async () => {
 });
 document.getElementById('slangExtract').addEventListener('click', async () => {
   const r = await api('/api/slang/extract', 'POST', {});
-  setSlangMsg(r.ok ? '✅ 已触发提取' : ('❌ ' + (r.error || '失败')), r.ok);
+  setSlangMsg(r.ok ? '提取已排队，结果以词库为准' : ('❌ ' + (r.error || '失败')), r.ok);
 });
 document.getElementById('slangResearch').addEventListener('click', async () => {
   const r = await api('/api/slang/research', 'POST', {});
-  setSlangMsg(r.ok ? ('✅ 已触发研究 ' + r.count + ' 条') : ('❌ ' + (r.error || '失败')), r.ok);
+  setSlangMsg(r.ok ? ('已排队研究 ' + r.count + ' 条，结果以词库为准') : ('❌ ' + (r.error || '失败')), r.ok);
 });
 function loadSlangConfig() {
   api('/api/slang').then(r => {
@@ -10398,11 +10703,11 @@ document.querySelector('.skip-link').addEventListener('click', event => {
 });
 function updateOverview(status, modeLabel) {
   const connection = document.getElementById('statusText');
-  connection.textContent = status.dshReady ? 'DSH 已连接' : 'DSH 未连接';
+  connection.textContent = status.dshReady ? 'DSH 已就绪' : 'DSH 未就绪';
   connection.className = 'status-badge ' + (status.dshReady ? 'online' : 'offline');
-  document.getElementById('metricDsh').textContent = status.dshReady ? '已连接' : '未连接';
+  document.getElementById('metricDsh').textContent = status.dshReady ? '已就绪' : '未就绪';
   document.getElementById('metricDsh').className = status.dshReady ? 'ok' : 'err';
-  document.getElementById('metricDshHint').textContent = status.dshReady ? '桥接状态已同步' : '请检查 DSH 是否运行';
+  document.getElementById('metricDshHint').textContent = status.dshReady ? '桥接状态已同步' : dshIssueLabel(status.dshPolicyIssue);
   renderSnowlumaHealth(status.snowluma);
   document.getElementById('metricMode').textContent = modeLabel.replace('模式', '');
   document.getElementById('metricRole').textContent = '角色 · ' + (status.role || '默认人格');
@@ -10904,6 +11209,15 @@ async function refreshUsage() {
     renderUsagePrices(r.priceTable ? { ...r.priceTable, nowTier: r.nowTier } : null);
     syncUsageKeySelect((r.conversations || []).map(c => String(c.key ?? '')));
     if (!document.getElementById('usageTurns').dataset.loaded && usageSelectedKey) refreshUsageTurns();
+    const ledger = r.ledger || {};
+    const warnings = [];
+    if (ledger.pendingBudget) warnings.push('预算待补记 ' + ledger.pendingBudget + ' 条，今日用量可能偏低');
+    if (ledger.journalDirty || ledger.unreadable || ledger.invalidBudget) warnings.push('用量明细未能完整保存或核实，请检查账本文件');
+    if (warnings.length) {
+      msg.textContent = warnings.join(' · ');
+      msg.className = 'meta err';
+      return;
+    }
     msg.textContent = `✅ 已同步于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
     msg.className = 'meta ok';
   } catch (error) {
@@ -10950,15 +11264,17 @@ document.getElementById('usageKeySelect').addEventListener('change', (ev) => {
   refreshUsageTurns();
 });
 document.getElementById('usageClear').addEventListener('click', async () => {
-  if (!confirm('确定清空 token 用量账本？累计花费与逐轮明细都会被删除，且不可恢复（下一次同步会从 DSH 重新拉取会话累计值）。')) return;
+  if (!confirm('确定清空本地用量明细和累计值？逐轮明细删除后不可恢复。此操作保留每日预算记录，后续同步会重新读取 DSH 会话累计值。')) return;
   const msg = document.getElementById('usageMsg');
   try {
     const r = await api('/api/tokens/reset', 'POST', {});
     msg.textContent = r.ok ? '✅ 账本已清空' : ('❌ ' + (r.error || '失败'));
     msg.className = r.ok ? 'meta ok' : 'meta err';
+    if (!r.ok) return;
   } catch (error) {
     msg.textContent = '❌ ' + (error?.message || '失败');
     msg.className = 'meta err';
+    return;
   }
   usageSelectedKey = '';
   document.getElementById('usageTurnScope').textContent = '—';

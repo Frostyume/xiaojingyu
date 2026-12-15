@@ -275,6 +275,8 @@ const FIELD_META = {
   // ── 生活管家（默认关闭；外部源由用户自配） ──────────────────────────────
   'simulation.lifeButler.enabled': { label: '生活管家总闸', group: '生活管家', restart: 'none', description: '默认关闭；关闭时不排任务、不读外部源、不写生活表' },
   'simulation.lifeButler.promptSection.enabled': { label: '把日程写进提示词', group: '生活管家', restart: 'none', description: '默认关闭；仅主人私聊注入 ≤300 tokens 的小节' },
+  'simulation.lifeButler.notify.coalesceMs': { label: '通知合并窗口（ms）', group: '生活管家', restart: 'none', min: 0, max: 86400000, advanced: true },
+  'simulation.lifeButler.notify.maxPerHour': { label: '每小时通知上限', group: '生活管家', restart: 'none', min: 0, max: 60 },
   'simulation.lifeButler.digest.enabled': { label: '早晚生活简报', group: '生活管家', restart: 'none' },
   'simulation.lifeButler.digest.morning': { label: '早报时间', group: '生活管家', restart: 'none' },
   'simulation.lifeButler.digest.evening': { label: '晚报时间', group: '生活管家', restart: 'none' },

@@ -86,9 +86,10 @@ const DEFAULT_MODE_PRESETS = Object.freeze({
  * own; callers that install nothing get the shipped defaults.
  */
 function buildModePresets(overrides = {}) {
+  if (!isPlainObject(overrides)) throw new TypeError('modePresets must be an object');
   const out = {};
   for (const mode of ALL_MODES) {
-    const list = overrides[mode];
+    const list = own(overrides, mode) ? overrides[mode] : undefined;
     if (list === undefined) { out[mode] = DEFAULT_MODE_PRESETS[mode]; continue; }
     if (!Array.isArray(list) || list.length === 0
       || list.some((p) => typeof p !== 'string' || p.trim() !== p || p.length === 0)) {
@@ -105,7 +106,6 @@ export const LEGACY_TO_CANONICAL = Object.freeze({
   reserved: 'simulation',
   simulation: 'simulation',
   'closed-agent': 'closed-agent',
-  simulation: 'simulation',
 });
 
 /**
@@ -315,7 +315,7 @@ export function createInitialConversationState(ownerQQ, {
   if (typeof closedAgentEnabled !== 'boolean') {
     throw new TypeError('closedAgentEnabled must be boolean');
   }
-  const presets = modePresets ?? buildModePresets();
+  const presets = buildModePresets(modePresets ?? {});
 
   // The fallback mode for conversations with no explicit entry.
   // closed-agent may never be a *default*: it is a per-conversation privilege,
@@ -395,11 +395,8 @@ export function migrateLegacyMode({ mode, ownerQQ, modePresets } = {}) {
  * `defaultMode` is the process-global mode and is used for any conversation that
  * has no explicit entry. That is what makes this a drop-in replacement during the
  * migration: behaviour for conversations without an override is unchanged.
- * The legacy spellings are accepted here (`simulation` is what the running bridge
- * still has persisted) and are stored in canonical form — storing the raw
- * spelling would pair e.g. `simulation` with the canonical `qsh-sim` preset and
- * then reject that same state on the next load, i.e. the router could not read
- * back what it had just written.
+ * A fresh state uses the canonical simulation default. Loading an existing
+ * state retains its validated mode and preset together for future edits.
  */
 export class SessionRouter {
   #ownerQQ;
@@ -412,7 +409,7 @@ export class SessionRouter {
     if (typeof now !== 'function') throw new TypeError('now must be a function');
     this.#now = now;
     this.#ownerQQ = normalizeOwnerQQ(ownerQQ);
-    this.#modePresets = modePresets ?? buildModePresets();
+    this.#modePresets = buildModePresets(modePresets ?? {});
 
     const init = state === undefined
       ? createInitialConversationState(this.#ownerQQ, { defaultMode, modePresets: this.#modePresets })
@@ -422,13 +419,10 @@ export class SessionRouter {
     // is `first-run` / `migration` — see `normalizePolicy`.
     this.#state = normalizeState(init, this.#ownerQQ, this.#modePresets);
 
-    // An explicit defaultMode wins over the persisted default: the DSH setting
-    // is still authoritative for "what is the global mode right now". It cannot
-    // introduce a privileged default — `defaults` is validated above and
-    // `closed-agent` is refused there.
+    // Keep a stored legacy mode paired with the preset that passed validation.
+    // Expose the canonical default without rewriting half of that pair.
     const dm = normalizeMode(defaultMode);
-    if (dm !== 'closed-agent') this.#state.defaults.mode = LEGACY_TO_CANONICAL[dm];
-    this.#defaultMode = this.#state.defaults.mode;
+    this.#defaultMode = LEGACY_TO_CANONICAL[dm === 'closed-agent' ? this.#state.defaults.mode : dm];
   }
 
   get ownerQQ() { return this.#ownerQQ; }
@@ -449,7 +443,7 @@ export class SessionRouter {
   /** The conversation entry, or null when this key has no explicit override. */
   overrideFor(key) {
     const canonical = requireKey(key);
-    return own(this.#state.conversations, canonical) ? this.#state.conversations[canonical] : null;
+    return own(this.#state.conversations, canonical) ? { ...this.#state.conversations[canonical] } : null;
   }
 
   /** Resolved policy for a conversation. Never returns a privileged mode by default. */

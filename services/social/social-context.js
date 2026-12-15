@@ -9,7 +9,7 @@
 // 调用方负责决定“当前在场的人”（presentPersonIds）；这里不会把整库灌给模型。
 
 import { canViewSocial, makeSocialViewer } from './social-graph.js';
-import { buildContextTiers } from '../../runtime/persona/cognition/context-tiers.js';
+import { buildContextTiers, CONTEXT_TIER_DEFAULTS } from '../../runtime/persona/cognition/context-tiers.js';
 
 export const SOCIAL_CONTEXT_DEFAULTS = Object.freeze({
   maxChars: 700,
@@ -115,20 +115,24 @@ function edgeLine(edge, graph, groupKey) {
 }
 
 function trimToLimit(sections, maxChars) {
-  const work = sections.map((section) => ({ title: section.title, lines: [...section.lines] }));
-  const total = () => work.reduce((sum, section) => sum + section.lines.reduce((n, line) => n + line.length + 1, section.lines.length ? 2 : 0), 0);
-  // 从最低优先级（episode）往回收，保留人物与边界。
-  while (total() > maxChars && work.some((section) => section.lines.length)) {
-    let removed = false;
-    for (let i = work.length - 1; i >= 0; i -= 1) {
-      if (!work[i].lines.length) continue;
-      work[i].lines.pop();
-      removed = true;
-      break;
+  // Count headers and all separators once. Reserve room for explicit
+  // boundaries before fitting lower-priority lines in presentation order.
+  const packed = sections.map(({ title }) => ({ title, lines: [] }));
+  let remaining = maxChars;
+  let started = false;
+  const order = sections.map((_, i) => i).sort((a, b) =>
+    Number(sections[b].title === '【边界】') - Number(sections[a].title === '【边界】'));
+  for (const i of order) {
+    const { title, lines } = sections[i];
+    for (const line of lines) {
+      const cost = line.length + (packed[i].lines.length ? 1 : title.length + 1 + Number(started));
+      if (cost > remaining) continue;
+      packed[i].lines.push(line);
+      remaining -= cost;
+      started = true;
     }
-    if (!removed) break;
   }
-  return work.filter((section) => section.lines.length);
+  return packed.filter(section => section.lines.length);
 }
 
 /**
@@ -153,6 +157,7 @@ export function buildSocialContext({
   groupKey = '',
   topic = '',
   personNotes = null,
+  dossierCard = '',
   now = Date.now(),
   maxChars = SOCIAL_CONTEXT_DEFAULTS.maxChars,
   maxPeople = SOCIAL_CONTEXT_DEFAULTS.maxPeople,
@@ -161,6 +166,8 @@ export function buildSocialContext({
   tiers = null
 } = {}) {
   if (!graph) throw new Error('buildSocialContext 需要 graph');
+  const episodeCap = Number.isFinite(Number(maxEpisodes)) ? Math.max(0, Math.floor(Number(maxEpisodes)))
+    : SOCIAL_CONTEXT_DEFAULTS.maxEpisodes;
   const tiersOn = Boolean(tiers && typeof tiers === 'object' && tiers.enabled !== false);
   const ctx = viewer && typeof viewer === 'object'
     ? viewer
@@ -200,7 +207,8 @@ export function buildSocialContext({
       maxChars: SOCIAL_CONTEXT_DEFAULTS.maxItemChars
     });
     if (styles.length) parts.push(`说话风格 ${styles.join('、')}`);
-    if (profile.recentState?.text
+    // Episode summaries must come from the scoped query below, including after consolidation.
+    if (profile.recentState?.text && profile.recentState.origin === 'profile'
       && (!profile.recentState.at || Number(now) - Number(profile.recentState.at) <= SOCIAL_CONTEXT_DEFAULTS.staleStateMs)) {
       parts.push(`近况 ${clean(profile.recentState.text, 40)}`);
     }
@@ -231,7 +239,7 @@ export function buildSocialContext({
     if (relations.length >= Math.max(1, Number(maxEdges) || SOCIAL_CONTEXT_DEFAULTS.maxEdges)) break;
   }
 
-  if (!tiersOn && episodes && (usedPersonIds.length || currentGroupKey)) {
+  if (!tiersOn && episodeCap && episodes && (usedPersonIds.length || currentGroupKey)) {
     const recent = episodes.list({
       personIds: usedPersonIds.length ? usedPersonIds : null,
       // 群/私聊都按当前会话过滤：别的群、别人的私聊 episode 不能被带进来。
@@ -240,9 +248,9 @@ export function buildSocialContext({
       topic: null,
       viewer: ctx,
       now,
-      limit: Math.max(1, Number(maxEpisodes) || SOCIAL_CONTEXT_DEFAULTS.maxEpisodes)
+      limit: episodeCap
     });
-    for (const episode of recent) {
+    for (const episode of recent.slice(0, episodeCap)) {
       const summary = redactSensitiveText(clean(episode.summary, SOCIAL_CONTEXT_DEFAULTS.maxEpisodeChars));
       if (!summary) continue;
       pushUnique(episodeLines, `· ${relativeDayLabel(episode.occurredAt, now)}：${summary}`, episodeSeen);
@@ -255,7 +263,7 @@ export function buildSocialContext({
   let tiered = null;
   if (tiersOn) {
     let tierEpisodes = Array.isArray(tiers.episodes) ? tiers.episodes : [];
-    if (!Array.isArray(tiers.episodes) && episodes && (usedPersonIds.length || currentGroupKey)) {
+    if (episodeCap && !Array.isArray(tiers.episodes) && episodes && (usedPersonIds.length || currentGroupKey)) {
       try {
         tierEpisodes = episodes.list({
           personIds: usedPersonIds.length ? usedPersonIds : null,
@@ -269,33 +277,38 @@ export function buildSocialContext({
         tierEpisodes = [];
       }
     }
+    const requested = Number(tiers.budgets?.thermoclineMaxItems);
+    const tierCap = Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : CONTEXT_TIER_DEFAULTS.thermoclineMaxItems;
     tiered = buildContextTiers({
       recentMessages: tiers.recentMessages,
       episodes: tierEpisodes,
       deep: tiers.deep,
       deepRaw: tiers.deepRaw,
       now,
-      budgets: tiers.budgets,
+      budgets: { ...tiers.budgets, thermoclineMaxItems: Math.min(episodeCap, tierCap) },
       level: tiers.level
     });
   }
 
   const sections = [];
+  if (!tiersOn && dossierCard) {
+    const [title, ...lines] = redactSensitiveText(dossierCard).split('\n');
+    sections.push({ title, lines });
+  }
   if (people.length) sections.push({ title: '【认识的人】', lines: people });
   if (boundaries.length) sections.push({ title: '【边界】', lines: boundaries });
   if (relations.length) sections.push({ title: '【关系】', lines: relations });
   if (episodeLines.length) sections.push({ title: '【最近一起经历】', lines: episodeLines });
   if (tiered) for (const section of tiered.sections) sections.push({ title: section.title, lines: section.lines });
 
-  const trimmed = trimToLimit(sections, Math.max(120, Number(maxChars) || SOCIAL_CONTEXT_DEFAULTS.maxChars));
+  const trimmed = trimToLimit(sections, Math.max(0, Math.floor(Number(maxChars)) || 0));
   const text = trimmed
     .map((section) => `${section.title}\n${section.lines.join('\n')}`)
     .join('\n');
-  const limited = text.length > maxChars ? `${text.slice(0, Math.max(0, maxChars - 1))}…` : text;
 
   return {
-    text: limited,
-    chars: limited.length,
+    text,
+    chars: text.length,
     sections: {
       people: people.slice(0, trimmed.find((s) => s.title === '【认识的人】')?.lines.length ?? 0),
       boundaries: boundaries.slice(0, trimmed.find((s) => s.title === '【边界】')?.lines.length ?? 0),

@@ -10,6 +10,8 @@
 //     首次 GitHub 只建基线不刷历史；论文首次照常推送。
 // 内核不直接操作 jobs 表：只通过 port.scheduler 入队/注册。
 
+import { randomUUID } from 'node:crypto';
+import { appendWindow, hasWindowSource, NOTICE_TYPE, verifyWindow } from '../ports/notice-window.js';
 import { isQuietNow, quietEndAt } from '../../../persona/quiet-hours.js';
 import {
   nextCronAt, nextDailyAt, nextModuleRun, jitterMs, dayKey, startOfDay
@@ -26,13 +28,15 @@ const BRIEF_TYPE = 'life.brief';
 const PUSH_TYPE = 'life.push';
 const MODULE_IDS = new Set(LIFE_MODULE_IDS);
 const ADAPTER_OF_MODULE = LIFE_MODULE_ADAPTERS;
-// 首次开启时立刻推一次：论文/GitHub 给首轮状态，日历晨报给「今天没有日程」这类明确状态；
+// 首次开启时立即抓取一次（低优先级摘要仍按配置合并）：论文/GitHub 给首轮状态，日历晨报给「今天没有日程」这类明确状态；
 // RSS 摘要首次只建基线，不推历史；每周回顾等到下一个固定时间。
 const INITIAL_PUSH_MODULES = new Set(['paper', 'github', 'calendarMorning']);
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const MAX_PUSH_CHARS = 3600;
 const MAX_PUSH_ATTEMPTS = 3;
+// Collect low-priority summaries only. Calendar, weekly review and timed digests keep their deadlines.
+const WINDOW_MODULES = new Set(['paper', 'github', 'rssDigest']);
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -159,8 +163,10 @@ export function createScheduler({
   const byId = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   const inFlight = new Set();
   const notifyLog = [];
+  let notifying = 0;
   let globalInFlight = 0;
   let running = false;
+  let generation = 0;
   const rate = new Map(); // adapterId -> {minute:[], day:[]}
 
   function enqueue(input) {
@@ -282,18 +288,18 @@ export function createScheduler({
     });
   }
 
-  function schedulePushDelivery(moduleId, text, { count = 0, cursor = null, latencyMs = 0, attempts = 0, at = null } = {}) {
+  function schedulePushDelivery(moduleId, text, { count = 0, noticeId, recipient, attempts = 0, at = null } = {}) {
     const runAfter = Math.max(now() + 1000, Number(at) || now() + 1000);
     return enqueue({
       type: PUSH_TYPE,
-      payload: { module: moduleId, text, count, cursor, latencyMs, attempts },
-      dedupeKey: `life:push:deliver:${moduleId}:${runAfter}`,
+      payload: { module: moduleId, text, count, noticeId, recipient, attempts },
+      dedupeKey: `life:push:deliver:${moduleId}:${noticeId}:${runAfter}`,
       runAfter,
       maxAttempts: 1
     });
   }
 
-  function scheduleBrief(kind, fromMs = now(), { deferred = false } = {}) {
+  function scheduleBrief(kind, fromMs = now(), { deferred = false, noticeId, attempts = 0 } = {}) {
     if (!config.digest?.enabled) return null;
     const time = kind === 'evening' ? config.digest.evening : config.digest.morning;
     const at = deferred
@@ -301,9 +307,9 @@ export function createScheduler({
       : nextDailyAt(time, Math.max(now(), fromMs), tz);
     return enqueue({
       type: BRIEF_TYPE,
-      payload: { kind, slot: dayKey(at, tz), deferred },
+      payload: { kind, slot: dayKey(at, tz), deferred, ...(deferred ? { noticeId, attempts } : {}) },
       dedupeKey: deferred
-        ? `life:brief:defer:${kind}:${at}`
+        ? `life:brief:defer:${kind}:${noticeId}:${at}`
         : `life:brief:${kind}:${dayKey(at, tz)}`,
       runAfter: at,
       maxAttempts: 1
@@ -336,12 +342,36 @@ export function createScheduler({
     if (!cap) return true;
     const at = now();
     while (notifyLog.length && at - notifyLog[0] >= HOUR) notifyLog.shift();
-    return notifyLog.length < cap;
+    return notifyLog.length + notifying < cap;
   }
 
   function noteNotify() {
     notifyLog.push(now());
     if (notifyLog.length > 240) notifyLog.splice(0, notifyLog.length - 240);
+  }
+
+  // Reserve before the first await. An accepted outbox entry may still
+  // reach QQ, but does not count as a delivery receipt for the operator.
+  async function notifyOnce(text, meta) {
+    notifying++;
+    let deliveryState = 'uncertain';
+    try {
+      const result = await port.notify(text, { channel: config.notify?.channel ?? 'owner-private', ...meta });
+      if (result?.ok === false && result.state === 'deferred' && Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0) {
+        return { delivered: false, deliveryState: 'deferred', retryAfterMs: result.retryAfterMs };
+      }
+      if (result?.ok === true && (result.state == null || result.state === 'sent')) deliveryState = 'sent';
+      else if (result?.ok === false && ['pending', 'blocked', 'failed', 'not-sent'].includes(result.state)) {
+        deliveryState = result.state;
+      }
+    } catch {
+      // Losing a response does not prove that the message never left.
+      logger('warn', '生活通知回执不可用，暂停自动重发，请核对发件箱');
+    } finally {
+      notifying--;
+    }
+    if (['sent', 'pending', 'uncertain'].includes(deliveryState)) noteNotify();
+    return { delivered: deliveryState === 'sent', deliveryState };
   }
 
   function reminderList() {
@@ -356,6 +386,7 @@ export function createScheduler({
   }
 
   async function syncOnce(adapterId, reason) {
+    const epoch = generation;
     const adapter = byId.get(adapterId);
     if (!adapter || !adapter.enabled) return { skipped: 'disabled' };
     if (inFlight.has(adapterId)) return { skipped: 'adapter-busy', retryAfterMs: 5000 };
@@ -380,10 +411,12 @@ export function createScheduler({
         adapter.manifest.schedule.timeoutMs,
         `同步 ${adapterId}`
       );
+      if (generation !== epoch || !adapter.enabled) return { skipped: 'stopped' };
       health.recordSuccess(adapterId, { latencyMs: summary.latencyMs, items: summary.inserted + summary.updated, cursor: summary.cursor });
       scheduleNext(adapterId, now());
       return summary;
     } catch (error) {
+      if (generation !== epoch || !adapter.enabled) return { skipped: 'stopped' };
       const auth = isAuthError(error);
       const quota = error instanceof LifeQuotaError;
       const result = health.recordFailure(adapterId, error, { auth, manifest: adapter.manifest });
@@ -429,52 +462,50 @@ export function createScheduler({
     return { noChange: true, count: 0, text: '' };
   }
 
-  async function deliverStoredPush(payload = {}) {
+  async function deliverStoredPush(payload = {}, windowJob = false) {
     const moduleId = String(payload.module || payload.adapter || '');
     if (!moduleReady(moduleId)) return { skipped: 'disabled' };
     const text = String(payload.text || '').trim();
     if (!text) return { skipped: 'empty' };
+    // A stored body can outlive both its source fetch and the owner setting.
+    // Never assign legacy text to whoever happens to be configured on release.
+    if (port.noticeRecipient && (!payload.recipient || payload.recipient !== port.noticeRecipient())) {
+      throw new Error('无法确认生活推送的原接收人，已停止投递，请人工核对');
+    }
+    const noticeId = payload.noticeId || randomUUID();
+    const defer = (at, attempts = payload.attempts) => schedulePushDelivery(moduleId, text, {
+      count: payload.count, attempts, at, noticeId, recipient: payload.recipient
+    });
     const quiet = isQuietNow(config.quietHours, new Date(now()));
-    if (quiet) {
-      schedulePushDelivery(moduleId, text, {
-        count: payload.count, cursor: payload.cursor, latencyMs: payload.latencyMs,
-        attempts: payload.attempts, at: quietEndAt(config.quietHours, now()) + 1000
-      });
-      if (audit) audit.record({ actor: 'scheduler', action: 'push.deferred', decision: 'suppressed', result: { module: moduleId, reason: 'quiet-hours' } });
-      return { deferred: true, quiet: true };
+    if (quiet || !canNotify()) {
+      const at = quiet ? quietEndAt(config.quietHours, now()) + 1000 : now() + HOUR;
+      if (!windowJob) defer(at);
+      const reason = quiet ? 'quiet-hours' : 'maxPerHour';
+      if (audit) audit.record({ actor: 'scheduler', action: 'push.deferred', decision: 'suppressed', result: { module: moduleId, reason } });
+      return { deferred: true, delivered: false, deliveryState: 'deferred', quiet, rateLimited: !quiet,
+        ...(windowJob ? { retryAfterMs: Math.max(1000, at - now()) } : {}) };
     }
-    if (!canNotify()) {
-      schedulePushDelivery(moduleId, text, {
-        count: payload.count, cursor: payload.cursor, latencyMs: payload.latencyMs,
-        attempts: payload.attempts, at: now() + HOUR
-      });
-      if (audit) audit.record({ actor: 'scheduler', action: 'push.deferred', decision: 'suppressed', result: { module: moduleId, reason: 'maxPerHour' } });
-      return { deferred: true, rateLimited: true };
+    const outcome = await notifyOnce(text, { kind: `life-push-${moduleId}`, noticeId });
+    const attempts = (Number(payload.attempts) || 0) + 1;
+    if (!windowJob) {
+      if (outcome.deliveryState === 'deferred') defer(now() + outcome.retryAfterMs);
+      else if (outcome.deliveryState === 'not-sent' && attempts < MAX_PUSH_ATTEMPTS) defer(now() + 5 * 60 * 1000, attempts);
     }
-    try {
-      await port.notify(text, { channel: config.notify?.channel ?? 'owner-private', kind: `life-push-${moduleId}` });
-      noteNotify();
-      if (payload.cursor !== undefined) {
-        health.recordSuccess(healthIdFor(moduleId), { items: payload.count || 0, latencyMs: payload.latencyMs || 0, cursor: payload.cursor });
-      }
-      if (audit) audit.record({ actor: 'scheduler', action: 'push.sent', decision: 'executed', result: { module: moduleId, count: payload.count || 0 } });
-      return { delivered: true, count: payload.count || 0 };
-    } catch (error) {
-      const attempts = (Number(payload.attempts) || 0) + 1;
-      logger('warn', `${moduleId} 推送发送失败（第 ${attempts} 次）：${error?.message ?? error}`);
-      if (audit) audit.record({ actor: 'scheduler', action: 'push.failed', decision: 'failed', result: { module: moduleId, attempts, error: String(error?.message ?? error) } });
-      if (attempts < MAX_PUSH_ATTEMPTS) {
-        schedulePushDelivery(moduleId, text, {
-          count: payload.count, cursor: payload.cursor, latencyMs: payload.latencyMs,
-          attempts, at: now() + 5 * 60 * 1000
-        });
-      }
-      return { error: String(error?.message ?? error), attempts };
-    }
+    // The source cursor belongs to sync, never to a late notification.
+    if (audit) audit.record({
+      actor: 'scheduler', action: 'push.' + outcome.deliveryState,
+      decision: outcome.delivered ? 'executed' : outcome.deliveryState,
+      result: { module: moduleId, attempts, count: payload.count || 0 }
+    });
+    // Reuse the original durable row for holds and definite non-submission.
+    // Once the outbox owns a batch the scheduler must never initiate another.
+    if (windowJob && outcome.deliveryState === 'not-sent') throw new Error('合并生活通知尚未提交');
+    if (windowJob) return { ...outcome, attempts, count: payload.count || 0 };
+    return { delivered: outcome.delivered, deliveryState: outcome.deliveryState, attempts, count: payload.count || 0 };
   }
 
   /** 无适配器的模块（每周回顾）：只读本地库，构建文本后走同一套投递。 */
-  async function runLocalPush(moduleId, reason = 'schedule') {
+  async function runLocalPush(moduleId, reason = 'schedule', noticeId, recipient) {
     if (!moduleReady(moduleId)) return { skipped: 'disabled' };
     const module = moduleSchedule(moduleId);
     const since = now() - 7 * DAY;
@@ -499,17 +530,23 @@ export function createScheduler({
       nowMs: now(),
       timeZone: tz
     });
-    const delivery = await deliverStoredPush({ module: moduleId, text: built.text, count: built.count });
     health.recordSuccess(moduleId, { latencyMs: 0, items: built.count });
     scheduleModule(moduleId, now());
-    if (audit) audit.record({ actor: 'scheduler', action: 'push.local', decision: 'executed', result: { module: moduleId, reason, count: built.count } });
+    if (audit) audit.record({ actor: 'scheduler', action: 'push.local', decision: 'generated', result: { module: moduleId, reason, count: built.count } });
+    const delivery = await deliverStoredPush({ module: moduleId, text: built.text, count: built.count, noticeId, recipient });
     return { ...delivery, text: built.text, count: built.count };
   }
 
-  async function runPush(moduleId, reason = 'schedule') {
+  async function runPush(moduleId, reason = 'schedule', noticeId) {
+    const recipient = port.noticeRecipient?.();
     if (!moduleReady(moduleId)) return { skipped: 'disabled' };
     const adapterId = moduleAdapterId(moduleId);
-    if (!adapterId) return runLocalPush(moduleId, reason);
+    if (!adapterId) return runLocalPush(moduleId, reason, noticeId, recipient);
+    const epoch = generation;
+    const canMerge = WINDOW_MODULES.has(moduleId);
+    if (canMerge && noticeId && hasWindowSource(port.db, moduleId, noticeId)) {
+      return { skipped: 'already-recorded', delivered: false };
+    }
     const adapter = byId.get(adapterId);
     if (inFlight.has(adapterId)) return { skipped: 'adapter-busy', retryAfterMs: 5000 };
     if (globalInFlight >= Math.max(1, config.concurrency?.global ?? 3)) return { skipped: 'global-busy', retryAfterMs: 5000 };
@@ -535,6 +572,7 @@ export function createScheduler({
         `同步 ${adapterId}`
       );
     } catch (error) {
+      if (generation !== epoch || !moduleReady(moduleId)) return { skipped: 'stopped' };
       const auth = isAuthError(error);
       const quota = error instanceof LifeQuotaError;
       const result = health.recordFailure(adapterId, error, { auth, manifest: adapter.manifest });
@@ -545,6 +583,7 @@ export function createScheduler({
       globalInFlight = Math.max(0, globalInFlight - 1);
     }
 
+    if (generation !== epoch || !moduleReady(moduleId)) return { skipped: 'stopped' };
     const built = buildPush(moduleId, summary);
     const items = summary.inserted + summary.updated;
     if (built.baseline) {
@@ -559,15 +598,27 @@ export function createScheduler({
       return { noChange: true, sent: false, inserted: summary.inserted, updated: summary.updated };
     }
 
-    const delivery = await deliverStoredPush({
-      module: moduleId,
-      text: built.text,
-      count: built.count,
-      cursor: summary.cursor,
-      latencyMs: summary.latencyMs
-    });
-    health.recordSuccess(adapterId, { latencyMs: summary.latencyMs, items, cursor: summary.cursor });
+    const progress = { latencyMs: summary.latencyMs, items, cursor: summary.cursor };
     scheduleNext(adapterId, now());
+    const input = { module: moduleId, text: built.text, count: built.count, noticeId: noticeId || randomUUID(), recipient };
+    const duration = Number(config.notify?.coalesceMs);
+    let delivery;
+    if (canMerge && duration > 0) {
+      if (port.noticeRecipient && (!recipient || recipient !== port.noticeRecipient())) {
+        throw new Error('无法确认生活推送的原接收人，未合并此次同步');
+      }
+      const window = port.db.transaction(() => {
+        const saved = appendWindow(port, input, now(), duration);
+        if (saved) health.recordSuccess(adapterId, progress);
+        return saved;
+      });
+      if (!window) return { skipped: 'already-recorded', delivered: false };
+      if (audit) audit.record({ actor: 'scheduler', action: 'push.coalesced', decision: 'queued', result: { module: moduleId, ...window } });
+      delivery = { delivered: false, deliveryState: 'coalescing', ...window };
+    } else {
+      health.recordSuccess(adapterId, progress);
+      delivery = await deliverStoredPush(input);
+    }
     return {
       ...delivery,
       text: built.text,
@@ -577,7 +628,7 @@ export function createScheduler({
     };
   }
 
-  async function runBrief(kind) {
+  async function runBrief(kind, noticeId = randomUUID(), priorAttempts = 0) {
     const sections = config.digest?.sections ?? {};
     const dayStart = startOfDay(now(), tz);
     const items = sections.calendar === false
@@ -602,58 +653,65 @@ export function createScheduler({
       kind
     });
     const quiet = isQuietNow(config.quietHours, new Date(now()));
-    let delivered = false;
-    if (quiet) {
-      scheduleBrief(kind, quietEndAt(config.quietHours, now()) + 1000, { deferred: true });
-      if (audit) audit.record({ actor: 'scheduler', action: `brief.${kind}`, decision: 'suppressed', result: { reason: 'quiet-hours', count: brief.count } });
-    } else if (!canNotify()) {
-      scheduleBrief(kind, now() + HOUR, { deferred: true });
-      if (audit) audit.record({ actor: 'scheduler', action: `brief.${kind}`, decision: 'suppressed', result: { reason: 'maxPerHour', count: brief.count } });
+    let outcome = { delivered: false, deliveryState: 'deferred' };
+    const defer = (at, attempts = priorAttempts) => scheduleBrief(kind, at, { deferred: true, noticeId, attempts });
+    if (quiet || !canNotify()) {
+      defer(quiet ? quietEndAt(config.quietHours, now()) + 1000 : now() + HOUR);
+      const reason = quiet ? 'quiet-hours' : 'maxPerHour';
+      if (audit) audit.record({ actor: 'scheduler', action: `brief.${kind}`, decision: 'suppressed', result: { reason, count: brief.count } });
     } else {
-      try {
-        await port.notify(brief.text, { channel: config.notify?.channel ?? 'owner-private', kind: `life-brief-${kind}`, brief });
-        noteNotify();
-        delivered = true;
-        if (audit) audit.record({ actor: 'scheduler', action: `brief.${kind}`, decision: 'executed', result: { count: brief.count, tokens: brief.tokens } });
-      } catch (error) {
-        logger('warn', `生活简报发送失败：${error?.message ?? error}`);
-        if (audit) audit.record({ actor: 'scheduler', action: `brief.${kind}`, decision: 'failed', result: { error: String(error?.message ?? error) } });
-        scheduleBrief(kind, now() + 5 * 60 * 1000, { deferred: true });
+      outcome = await notifyOnce(brief.text, { kind: `life-brief-${kind}`, brief, noticeId });
+      const attempts = (Number(priorAttempts) || 0) + 1;
+      if (outcome.deliveryState === 'deferred') {
+        defer(now() + outcome.retryAfterMs);
+      } else if (outcome.deliveryState === 'not-sent' && attempts < MAX_PUSH_ATTEMPTS) {
+        defer(now() + 5 * 60 * 1000, attempts);
       }
+      if (audit) audit.record({
+        actor: 'scheduler', action: `brief.${kind}`, decision: outcome.delivered ? 'executed' : outcome.deliveryState,
+        result: { count: brief.count, tokens: brief.tokens, attempts }
+      });
     }
     if (typeof onBrief === 'function') {
-      try { onBrief({ kind, brief, delivered, quiet }); } catch { /* 观察者失败不影响调度 */ }
+      try { onBrief({ kind, brief, ...outcome, quiet }); } catch { /* 观察者失败不影响调度 */ }
     }
-    return { ...brief, delivered, quiet };
+    return { ...brief, ...outcome, quiet };
   }
 
   async function handleJob(job) {
     if (!running) return { skipped: 'stopped' };
     if (!job || !job.type) return { skipped: 'bad-job' };
+    const noticeId = job.payload?.noticeId || job.dedupeKey || randomUUID();
     if (job.type === SYNC_TYPE) {
       const adapterId = String(job.payload?.adapter ?? '');
       if (!byId.has(adapterId)) return { skipped: 'unknown-adapter' };
       const reason = String(job.payload?.reason ?? 'schedule');
       const moduleId = activeModuleForAdapter(adapterId);
-      if (moduleId) return runPush(moduleId, reason);
+      if (moduleId) return runPush(moduleId, reason, noticeId);
       return syncOnce(adapterId, reason);
+    }
+    if (job.type === NOTICE_TYPE) {
+      const payload = verifyWindow(job);
+      if (!WINDOW_MODULES.has(payload.module)) throw new Error('生活通知类型不支持合并');
+      if (payload.closes > now()) return { retryAfterMs: payload.closes - now() };
+      return deliverStoredPush({ ...payload, attempts: Math.max(0, Number(job.attempts || 1) - 1) }, true);
     }
     if (job.type === PUSH_TYPE) {
       const moduleId = String(job.payload?.module || job.payload?.adapter || '');
       if (!job.payload?.text) {
         if (!MODULE_IDS.has(moduleId) && !byId.has(moduleId)) return { skipped: 'unknown-adapter' };
         const target = MODULE_IDS.has(moduleId) ? moduleId : (activeModuleForAdapter(moduleId) ?? moduleId);
-        return runPush(target, String(job.payload?.reason ?? 'schedule'));
+        return runPush(target, String(job.payload?.reason ?? 'schedule'), noticeId);
       }
-      return deliverStoredPush(job.payload);
+      return deliverStoredPush({ ...job.payload, noticeId });
     }
     if (job.type === BRIEF_TYPE) {
       // 简报开关可能在排程后被关掉；已入队的简报只跳过这一次，不再续排。
       if (!config.digest?.enabled) return { skipped: 'brief-disabled' };
       const kind = job.payload?.kind === 'evening' ? 'evening' : 'morning';
-      const result = await runBrief(kind);
+      const result = await runBrief(kind, noticeId, job.payload?.attempts);
       scheduleBrief(kind, now());
-      return { count: result.count, delivered: result.delivered, quiet: result.quiet };
+      return { count: result.count, delivered: result.delivered, deliveryState: result.deliveryState, quiet: result.quiet };
     }
     return { skipped: 'unknown-type' };
   }
@@ -710,6 +768,7 @@ export function createScheduler({
   }
 
   function stop() {
+    generation++;
     running = false;
   }
 

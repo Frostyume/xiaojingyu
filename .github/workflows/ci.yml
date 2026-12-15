@@ -24,6 +24,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Release safety regressions
+        run: npm run test:release
+      - name: Check clean checkout before installing dependencies
+        run: npm run release:check
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -47,6 +51,14 @@ jobs:
         run: npm run test:reach
       - name: Core reliability tests
         run: npm run test:core
+      - name: Delivery, replay, reminder and sticker regressions
+        run: npm run test:reliability
+      - name: Life scheduler, modules and delivery receipts
+        run: npm run test:life
+      - name: Blacklist decisions at message intake
+        run: node tests/blacklist-natural.test.mjs
+      - name: Sticker exclusivity (isolated fixture)
+        run: node tests/sticker-exclusive.test.mjs
       - name: Stage 2 tests
         run: npm run test:stage2
       - name: Stage 3 tests
@@ -77,6 +89,11 @@ jobs:
         run: npm run test:core
         env:
           NODE_OPTIONS: --experimental-sqlite
+      - name: Delivery and recovery regressions
+        run: npm run test:reliability
+        env:
+          NODE_OPTIONS: --experimental-sqlite
+          QQ_BRIDGE_TEST_LIVE: '0'
       - name: Offline audit suite
         run: npm run test:audit
         env:

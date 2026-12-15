@@ -327,6 +327,8 @@ test('端到端：主人群消息经 handleIncoming → 真的拉黑（证明调
 test('端到端：被拉黑者的消息在入库前被丢弃（入站拦截保留不动）', async () => {
   const { h, llm } = await makeHarness({ speakers: [] });
   try {
+    h.setMode('simulation');
+    h.simulation.paused = true;
     h.blacklistStore.add({ qq: '30001', name: '洛洛', origin: 'owner' });
     const st = h.getSimulationState(GROUP);
     const before = st.recentMessages.length;
@@ -453,6 +455,38 @@ test('反证对照：同一批场景在新处理器上变绿（群裡/按名字�
   }
 });
 
+test('入站黑名单在分发和入库前生效，解除后允许同一发件人再次发言', async () => {
+  for (const nested of [false, true]) {
+    const { h } = await makeHarness();
+    try {
+      h.setMode('simulation');
+      h.simulation.paused = true;
+      const st = h.getSimulationState(GROUP);
+      const seen = [];
+      const receive = async id => {
+        const text = 'fixture-' + id;
+        const sender = nested ? { nickname: 'fixture', user_id: 30001 } : { nickname: 'fixture' };
+        const event = { self_id: 999, message_id: id, sender, ...(nested ? {} : { user_id: 30001 }),
+          message: [{ type: 'text', data: { text } }], raw_message: text };
+        await h.handleIncoming('group', '456', event, h.cfg, () => seen.push(id));
+      };
+      const before = st.recentMessages.length;
+      await receive(7101);
+      assert.equal(st.recentMessages.length, before + 1);
+      assert.ok(h.blacklistStore.add({ qq: '30001', origin: 'owner' }).ok);
+      await receive(7102);
+      assert.equal(st.recentMessages.length, before + 1);
+      assert.deepEqual(seen, [7101]);
+      h.blacklistStore.remove('30001');
+      assert.equal(h.blacklistStore.isBlocked('30001'), false);
+      await receive(7103);
+      assert.equal(st.recentMessages.length, before + 2);
+      assert.deepEqual(seen, [7101, 7103]);
+      assert.equal(h.calls.prompts.length, 0);
+    } finally { await h.close(); }
+  }
+});
+
 // ── Part 5：开源 base 反证（base 完全没有拉黑功能，接线断言在 base 上必红）─────
 
 test('反证（无此 feature）：base 源码没有拉黑接线；anchor/空操作守卫证明源码夹具非空读', () => {
@@ -462,11 +496,11 @@ test('反证（无此 feature）：base 源码没有拉黑接线；anchor/空操
   // 空操作守卫：故意不存在的标记必须找不到（证明匹配不是恒真）。
   assert.ok(!source.includes('blacklistStore.isBlocked(event.__NO_SUCH_FIELD__)'), '空操作守卫：不存在的标记不得命中');
   // 新行为断言：入站拦截 + 主人命令接线必须存在；base（无此 feature）上这两条都红。
-  assert.ok(source.includes('blacklistStore.isBlocked(event.user_id)'), '入站拦截必须接在 handleIncoming');
+  assert.ok(source.includes('function inboundSenderBlocked(event)'), '入站拦截必须有统一入口');
   assert.ok(source.includes('handleBlacklistOwnerCommand(plainContent'), '主人拉黑命令必须接在 handleIncoming');
   // 拦截必须先于入库：handleIncoming 里拦截点要在 appendSimulationMessage 调用之前。
   const incoming = source.slice(source.indexOf('async function handleIncoming'));
-  const guardAt = incoming.indexOf('blacklistStore.isBlocked(event.user_id)');
+  const guardAt = incoming.indexOf('if (inboundSenderBlocked(event)) return;');
   const appendAt = incoming.indexOf('appendSimulationMessage(key');
   assert.ok(guardAt > 0 && appendAt > 0 && guardAt < appendAt, '拉黑拦截必须先于消息入库');
 });

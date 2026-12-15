@@ -54,10 +54,6 @@
       "reason": "app/whale.js:1289 与 runtime/kernel/config-schema.js:475 只写默认值；排程窗口判定只读 window.start / window.end（app/whale.js:3748-3750），idleOnly 零消费。"
     },
     {
-      "key": "simulation.shareModules.limits.moduleMaxPerDay",
-      "reason": "runtime/share/share-modules.js:272 把它 merge 进 limits 后无人读：share-state.js:124-147 只读 perGroupPerDay/perGroupPerHour/crossModuleGapMs/globalMaxPerDay/windows，模块级上限取各模块自己的 limits.maxPerDay（share-modules.js:439-440）；:235 用的是常量 SHARE_LIMITS_DEFAULTS.moduleMaxPerDay，不是用户配置值。卡片字段声明在 runtime/control/feature-control.js:154。"
-    },
-    {
       "key": "social.surrenderProbability",
       "reason": "app/whale.js:995 自注「已弃用：桥接不再直接生成退让短句（避免割裂），保留字段兼容旧配置」；:9496 只在保存时 clamp 到 0~1，运行期零读取。"
     },
