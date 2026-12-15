@@ -211,6 +211,68 @@ function compileRules(rules) {
   return { deny, allow, forbidden: rules.denyFiles.map(pathRule) };
 }
 
+// This template is copied to live installs. Neither a short value nor a
+// hex-only token should pass because it looks harmless to generic text rules.
+const personalFields = new Set([
+  'ownerQQ', 'sessionCwd', 'snowluma.launcherPath', 'snowluma.homeDir',
+  'simulation.innerLife.groupShare.target', 'simulation.innerLife.aiTips.target',
+]);
+const recipientLists = new Set([
+  'allow.private', 'allow.groups', 'deny.private', 'deny.groups',
+  'allow.privates', 'allow.group', 'deny.privates', 'deny.group',
+  'simulation.dailyReport.groups', 'simulation.relationships.excludedGroups',
+  'simulation.innerLife.groupShare.targets', 'simulation.moodVoice.targets',
+]);
+
+function credentialKey(key) {
+  return /^(?:token|authToken|consoleToken|accessToken|svcToken|apiKey|secret|password|passwd|cookie)$/i
+    .test(key.replace(/[_-]/g, ''));
+}
+
+function exampleRisk(text) {
+  const config = JSON.parse(text);
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return '示例配置必须是对象';
+
+  // JSON.parse keeps only the last duplicate. Count separators outside JSON
+  // strings so an overwritten key (even an escaped parent key) cannot hide data.
+  let keys = 0;
+  for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|:/g)) {
+    if (token[0] === ':') keys++;
+  }
+  function visit(obj, parent) {
+    for (const [key, value] of Object.entries(obj)) {
+      if (!Array.isArray(obj)) keys--;
+      const field = parent ? parent + '.' + key : key;
+      if (value == null || value === '') continue;
+      if (credentialKey(key)) return '示例配置中的凭据应留空';
+      if (personalFields.has(field)) return '示例配置中的账号与本机设置应留空';
+      const moduleTarget = parent.startsWith('simulation.shareModules.modules.')
+        && (key === 'target' || key === 'targets');
+      if ((recipientLists.has(field) || moduleTarget) && (!Array.isArray(value) || value.length)) {
+        return '示例配置中的名单应为空';
+      }
+      if (field === 'simulation.groupProfiles'
+          && (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length)) {
+        return '示例配置中的群资料应为空';
+      }
+      if (typeof value === 'string') {
+        const str = value.trim();
+        if (/^(?:(?:[a-z]:)?[\\/]users[\\/]|\/home\/)/i.test(str)) return '示例配置包含用户目录';
+        if (/^(?:https?|wss?):\/\//i.test(str)) {
+          const url = new URL(str);
+          if (url.username || url.password || [...url.searchParams].some(([k, v]) => v && credentialKey(k))) {
+            return '示例配置中的网址包含凭据';
+          }
+        }
+      } else if (typeof value === 'object') {
+        const risk = visit(value, field);
+        if (risk) return risk;
+      }
+    }
+  }
+  return visit(config, '') || (keys ? '示例配置存在重复字段' : null);
+}
+
 function matchRules(text, name, rules, compiled, result) {
   for (const { rule, re } of compiled.deny) {
     if (Object.hasOwn(rules.allowRulePaths, name) && rules.allowRulePaths[name].includes(rule.name)) continue;
@@ -265,6 +327,10 @@ export function scanWorkspace(root, { trackedOnly = false, spawn, io = fs, local
         const text = readText(name, buf);
         if (text === null) { result.binary++; continue; }
         step = 'match';
+        if (name === 'config.example.json') {
+          const risk = exampleRisk(text);
+          if (risk) result.findings.push({ kind: 'content', file: name, rule: risk, masked: '***' });
+        }
         matchRules(text, name, rules, compiled, result);
         result.scanned++;
       } catch {

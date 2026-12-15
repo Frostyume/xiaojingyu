@@ -345,6 +345,97 @@ test('scan example config, lockfile fields and tools alongside deliberately exem
   assert.equal(r.findings.length, state.others.length);
 });
 
+test('example config rejects populated local fields regardless of value length or entropy', t => {
+  const { candidate, write, scan } = fixture(t);
+  const check = candidate();
+  const filename = 'config.example.json';
+  const original = JSON.parse(fs.readFileSync(new URL('../' + filename, import.meta.url), 'utf8'));
+  write(filename, original);
+  assert.deepEqual(check(), []);
+  const short = 'x'.repeat(7);
+  const digits = '3'.repeat(7);
+  const profile = 'simulation';
+  for (const [key, value] of [
+    ['dsh.authToken', 'a'.repeat(40)], ['consoleToken', 'b'.repeat(32)],
+    ['snowluma.accessToken', short], ['webSearch.apiKey', short], ['provider.svcToken', short],
+    ['ownerQQ', Number(digits)], ['allow.groups', [digits]], ['deny.private', [digits]],
+    ['allow.private', [digits]], ['deny.groups', [digits]],
+    ['sessionCwd', 'C:/Users/' + short], ['snowluma.launcherPath', short], ['snowluma.homeDir', short],
+    [profile + '.dailyReport.groups', [digits]], [profile + '.groupProfiles', { [digits]: {} }],
+    [profile + '.relationships.excludedGroups', [digits]], [profile + '.innerLife.groupShare.targets', [digits]],
+  ]) {
+    const config = structuredClone(original);
+    const parts = key.split('.');
+    const leaf = parts.pop();
+    let obj = config;
+    for (const part of parts) obj = obj[part] ??= {};
+    obj[leaf] = value;
+    write(filename, config);
+    const r = scan({ localRules: false });
+    assert.equal(r.exitCode, 1, key);
+    assert.ok(r.findings.some(f => f.file === filename && f.masked === '***'), key);
+    assert.ok(!JSON.stringify(r).includes(digits) && !JSON.stringify(r).includes(short), key);
+    assert.ok(check().length, key);
+  }
+});
+
+test('escaped and duplicate example keys cannot hide values, including under local exceptions', t => {
+  const { candidate, scan, write } = fixture(t);
+  const check = candidate();
+  const filename = 'config.example.json';
+  write(rules, { allowPaths: [filename] });
+  for (const text of [
+    '{"console\\u0054oken":"sample"}',
+    '{"dsh":{"authToken":"sample","authToken":""}}',
+    '{"dsh":{"authToken":"sample"},"\\u0064sh":{}}',
+    '{"storage":{"dbPath":"C:\\\\Users\\\\example\\\\local.db"}}',
+    '{"dsh":{"baseUrl":"http:\\/\\/user:sample@localhost"}}',
+  ]) {
+    write(filename, text);
+    const r = scan({ localRules: false });
+    assert.equal(r.exitCode, 1);
+    assert.ok(!JSON.stringify(r).includes('sample'));
+    assert.ok(check().length);
+  }
+  write(filename, '{"ownerQQ":');
+  assert.equal(scan({ localRules: false }).exitCode, 2);
+  assert.ok(check().length);
+});
+
+test('legacy recipients and custom module destinations remain private', t => {
+  const { candidate, write, scan } = fixture(t);
+  const check = candidate();
+  const dest = 'group:' + '4'.repeat(7);
+  for (const config of [
+    { allow: { group: [dest] } }, { allow: { privates: [dest] } },
+    { deny: { group: [dest] } }, { deny: { privates: [dest] } },
+    { simulation: { moodVoice: { targets: [dest] } } },
+    { simulation: { innerLife: { groupShare: { target: dest, targets: [] } } } },
+    { simulation: { innerLife: { aiTips: { target: dest } } } },
+    { simulation: { shareModules: { modules: { daily: { targets: [dest] } } } } },
+    { simulation: { shareModules: { modules: { 'topic.one': { target: dest } } } } },
+    { snowluma: { wsUrl: 'ws://localhost:3001/?access%5Ftoken=local' } },
+  ]) {
+    write('config.example.json', config);
+    const r = scan({ localRules: false });
+    assert.equal(r.exitCode, 1);
+    assert.ok(!JSON.stringify(r).includes(dest));
+    assert.ok(check().length);
+  }
+});
+
+test('empty config fields and unrelated paths, budgets, URLs and escaped strings are allowed', t => {
+  const { candidate, scan, write } = fixture(t);
+  const check = candidate();
+  write('config.example.json', { ownerQQ: null, allow: { private: [], groups: [] },
+    dsh: { authToken: '', baseUrl: 'http://localhost:7111' },
+    webSearch: { apiKey: '', apiKeyEnv: 'TEST_SEARCH_KEY', maxTokens: 9000 },
+    storage: { dbPath: 'state/db.sqlite' }, note: 'plain "x": "y" and \\backslash',
+    defaults: [{ key: 1 }, { key: 2 }] });
+  assert.equal(scan({ localRules: false }).exitCode, 0);
+  assert.deepEqual(check(), []);
+});
+
 test('UTF-16 text is checked and malformed text cannot disappear into the binary count', t => {
   const { write, scan } = fixture(t);
   write('info.md', Buffer.from('\uFEFF' + marker, 'utf16le'));

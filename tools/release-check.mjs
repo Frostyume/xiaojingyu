@@ -79,7 +79,7 @@ function main() {
   }
   console.log('\n[release-check] 硬检查通过。发布前仍需人工完成：');
   console.log('  1. 轮换 QQ 密码、SnowLuma 访问令牌、DSH 令牌、搜索 API Key');
-  console.log('  2. 替换 config.example.json 里的 ownerQQ/群号/路径为占位值');
+  console.log('  2. 核对 config.example.json 的凭据、账号和名单均已留空，检查其余路径和网址');
   console.log('  3. 检查 personas/*.md 与 docs 中是否有真实昵称、群名、联系方式');
   console.log('  4. 用全新 clone 跑一次 npm ci && npm run verify，确认不依赖本机状态');
   console.log('  5. 确认 git 历史里没有曾经提交过 config.json/state/真实凭据');

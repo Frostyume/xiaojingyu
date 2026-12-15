@@ -38,6 +38,9 @@ node tools/privacy-scan.mjs --json         # 机读输出（给 CI 用）
 | 凭据赋值 | `accessToken: "<12 位以上实际值>"` 形态（空值/模板不算，避免噪音） |
 | 私钥头 / 带凭据的 URL | `-----BEGIN … PRIVATE KEY-----`、`https://user:pass@host` |
 | 不应入库的文件 | `config.json`、`state/`、`audio/`、`*.log`、`*.bak*` |
+| 示例配置 | 单独解析 `config.example.json`，检查凭据、账号、收发名单、群资料及本机设置。短值、纯十六进制值和经过 JSON 转义的字段也会检查。重复键会触发告警，解析失败记为未完成。 |
+
+交付模板中的 `ownerQQ` 保持 `null`，访问令牌、搜索密钥、`sessionCwd`、`snowluma.homeDir` 和 `snowluma.launcherPath` 留空。允许和拒绝名单、日报群、排除群、语音与分享目标、群资料保持为空，包括 `privates`、`group` 和 `target` 等旧写法。只在本地配置中填写运行值。示例网址不要带登录信息或访问令牌，路径不要指向个人用户目录。字段检查按文件报告，发现重复键时需核对原始文件，直接重新序列化会漏掉被覆盖的值。
 
 ## 三、判读命中：三种处理，别一律"忽略"
 
