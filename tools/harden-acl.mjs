@@ -7,7 +7,7 @@
 //
 // 设计原则（必须是"零 bug 风险"的那种实用主义）：
 //   1) 失败返回非零退出码，避免在保护失败时继续启动。
-//   2) 不消费参数：桥接进程是 `node app/whale.js`，这里绝不能碰 process.argv 的语义。
+//   2) 权限工具单独解析参数。启动时仍须检查配置和备份。
 //   3) 输出给人看：中文、直白、给出下一步。
 //
 // ⚠️ 具体的 icacls 逻辑**不在本文件**，而是与桥接进程共用 `runtime/kernel/state-acl.mjs`。
@@ -30,9 +30,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const quiet = process.argv.includes('--quiet');
-// 被自己提权拉起时不带 --quiet（子进程用的是 --elevated --quiet），带上这个标记可以
-// 让提权后的这一次**不再尝试提权**，从结构上杜绝递归。
+// 提权子进程只重试预授权被拒的目录操作，不重复处理凭据，也不再请求提权。
 const isElevatedRun = process.argv.includes('--elevated');
+const directoryOnly = isElevatedRun && process.argv.includes('--state-only');
 
 function say(msg) { if (!quiet) console.log(msg); }
 function sayAlways(msg) { console.log(msg); }
@@ -40,7 +40,7 @@ function sayAlways(msg) { console.log(msg); }
 // state/ 之外的凭据文件：config.json 里是真实的 SnowLuma OneBot accessToken ——
 // 拿到它等于拿到 QQ 账号的收发控制权。它跟 state/ 一样在仓库树里，继承来的 ACE 同样
 // 对 BUILTIN\Users 可读，所以一并收紧。
-const SECRET_FILES = fs.readdirSync(ROOT).filter(isCredentialName)
+const SECRET_FILES = directoryOnly ? [] : fs.readdirSync(ROOT).filter(isCredentialName)
   .map((name) => path.join(ROOT, name))
   .filter((file) => fs.existsSync(file));
 
@@ -57,8 +57,9 @@ function elevateAndRetry() {
   const ps = [
     '$ErrorActionPreference = "Stop";',
     'try {',
-    '  Start-Process -FilePath $env:DSH_HARDEN_NODE -ArgumentList @($env:DSH_HARDEN_SCRIPT,"--elevated","--quiet") -Verb RunAs -Wait -WindowStyle Hidden;',
-    '  exit 0',
+    '  $arguments = ([string][char]34) + $env:DSH_HARDEN_SCRIPT + ([string][char]34) + " --elevated --state-only --quiet";',
+    '  $child = Start-Process -FilePath $env:DSH_HARDEN_NODE -ArgumentList $arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden;',
+    '  exit $child.ExitCode',
     '} catch { exit 2 }'
   ].join(' ');
   const res = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], {
@@ -69,7 +70,7 @@ function elevateAndRetry() {
   });
   if (res.error) return { ok: false, detail: `无法启动提权进程：${res.error.message}` };
   if (res.status === 2) return { ok: false, detail: '用户取消了 UAC 提权' };
-  if (isHardened(STATE_DIR)) return { ok: true, detail: '提权后已收紧' };
+  if (res.status === 0 && isHardened(STATE_DIR)) return { ok: true, detail: '提权后已收紧' };
   return { ok: false, detail: res.status === 0 ? '提权进程结束但权限仍未收紧' : `提权进程退出码 ${res.status}` };
 }
 
@@ -91,14 +92,14 @@ function hardenSecretFiles() {
 // 它们也一定会被收一遍。
 // External archives are opt-in only. Never change the ACL of a mixed-use parent directory.
 const archiveIndex = process.argv.indexOf('--backup-dir');
-if (archiveIndex >= 0) {
+if (!directoryOnly && archiveIndex >= 0) {
   const dir = process.argv[archiveIndex + 1];
   if (!dir || !path.isAbsolute(dir) || !fs.lstatSync(dir).isDirectory()) throw new Error('需要备份目录的绝对路径');
   const files = fs.readdirSync(dir).filter(isBridgeSnapshotName);
   if (!files.length) throw new Error('未找到匹配的数据库快照');
   SECRET_FILES.push(...files.map(name => path.join(dir, name)));
 }
-if (hardenSecretFiles() > 0 || !areFilesHardened(SECRET_FILES)) process.exit(1);
+if (!directoryOnly && (hardenSecretFiles() > 0 || !areFilesHardened(SECRET_FILES))) process.exit(1);
 
 if (!fs.existsSync(STATE_DIR)) {
   say(`[harden-acl] state/ 还不存在（首次启动时桥接会创建并自行收紧）：${STATE_DIR}`);
@@ -110,11 +111,11 @@ if (isHardened(STATE_DIR)) {
   process.exit(0);
 }
 
-sayAlways('[harden-acl] state/ 权限未收紧：其中的控制台令牌、SnowLuma 令牌、各会话令牌与 QQ 聊天记录，本机任何已登录用户都可能读到。');
-sayAlways(`[harden-acl] 正在尝试收紧：${STATE_DIR}`);
+sayAlways('[harden-acl] 无法确认 state/ 的访问权限，请注意令牌与聊天记录的保护。');
+sayAlways(`[harden-acl] 正在核对并尝试收紧：${STATE_DIR}`);
 
 let result = hardenDir(STATE_DIR);
-if (!result.ok && !isElevatedRun) {
+if (!result.ok && result.retryable === true && !isElevatedRun) {
   sayAlways(`[harden-acl] 直接收紧失败（${result.detail}），改用管理员权限重试（会弹出 UAC 确认框）…`);
   result = elevateAndRetry();
 }
@@ -125,6 +126,6 @@ if (result.ok) {
 }
 
 sayAlways(`[harden-acl] ⚠️ 未能收紧（${result.detail}）。守护启动已中止，本机其他用户可能读到 state/ 里的令牌与聊天记录。`);
-sayAlways('[harden-acl] 你可以手动执行下面这几条命令（管理员终端，一次即可）：');
+sayAlways('[harden-acl] 检查目录与子项后，可在同一账户的管理员 PowerShell 中重试目录修复：');
 sayAlways(`             ${manualDirCommand(STATE_DIR)}`);
 process.exit(1);

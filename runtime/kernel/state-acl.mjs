@@ -18,12 +18,8 @@
 //
 // 合并成一份实现，从结构上杜绝两份逻辑再次漂移。
 //
-// 正确顺序是四步，缺一不可：
-//   1. 目录上停止继承；
-//   2. 按 **SID** 删除宽松主体（不受系统显示语言影响）；
-//   3. 对**每一个**条目显式授权 —— 不带 (OI)(CI)，所以对文件同样有效；
-//   4. 给目录补一份可继承 ACE，让以后新建的文件自动拿到权限。
-// 最后自检由调用方按需做（{@link isHardened}）。
+// 先核对目录 SID 并预授权，再切断继承。递归操作不带目录专用的继承标志。
+// 以结构化回读确认根目录和默认继承权限，不依赖本机显示语言。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,6 +51,69 @@ export function hasPermissiveTrustee(icaclsOutput) {
   return /Authenticated Users|BUILTIN\\Users|\bEveryone\b/i.test(String(icaclsOutput ?? ''));
 }
 
+// Only read the directory descriptor here. Do not infer safety from localized
+// icacls text, or from an empty or incomplete command response.
+const directoryQuery = [
+  "$ErrorActionPreference = 'Stop'",
+  '$p = $env:BRIDGE_PRIVATE_DIRECTORY',
+  '$item = Get-Item -LiteralPath $p -Force',
+  'if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 2 }',
+  '$acl = [IO.Directory]::GetAccessControl($p)',
+  '$entries = $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])',
+  '$grants = @(foreach ($entry in $entries) {',
+  '  [pscustomobject]@{',
+  '    sid = $entry.IdentityReference.Value',
+  "    allow = ($entry.AccessControlType -eq 'Allow')",
+  "    full = ($entry.FileSystemRights -eq 'FullControl')",
+  '    inherit = [int]$entry.InheritanceFlags',
+  '    propagation = [int]$entry.PropagationFlags',
+  '    inherited = $entry.IsInherited',
+  '  }',
+  '})',
+  '[pscustomobject]@{',
+  '  user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+  '  protected = $acl.AreAccessRulesProtected',
+  '  grants = $grants',
+  '} | ConvertTo-Json -Compress -Depth 4'
+].join('\n');
+
+function readDirectoryAcl(dir) {
+  try {
+    const st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const r = spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', directoryQuery], {
+      encoding: 'utf8', timeout: 15000, windowsHide: true,
+      env: { ...process.env, BRIDGE_PRIVATE_DIRECTORY: path.resolve(dir) },
+    });
+    if (r.error || r.status !== 0) return null;
+    const { user, protected: isolated, grants } = JSON.parse(r.stdout);
+    const sid = id => typeof id === 'string' && /^S-1-\d+(?:-\d+)+$/.test(id);
+    if (!sid(user) || typeof isolated !== 'boolean' || !Array.isArray(grants)) return null;
+    const owners = [...new Set([user, 'S-1-5-18', 'S-1-5-32-544'])];
+    const explicit = new Set(), inheritable = new Set();
+    let privateOnly = isolated;
+    for (const entry of grants) {
+      if (!sid(entry.sid) || typeof entry.allow !== 'boolean' || typeof entry.full !== 'boolean'
+          || typeof entry.inherited !== 'boolean' || ![0, 1, 2, 3].includes(entry.inherit)
+          || ![0, 1, 2, 3].includes(entry.propagation)) return null;
+      if (!entry.allow || entry.inherited || !owners.includes(entry.sid)) {
+        privateOnly = false;
+        continue;
+      }
+      if (!entry.full) continue;
+      // InheritOnly does not grant access to the directory itself. Both file
+      // and directory inheritance are required, without NoPropagateInherit.
+      if (!(entry.propagation & 2)) explicit.add(entry.sid);
+      if (entry.inherit === 3 && !(entry.propagation & 1)) inheritable.add(entry.sid);
+    }
+    const ready = owners.every(id => explicit.has(id) && inheritable.has(id))
+      && grants.every(entry => entry.allow);
+    if (ready && privateOnly) fs.readdirSync(dir);
+    return { user, owners, ready, verified: ready && privateOnly };
+  } catch { return null; }
+}
+
 /**
  * 目标路径的权限是否已收紧：既没有继承来的权限 ACE，也没有宽松主体。
  * @param {string} target - 目录或文件路径。
@@ -68,45 +127,45 @@ export function isHardened(target) {
     if (st.isFile()) return st.nlink === 1 && windowsPrivate(target, 'verify');
     if (!st.isDirectory()) return false;
   } catch { return false; }
-  const res = icacls([target], 10000);
-  if (res.error || res.status !== 0) return false;
-  const out = res.stdout ?? '';
-  return !hasInheritedPermissionAce(out) && !hasPermissiveTrustee(out);
+  return readDirectoryAcl(target)?.verified === true;
 }
 
 /**
  * 收紧一个**目录**及其整棵子树的权限。
  * @param {string} dir - 目标目录。
- * @returns {{ok: boolean, detail: string}}
+ * @returns {{ok: boolean, detail: string, retryable?: boolean}}
  */
 export function hardenDir(dir) {
   if (process.platform !== 'win32') {
     try { fs.chmodSync(dir, 0o700); return { ok: true, detail: 'chmod 700' }; }
     catch (error) { return { ok: false, detail: error?.message ?? String(error) }; }
   }
-  const user = process.env.USERNAME;
-  if (!user) return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
-  if (isHardened(dir)) return { ok: true, detail: 'verified' };
-  const steps = [
-    [dir, '/grant:r', user + ':F', '/grant:r', '*S-1-5-18:F', '/grant:r', '*S-1-5-32-544:F', '/Q'],
-    [dir, '/inheritance:r', '/Q'],
-    [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/C', '/Q'],
-    [dir, '/T', '/C', '/Q', '/grant', `${user}:F`, '/grant', 'SYSTEM:F', '/grant', 'Administrators:F'],
-    [dir, '/Q', '/grant', `${user}:(OI)(CI)F`, '/grant', 'SYSTEM:(OI)(CI)F', '/grant', 'Administrators:(OI)(CI)F']
-  ];
-  for (const args of steps) {
-    const res = icacls(args);
-    const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
-    if (res.error || res.status !== 0) return { ok: false, detail: res.error?.message ?? 'icacls 失败' };
-    // /C 会让 icacls 继续处理剩余文件、即使全失败退出码仍是 0，所以必须看输出。
-    if (/access is denied/i.test(out)) {
-      return { ok: false, detail: out.split('\n').filter(Boolean).slice(-3).join(' / ') };
-    }
+  const before = readDirectoryAcl(dir);
+  if (!before) return { ok: false, detail: '目录或权限信息不可核实，未修改权限' };
+  if (before.verified) return { ok: true, detail: 'verified' };
+  const grants = before.owners.map(id => '*' + id);
+  // Establish explicit rights first. A successful command alone does not
+  // prove the original account can still access the directory.
+  const result = icacls([dir, '/grant:r', ...grants.map(id => id + ':(OI)(CI)F'), '/Q']);
+  if (result.error || result.status !== 0) {
+    return { ok: false, retryable: !result.error && result.status > 0, detail: '目录预授权失败，未切断继承' };
   }
-  // 自检：属主必须仍能读到目录内容（防止把 DACL 清空这种"成功"的破坏）。
-  try { fs.readdirSync(dir); }
-  catch (error) { return { ok: false, detail: `收紧后目录已不可读，请检查 ACL（${error?.message ?? error}）` }; }
-  return isHardened(dir) ? { ok: true, detail: 'icacls' } : { ok: false, detail: '目录 ACL 回读未通过' };
+  const prepared = readDirectoryAcl(dir);
+  if (!prepared?.ready || prepared.user !== before.user) {
+    return { ok: false, detail: '目录预授权回读未通过，未切断继承' };
+  }
+  // Stop on the first error. /C can mask partial failures in a recursive operation.
+  for (const args of [
+    [dir, '/inheritance:r', '/Q'],
+    [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/Q'],
+    [dir, '/grant', ...grants.map(id => id + ':F'), '/T', '/Q'],
+  ]) {
+    const res = icacls(args);
+    if (res.error || res.status !== 0) return { ok: false, detail: '目录权限处理未完成，请核对目录和子项' };
+  }
+  const after = readDirectoryAcl(dir);
+  if (!after?.verified || after.user !== before.user) return { ok: false, detail: '目录 ACL 回读未通过' };
+  return { ok: true, detail: 'icacls' };
 }
 
 /**
@@ -213,18 +272,11 @@ export function isCredentialName(name) {
   return /^config\.json(?:\.bak(?:[.-].*)?|\.[\w.-]+\.tmp)?$/i.test(name);
 }
 
-/**
- * 给人看的手动收紧命令（失败降级时打印）。
- *
- * 必须是**安全**的那一版：把 (OI)(CI) 授权和 /T 混在同一句里会把子文件 DACL 清空。
- */
+// Run the same guarded steps as startup, without retrying elevation or
+// processing credential files. PowerShell single quotes keep paths literal.
 export function manualDirCommand(dir) {
-  if (process.platform !== 'win32') return `chmod -R go-rwx "${dir}"`;
-  const d = `"${dir}"`;
-  return [
-    `icacls ${d} /inheritance:r /C /Q`,
-    `icacls ${d} /remove:g "*S-1-5-11" "*S-1-5-32-545" "*S-1-1-0" /T /C /Q`,
-    `icacls ${d} /T /C /Q /grant "%USERNAME%:F" /grant "SYSTEM:F" /grant "Administrators:F"`,
-    `icacls ${d} /Q /grant "%USERNAME%:(OI)(CI)F" /grant "SYSTEM:(OI)(CI)F" /grant "Administrators:(OI)(CI)F"`
-  ].join('\n             ');
+  if (process.platform !== 'win32') return 'chmod 700 ' + "'" + dir.replaceAll("'", "'\\''") + "'";
+  const quote = value => "'" + value.replaceAll("'", "''") + "'";
+  const helper = path.join(path.dirname(dir), 'tools/harden-acl.mjs');
+  return '& ' + quote(process.execPath) + ' ' + quote(helper) + ' --elevated --state-only';
 }

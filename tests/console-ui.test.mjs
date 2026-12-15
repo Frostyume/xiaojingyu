@@ -188,7 +188,9 @@ try {
       cmd: document.getElementById('stateDirCmd').textContent,
     }));
     assert.match(shown.path, /state/, '应当显示 state 目录路径');
-    assert.match(shown.cmd, /icacls/, '应当给出可复制的提权命令');
+    assert.ok(shown.cmd.includes('harden-acl.mjs'), '应当使用随当前版本交付的权限工具');
+    assert.match(shown.cmd, /--elevated --state-only$/);
+    assert.doesNotMatch(shown.cmd, /\/inheritance:r/);
     // 只验证按钮确实发起「重新检测」请求，**不**写进/触发 baseline 的写载荷契约
     // （baseline 记录的是改版前控制台的表单写载荷，这条不算表单写）。
     await page.waitForFunction(() => document.getElementById('stateDirReharden') !== null);

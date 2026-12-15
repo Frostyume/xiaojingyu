@@ -481,3 +481,156 @@ test('all release and npm entry points have their transitive local static import
   t.diagnostic('Checked PNG files ' + images.length);
   t.diagnostic('Release inputs ' + entries.size + ', including static dependencies ' + files.size);
 });
+
+async function directoryFixture(reports, { failAt = -1, link = false } = {}) {
+  const calls = [], dir = "C:\\fixture's folder\\state";
+  const proc = { platform: 'win32', execPath: 'C:\\Node\\node.exe', env: { USERNAME: 'fixture' } };
+  const context = vm.createContext({ process: proc });
+  const src = fs.readFileSync(new URL('../runtime/kernel/state-acl.mjs', import.meta.url), 'utf8');
+  const mod = new vm.SourceTextModule(src, { context });
+  const mock = {
+    'node:path': { default: path.win32 },
+    'node:fs': { default: {
+      lstatSync: () => ({ isDirectory: () => !link, isSymbolicLink: () => link, isFile: () => false }),
+      readdirSync: () => [],
+    } },
+    'node:child_process': { spawnSync(cmd, args, opts) {
+      assert.equal(opts.windowsHide, true);
+      if (path.win32.basename(cmd).toLowerCase() === 'powershell.exe') {
+        assert.equal(opts.env.BRIDGE_PRIVATE_DIRECTORY, dir);
+        assert.ok(!args.join(' ').includes(dir));
+        assert.ok(args.at(-1).includes('GetAccessRules'));
+        const data = reports.shift();
+        return { status: data == null ? 1 : 0, stdout: JSON.stringify(data) };
+      }
+      assert.equal(path.win32.basename(cmd).replace(/\.exe$/i, ''), 'icacls');
+      if (args.length === 1) return { status: 0, stdout: 'stub S-1-5-11:(M)' };
+      calls.push([...args]);
+      return { status: calls.length === failAt ? 1 : 0, stdout: '' };
+    } },
+  };
+  await mod.link(specifier => {
+    const exports = mock[specifier];
+    assert.ok(exports, 'unexpected import ' + specifier);
+    return new vm.SyntheticModule(Object.keys(exports), function () {
+      for (const [k, value] of Object.entries(exports)) this.setExport(k, value);
+    }, { context });
+  });
+  await mod.evaluate();
+  return { acl: mod.namespace, dir, calls };
+}
+
+function directoryReport() {
+  const user = 'S-1-5-21-11-12-13-31';
+  const grants = [user, 'S-1-5-18', 'S-1-5-32-544'].map(sid =>
+    ({ sid, allow: true, full: true, inherit: 3, propagation: 0, inherited: false }));
+  return { user, protected: true, grants };
+}
+
+test('directory verification requires positive SID and inheritance evidence', vmOptions, async () => {
+  const good = directoryReport();
+  const reports = [good, { ...good, protected: false }, { ...good, grants: [] },
+    { ...good, grants: good.grants.slice(1) }, null, {},
+    ...[{ sid: 'S-1-5-11' }, { sid: 'S-1-5-21-99' }, { allow: false }, { inherited: true }].map(extra =>
+      ({ ...good, grants: [...good.grants, { ...good.grants[0], ...extra }] })),
+    ...[{ full: false }, { inherit: 1 }, { propagation: 1 }, { propagation: 2 }].map(extra =>
+      ({ ...good, grants: [{ ...good.grants[0], ...extra }, ...good.grants.slice(1)] }))];
+  for (const [index, report] of reports.entries()) {
+    const { acl, dir, calls } = await directoryFixture([report]);
+    assert.equal(acl.isHardened(dir), index === 0, 'sample ' + index);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('directory repair stops on missing proof, reparse points and failed pre-grants', vmOptions, async () => {
+  const partial = { ...directoryReport(), protected: false, grants: [] };
+  for (const [reports, options, count] of [
+    [[null], {}, 0], [[{}], {}, 0], [[partial], { link: true }, 0],
+    [[partial], { failAt: 1 }, 1], [[partial, partial], {}, 1], [[partial, null], {}, 1],
+  ]) {
+    const { acl, dir, calls } = await directoryFixture(reports, options);
+    assert.equal(acl.hardenDir(dir).ok, false);
+    assert.equal(calls.length, count);
+    assert.ok(!calls.flat().includes('/inheritance:r'));
+  }
+});
+
+test('directory repair verifies before cutting inheritance and after the last command', vmOptions, async () => {
+  const good = directoryReport(), prepared = { ...good, protected: false };
+  for (const result of [good, prepared, null]) {
+    const { acl, dir, calls } = await directoryFixture([prepared, prepared, result]);
+    assert.equal(acl.hardenDir(dir).ok, result === good);
+    assert.ok(calls[0].includes('/grant:r'));
+    assert.ok(calls[0].some(v => v.includes(good.user)));
+    assert.ok(calls[1].includes('/inheritance:r'));
+    assert.ok(calls.every(args => args[0] === dir && !args.includes('/C')));
+    assert.ok(calls.every(args => !args.includes('/T') || !args.some(a => a.includes('(OI)'))));
+  }
+});
+
+test('manual repair uses the same directory-only helper and quotes the install path', vmOptions, async () => {
+  const { acl, dir } = await directoryFixture([]);
+  const cmd = acl.manualDirCommand(dir);
+  assert.ok(cmd.includes("fixture''s folder"));
+  assert.ok(cmd.includes(path.win32.basename('tools/harden-acl.mjs')));
+  assert.match(cmd, /--elevated --state-only$/);
+  assert.doesNotMatch(cmd, /icacls|\/inheritance/);
+  const helper = fs.readFileSync(new URL('../tools/harden-acl.mjs', import.meta.url), 'utf8');
+  assert.ok(helper.includes("process.argv.includes('--state-only')"));
+  assert.ok(helper.includes('hardenDir(STATE_DIR)'));
+});
+
+test('manual repair cannot enumerate credentials or turn a failed repair into success', vmOptions, async () => {
+  const source = fs.readFileSync(new URL('../tools/harden-acl.mjs', import.meta.url), 'utf8');
+  for (const scenario of ['manual', 'read-failed', 'child-failed', 'credentials-failed', 'child-ok']) {
+    let elevated = 0, credentials = 0, attempts = 0;
+    const dirOnly = scenario === 'manual';
+    const stopped = new Error('fixture exit');
+    let status;
+    const context = vm.createContext({
+      process: {
+        argv: ['node', 'helper', ...(dirOnly ? ['--elevated', '--state-only'] : [])],
+        env: {}, platform: 'win32', execPath: 'C:\\Node\\node.exe',
+        exit(code) { status = code; throw stopped; }
+      },
+      console: { log() {}, error() {} }
+    });
+    const mod = new vm.SourceTextModule(source, { context, initializeImportMeta(meta) {
+      meta.url = 'file:///fixture/helper.mjs';
+    } });
+    const mocks = {
+      'node:path': { default: path.win32 },
+      'node:url': { fileURLToPath: () => "C:\\folder with spaces\\scripts\\helper.mjs" },
+      'node:fs': { default: {
+        readdirSync() { credentials++; return []; },
+        existsSync: () => true,
+      } },
+      'node:child_process': { spawnSync(cmd, args) {
+        assert.ok(args.at(-1).includes('-PassThru'));
+        assert.ok(args.at(-1).includes('--state-only'));
+        elevated++;
+        return { status: scenario === 'child-ok' ? 0 : 1 };
+      } },
+      '../runtime/kernel/state-acl.mjs': {
+        hardenDir() { attempts++; return { ok: false, retryable: scenario.startsWith('child-') }; },
+        isHardened: () => elevated > 0,
+        isCredentialName: () => false, isBridgeSnapshotName: () => false,
+        areFilesHardened: () => scenario !== 'credentials-failed',
+        hardenFile: () => assert.fail('unexpected credential write'),
+        manualDirCommand: () => 'fixture',
+      },
+    };
+    await mod.link(specifier => {
+      const exports = mocks[specifier];
+      assert.ok(exports);
+      return new vm.SyntheticModule(Object.keys(exports), function () {
+        for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
+      }, { context });
+    });
+    await assert.rejects(mod.evaluate(), err => err === stopped);
+    assert.equal(credentials, dirOnly ? 0 : 1);
+    assert.equal(attempts, scenario === 'credentials-failed' ? 0 : 1);
+    assert.equal(elevated, scenario.startsWith('child-') ? 1 : 0);
+    assert.equal(status, scenario === 'child-ok' ? 0 : 1);
+  }
+});

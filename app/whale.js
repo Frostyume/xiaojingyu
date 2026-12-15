@@ -433,7 +433,7 @@ function hardenStateDirAcl({ required = false } = {}) {
   }
   log('⚠️ 未能收紧 state/ 目录权限：本机任何已登录用户都可能读到控制台令牌与 QQ 聊天记录。');
   log(`   原因：${String(result.detail).slice(0, 300)}`);
-  log('   改 ACL 需要管理员权限。请用**管理员身份**打开终端后执行下面这几条命令（或在控制台「访问与安全」页点按钮）：');
+  log('   核对目录权限后，可在同一账户的管理员 PowerShell 运行下方目录修复命令。');
   log(`   ${manualDirCommand(STATE_DIR)}`);
 }
 
