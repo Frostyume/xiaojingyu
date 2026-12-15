@@ -178,6 +178,7 @@ const required = [
   'integrations/dsh/agent-presets/package.json', 'integrations/dsh/agent-presets/presets/qq-chat.patch.yml',
   'tests/fixtures/console-endpoints.golden.json', 'tests/fixtures/console-ui-contracts.json',
   'tests/fixtures/console-legacy-ids.json', 'tests/fixtures/console.before.html', 'tools/reach-allowlist.json',
+  'docs/README.md', 'docs/FOLDER_MAP.md', 'docs/guides/TROUBLESHOOTING.md',
   'docs/guides/RELIABILITY.md', 'docs/guides/PRIVACY.md',
   'docs/guides/MANUAL_DEPLOY.md', 'docs/guides/AGENT_DEPLOY.md',
   'README.md', 'README.en.md', 'CHANGELOG.md',
@@ -188,7 +189,7 @@ const required = [
   'integrations/dsh/presets/qq-chat/qq-tool-restrict.mjs',
   ...stickerPacks.flatMap(([dir, , kind]) => [assetRoot + dir + '/manifest.json',
     ...(kind === 'reply' ? [assetRoot + dir + '/bases/index.json'] : [])]),
-  '.gitignore', '.github/workflows/ci.yml', 'package.json', 'package-lock.json', 'config.example.json',
+  '.gitignore', '.gitattributes', '.github/workflows/ci.yml', 'package.json', 'package-lock.json', 'config.example.json',
   'tools/privacy-rules.example.json', 'tools/privacy-scan.mjs', 'tools/release-files.mjs',
   'tools/release-check.mjs', 'tools/check-backup.mjs', 'tools/backup-review.mjs',
   'tools/request-restart.mjs', 'tests/release-safety.test.mjs',
@@ -223,7 +224,15 @@ export function inspectRelease(root, pkg, spawn) {
     tracked.add(parts[1]);
   }
   const others = run(otherFiles);
-  const changed = run(['diff', '--no-ext-diff', '--no-textconv', '--name-only']);
+  // Plain git diff can refresh the index stat cache even with --no-optional-locks.
+  // Porcelain v1 reports index/worktree flags separately. Disable rename pairs so
+  // each NUL-delimited record always contains one path, including embedded newlines.
+  const status = run(['status', '--porcelain=v1', '--no-renames', '--untracked-files=no']);
+  let unstaged = 0;
+  for (const record of status) {
+    if (!/^[ MADT][ MDT] .+$/s.test(record) || record.startsWith('  ')) throw new Error('unsupported-status');
+    if (record[1] !== ' ') unstaged++;
+  }
   return {
     fingerprint: createHash('sha256').update(entries.join('\0')).digest('hex'),
     tracked: tracked.size,
@@ -231,6 +240,6 @@ export function inspectRelease(root, pkg, spawn) {
     forbidden: [...tracked].filter(forbiddenPath).length,
     missing: [...deliveryInputs(pkg)].filter(file => !tracked.has(file)),
     untracked: others.filter(file => /^(?:\.github\/|(?:app|assets|bin|channels|console|features|integrations|mcp|personas|runtime|services|tests|tools|web)\/)|\.(?:[cm]?js|ps1|cmd|bat|ts|py)$/i.test(file)).length,
-    unstaged: changed.length,
+    unstaged,
   };
 }

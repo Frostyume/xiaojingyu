@@ -2,3 +2,7 @@
 personas/*.md text eol=lf
 # preset patch 由生成器按 LF 写出；锁 LF 避免 Windows 检出后与生成结果逐字节不一致
 integrations/dsh/agent-presets/presets/*.patch.yml text eol=lf
+
+# Keep Windows launchers in CRLF on checkout, independent of core.autocrlf.
+bin/boot.cmd text eol=crlf
+bin/reboot.cmd text eol=crlf

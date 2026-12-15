@@ -18,6 +18,7 @@
 // postinstall 补丁才能被纯 Node ESM 解析。上游若哪天修好了，这个测试会提醒我们补丁可以退休。
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { bridgeHarness } from './bridge-harness.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -149,18 +150,52 @@ test('静默检测不得声称能判断 hook 死活（心跳是本地生成的�
   assert.match(silentHint, /心跳/, '静默分支应点明"连心跳都没有"，把结论落在进程/WS 上');
 });
 
-test('/api/status 暴露 snowluma 健康快照，且只给操作者', () => {
-  assert.match(bridgeCode, /snowluma: snowlumaHealthSnapshot\(\)/, '/api/status 必须带 snowluma 字段');
-  // 智能体视图（带 x-agent-token 的那支）不得包含它
-  const agentBranch = bridgeCode.slice(
-    bridgeCode.indexOf("req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined"),
-    bridgeCode.indexOf('snowluma: snowlumaHealthSnapshot()'),
-  );
-  assert.ok(agentBranch.length > 0, '应能定位智能体分支与操作者分支');
-  assert.ok(
-    !/snowluma\s*:/.test(agentBranch),
-    '受限的智能体视图不得带 snowluma 诊断字段（那是管理侧观测）',
-  );
+test('/api/status 暴露 snowluma 健康快照，且只给操作者', async t => {
+  // Capture the real request handler without binding a port.
+  let dispatch;
+  const http = {
+    createServer(handler) {
+      dispatch = handler;
+      return { listen() {}, on() {}, address: () => ({ port: 8181 }) };
+    },
+  };
+  const h = await bridgeHarness({ globals: { http } });
+  t.after(() => h.close());
+  h.startConsoleServer();
+  h.setMode('simulation');
+  const { agentToken } = h.getSimulationState('group:456');
+  assert.ok(agentToken);
+
+  async function status(headers = {}) {
+    let code, body;
+    await dispatch({
+      method: 'GET', url: '/api/status',
+      headers: { host: '127.0.0.1:8181', 'x-console-token': h.cfg.consoleToken, ...headers },
+    }, {
+      writeHead(value) { code = value; },
+      end(value) { body = JSON.parse(value); },
+    });
+    assert.equal(code, 200);
+    return body;
+  }
+
+  for (const connected of [false, true]) {
+    h.setSnowlumaConnected(connected);
+    const operator = await status();
+    assert.ok(operator.snowluma, 'operator response must include upstream health');
+    assert.equal(operator.snowluma.connected, connected);
+    assert.ok(Object.hasOwn(operator.snowluma, 'good'));
+    assert.ok(Object.hasOwn(operator.snowluma, 'hint'));
+  }
+  for (const headers of [
+    { 'x-agent-call': '1' },
+    { 'x-agent-token': agentToken },
+    { 'x-agent-call': '1', 'x-agent-token': agentToken },
+  ]) {
+    const limited = await status(headers);
+    assert.deepEqual(Object.keys(limited).sort(),
+      ['dshReady', 'mode', 'role', 'roleMode', 'simulationPaused']);
+  }
 });
 
 test('控制台有对应的告警条与卡片', () => {

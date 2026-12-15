@@ -37,12 +37,15 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
   }
-  const state = { tracked: ['info.md'], others: [], dirty: [], tag: 'H', hash: 'abc' };
+  const state = { tracked: ['info.md'], others: [], status: [], tag: 'H', hash: 'abc' };
   const spawn = (cmd, args) => {
     assert.equal(cmd, 'git');
     assert.ok(args.includes('--no-optional-locks') && args.includes('-z'));
-    assert.ok(args.includes('ls-files') || args.includes('diff'));
-    const list = args.includes('diff') ? state.dirty : args.includes('--others') ? state.others :
+    assert.ok(args.includes('ls-files') || args.includes('status'));
+    if (args.includes('status')) {
+      assert.ok(args.includes('--porcelain=v1') && args.includes('--no-renames') && args.includes('--untracked-files=no'));
+    }
+    const list = args.includes('status') ? state.status : args.includes('--others') ? state.others :
       args.includes('--stage') ? state.tracked.map(f => state.tag + ' 100644 ' + state.hash + ' 0\t' + f) :
         state.tracked;
     return { status: 0, stdout: Buffer.from(list.map(f => f + '\0').join('')) };
@@ -186,13 +189,35 @@ test('clean index passes and missing npm inputs, dirty or untracked source block
   const { candidate, state } = fixture(t);
   const check = candidate();
   assert.deepEqual(check(), []);
-  state.dirty = ['info.md'];
+  state.status = [' M info.md'];
   assert.ok(check().some(msg => msg.includes('工作树')));
-  state.dirty = [];
+  state.status = [];
   state.others = [dir + '/extra.mjs'];
   assert.ok(check().some(msg => msg.includes('未跟踪')));
   state.others = [];
   state.tracked = state.tracked.filter(x => x !== 'checks/fixture.mjs');
+  assert.ok(check().some(msg => msg.includes('索引缺少')));
+});
+
+test('release inventory separates staged changes from worktree changes and rejects ambiguous records', t => {
+  const { candidate, state } = fixture(t);
+  const check = candidate();
+  state.status = ['M  info.md', 'A  .gitattributes', 'D  retired.txt'];
+  assert.deepEqual(check(), []);
+  for (const record of [' M .gitattributes', 'MM info.md', 'AD file', ' D gone', ' T file', 'AM a\nb']) {
+    state.status = [record];
+    assert.ok(check().some(msg => msg.includes('工作树')), record);
+  }
+  for (const record of ['UU info.md', 'R  info.md', '?? other', ' M ', 'malformed']) {
+    state.status = [record];
+    assert.ok(check().some(msg => msg.includes('Git')), record);
+  }
+});
+
+test('a release must include the Git checkout rules for Windows launchers', t => {
+  const { candidate, state } = fixture(t);
+  const check = candidate();
+  state.tracked = state.tracked.filter(name => name !== '.gitattributes');
   assert.ok(check().some(msg => msg.includes('索引缺少')));
 });
 
@@ -229,12 +254,13 @@ test('dynamic audit cases, plugin entry points, playbooks and test data must shi
   }
 });
 
-test('recovery instructions and privacy guidance must survive an index-only delivery', t => {
+test('release checks require the guides used by recovery, privacy and voice tests', t => {
   const { candidate, state } = fixture(t);
   const check = candidate();
   assert.deepEqual(check(), []);
   const before = state.tracked;
-  for (const guide of ['docs/guides/RELIABILITY.md','docs/guides/PRIVACY.md','docs/guides/MANUAL_DEPLOY.md','docs/guides/AGENT_DEPLOY.md']) {
+  for (const guide of ['docs/README.md', 'docs/FOLDER_MAP.md', 'docs/guides/TROUBLESHOOTING.md',
+    'docs/guides/RELIABILITY.md','docs/guides/PRIVACY.md','docs/guides/MANUAL_DEPLOY.md','docs/guides/AGENT_DEPLOY.md']) {
     state.tracked = before.filter(name => name !== guide);
     assert.ok(check().some(message => message.includes('索引缺少')), guide);
   }
