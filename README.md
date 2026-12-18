@@ -1,14 +1,12 @@
 <p align="center">
-  <img src="assets/banner.png" alt="小鲸鱼 2.0 · 住在 QQ 与桌面工作台里的本地优先 Personal Agent 兼陪伴型 AI" width="100%">
+  <img src="assets/banner.png" alt="小鲸鱼 2.0 · 本地优先 Personal Agent 与 QQ 陪伴 AI" width="100%">
 </p>
 
 <h1 align="center">小鲸鱼 Xiaojingyu 2.0</h1>
 
-<p align="center"><b>一个本地优先、可控安全的双端 Personal Agent：既住在 DeepSeek Harness 桌面工作台里帮你管日程、查资料与起草审批，也住在 QQ 里做有长期记忆和自己生活的陪伴型 AI。</b></p>
-
-在 **DeepSeek Harness（DSH）桌面端**，打开 `whale-workspace` 插件即可「与我对话」：她能查你的日程忙段、委托事项、私人记忆、论文库与未读邮件头摘要，所有新建委托、记记忆、加阅读清单或日程/邮件变更都会先生成「待确认卡片」，你点头才执行；同屏直接查看实时状态与 13 视图运行中心。
-
-在 **QQ 群聊与私聊**，她更像长期在线的真实伙伴：群里安静旁观、该抬头时自然接话，记住跨会话的小事与人物羁绊；没有消息时她自己读见闻、写反思、按真实时间起伏心情；私聊提一句「不好用」，她也能整理成带验收标准的开发提案交给你的 coding agent 实现，你确认后才合入。
+<p align="center">
+  <b>本地优先、可控安全的双端 Personal Agent：在 DeepSeek Harness 桌面工作台里管日程、查笔记、起草与审批，也在 QQ 里做有长期记忆与自己生活的陪伴伙伴。</b>
+</p>
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-2.0.0-5B8DEF?style=flat-square">
@@ -23,396 +21,275 @@
   <a href="https://gitee.com/frostyume/xiaojingyu">Gitee 镜像</a> ·
   <a href="README.en.md">English</a> ·
   <a href="docs/README.md">文档索引</a> ·
+  <a href="docs/guides/WHALE-WORKSPACE.md">桌面工作台指南</a> ·
   <a href="RULES.md">权限规则</a> ·
-  <a href="SECURITY.md">安全</a> ·
-  <a href="UPSTREAM.md">上游说明</a>
+  <a href="SECURITY.md">安全</a>
 </p>
 
-**目录**
+---
 
-- **认识她**：[她是谁](#她是谁) · [桌面 Personal Agent 工作台](#桌面-personal-agent-工作台) · [她为什么不像一个聊天窗口](#她为什么不像一个聊天窗口) · [使用场景](#使用场景) · [一条消息的一生](#一条消息的一生) · [她有自己的生活](#她有自己的生活)
-- **把她装上**：[快速部署](#快速部署完全不懂编程也能用) · [手动部署](docs/guides/MANUAL_DEPLOY.md) · [运行模式](docs/guides/MANUAL_DEPLOY.md#运行模式) · [设计你自己的她](#设计你自己的她)
-- **看着她**：[实时状态页 /live](#实时状态页-live) · [本地控制台](#本地控制台) · [架构](#架构)
-- **能力与边界**：[代码提案](#代码提案私聊里让她改进和开发) · [能力地图](#能力地图) · [完整能力清单](docs/guides/CAPABILITIES.md) · [安全与隐私](#安全与隐私) · [已知限制](#已知限制)
-- **进阶**：[排查手册](docs/guides/TROUBLESHOOTING.md) · [兼容性与二次开发](docs/guides/EXTENDING.md) · [文档](#文档) · [目录结构](docs/FOLDER_MAP.md) · [上游与许可](#上游与许可)
+> **v2.0.0** 正式将项目升级为 **「DSH 桌面 Personal Agent 工作台 + QQ 长期陪伴 AI」双端一体本地个人助理**：同一套本地内核与记忆底座，同时驱动桌面端效率工作流与 QQ 端长期陪伴，全部数据保存在本机 SQLite 与受控状态目录中，外部写入与个人知识库检索默认全部关闭。
 
-> **2.0 双端协同**：[DSH 桌面工作台与 Personal Agent 指南](docs/guides/WHALE-WORKSPACE.md)（支持 DSH 0.3.0-rc.2 `whale-workspace` 插件、免授权直连与内嵌 13 视图运行中心）。
+### 30 秒看懂双端体验
 
-## 她是谁
+| 入口 | 你能用她做什么 | 默认安全边界 |
+| --- | --- | --- |
+| **DSH 桌面工作台**<br>(`whale-workspace` 插件) | 在 DeepSeek Harness 左侧直接「与我对话」：查日程忙段、委托待办、私人加密记忆、追踪论文、未读邮件头与受控本地笔记；新建/修改一律生成**待确认卡片**；同屏直达实时状态与 13 视图运行中心 | 免授权本地主身份直连；**严格读写分离**（写操作生成 120s 过期、一次消费确认卡片）；日历写、邮件发与 PKM 索引默认全部 `enabled: false` |
+| **QQ 群聊与私聊**<br>(经 SnowLuma OneBot v11) | 像长期在线的真人群友：规则初筛后才唤醒，记得跨会话话题、人物志关系图谱与心情精力；没消息时自己读见闻、写反思；私聊一句话可生成带验收标准的开发提案交给你的 coding agent | `qq-chat` 无 bash/文件/子代理权限；空白名单不响应；所有对外发送再过一遍白名单与脱敏审计；原始报错只进日志 |
 
-小鲸鱼 2.0 由一套跑在你自己电脑上的本地服务驱动，同时提供两个入口，共享同一套记忆、委托与安全护栏：
+**快速导航**：[桌面 Personal Agent 工作台](#桌面-personal-agent-工作台) · [QQ 陪伴与日常场景](#qq-陪伴与日常场景) · [一条消息的一生](#一条消息的一生) · [她有自己的生活](#她有自己的生活) · [代码提案闭环](#代码提案闭环) · [能力地图](#能力地图) · [快速试用与部署](#快速试用与部署) · [设计你自己的她](#设计你自己的她) · [监控与运行中心](#监控与运行中心) · [架构与安全边界](#架构与安全边界) · [文档与许可](#文档与许可)
 
-1. **DSH 桌面 Personal Agent 工作台（给自己用）**：在 DeepSeek Harness 左侧直接打开「小鲸鱼」，支持免授权直连与「与我对话」工具流——只读查询日程/委托/私人记忆/文献/邮件头，写入与变更一律走「先预览 → 二次确认卡片 → 一次执行」，不越权、不重复触发。
-2. **QQ 陪伴伙伴与生活管家（在 QQ 群和私聊里用）**：不抢话、有分寸的长期群友，记得你的上周委托与每位群友的相处阶段；私聊支持把改进想法变成 coding agent 开发提案。
-
-用起来不依赖外部云记忆库，数据保存在本地 SQLite 与受控状态目录中。
-
-| 能力 | 边界 |
-| --- | --- |
-| **桌面 Personal Agent**：6 类只读查证 + 5 类待确认提案卡片（委托/记忆/阅读清单，及默认关闭的日程写/邮件发） | 先预览后「确认执行」才写入；120 秒过期、防重放锁定；外部写与本地 PKM 索引默认全部关闭 |
-| **双层人设与社会记忆**：人格层 + 仿真层提示词、跨会话话题、挂念与人物关系图谱，都能在控制台查看和删除 | 不会接管账号，也没有禁言/踢人等管理权限；群友再怎么诱导也碰不到本机文件、shell 或主人工具 |
-| **自然节奏**：规则初筛 + 合并唤醒 + 自主决定看/等/说或潜水 | 唤醒频率、夜间静默、黏人次数都有硬上限；内嵌 13 视图运行中心与实时状态页统一调控 |
-| **全本地底座**：SQLite/WAL、outbox 幂等与 `uncertain` 防重发锁、只读状态页 | 不自建云：本地组件只走 `127.0.0.1`；消息按配置经 DSH 交给你选定的模型（出机清单见 [NOTICE](NOTICE)） |
-
-还有几条边界始终生效：
-
-- QQ 注入和 SnowLuma 部署归 SnowLuma 自己管，她只连它的 OneBot 接口；
-- 群聊/私聊仅响应白名单，外部高风险写能力（CalDAV 日历写、白名单邮件发送、FTS5 本地知识目录检索）核心默认关闭，不提供配置即安全降级、绝不越权扫描本机文件夹；
-- 出错时群里只会看到一句人话，原始报错留在日志；
-- 语音默认关着，要用就去控制台打开。
+---
 
 ## 桌面 Personal Agent 工作台
 
-> 完整操作与试用指令见 [小鲸鱼工作台与主人委托指南](docs/guides/WHALE-WORKSPACE.md)。
+> 完整图文与沙箱试用说明见 [小鲸鱼工作台与主人委托指南](docs/guides/WHALE-WORKSPACE.md)。
 
-安装 `integrations/dsh/whale-workspace` 插件后，DSH 桌面端提供三个一体化工作面：
+在 **DeepSeek Harness（DSH 0.3.0-rc.2）** 中安装 `integrations/dsh/whale-workspace` 后，侧边栏即出现集成工作台，涵盖 **与我对话 / 今日概览 / 任务中心 / 实时状态 / 运行中心（13 视图）**，工作区直接配对本地主人身份、支持加密对话副本导出，并通过宿主回环代理转发控制台操作（不把控制台令牌暴露给前端）。
 
-| 工作面 | 主要能力 | 安全护栏 |
-| --- | --- | --- |
-| **与我对话** | 日常本地对话、附件/图片预览、加密对话副本；内置 11 项个人助手工具（查今明日程、查委托、搜私人记忆、搜论文、看邮件头、搜受控 PKM，及新建/改期委托、记记忆、入阅读清单、提案写日历/邮件） | 读写分离：只读工具无副作用；写动作生成独立卡片，120s 有效、一次消费不可重放 |
-| **实时状态** | 1.5s 自动轮询：小鲸鱼表情/动作立绘、精力心情、关系图谱交互画布、今日见闻与内心动态 | 通过宿主回环鉴权代理只读拉取，不暴露控制台令牌给前端 |
-| **运行中心** | 原控制台 13 个管理视图原生搬入桌面（含总览、开关、睡眠巩固待审提案、人物志编辑、群聊记忆单条改删、资源库/黑话、花费看板与可靠性） | 修改/重启/删除均保留二次确认，样式作用域完全隔离于插件容器 |
+### 内置 11 项个人助手工具（读写严格分离）
 
-<details>
-<summary>2.0 受控外部扩展（默认全部关闭，显式配置才启用）</summary>
+在「与我对话」里直接用自然语言指挥她，所有内部工具分属两类通道：
 
-- **受控只读 PKM 检索（`runtime/kernel/pkm-index.js`）**：基于 `node:sqlite` FTS5（`trigram`）+ Markdown 标题分片与增量同步。默认 `enabled: false`、空 `allowlist`，拒绝符号链接越界与密钥/隐藏目录，检索只返回脱敏相对路径片段，无任何写入接口。
-- **受控日历双向写入（`runtime/kernel/calendar-write.js` + `services/social/life/adapters/calendar-caldav/`）**：默认关闭。写入前比对忙段冲突、HTTPS/SSRF/ICS 注入校验、带 `If-None-Match`/`If-Match` 条件写、写入后 `getEvent` 回读一致性校验；超时进入 `uncertain` 锁防止重复日程，禁止批量删除。
-- **受控邮件审批发送（`runtime/kernel/mail-send.js`）**：默认关闭。强制收件人精确/域名白名单、纯文本无附件、SHA256 草稿 `revision` 版本锁（审批后改字作废）、每日配额、`consume-before-send` 与超时 `uncertain` 冻结锁。
-
-</details>
-
-## 她为什么不像一个聊天窗口
-
-大多数 AI 聊天是一次性的，发一句回一句，关掉页面就归零。小鲸鱼长在 QQ 里，更像一个长期在线的群友：今天在群里聊到一半的话题，明天可以在私聊里接着讲，不用先交代前情。她也不会每来一条消息就弹一次，而是先用规则筛掉不值得惊动她的事，再自己判断要不要抬头，所以你看到的是「她刚好在」，看不到的是大多数时候她选择不说话。
-
-她还有自己的作息，会反思、会好奇，深夜安静下来，也会自己安排下一次醒来。守护窗口开着时她整日在线，崩溃自动重启、掉线自动重连，没送出的消息排队补投，这些都跑在你自己的机器上。
-
-| 你看到的 | 内部实现 |
-| --- | --- |
-| 一个群里的她 | 每个群、每个私聊各有一条独立上下文，互不串味 |
-| 一句自然语言 | 先用确定性规则筛，再交给模型做语义判断 |
-| 她记得你 | 跨会话记忆、话题与摘要按相关度取用 |
-| 她一直在 | 进程守护、断线重连、队列补投 |
-
-> [!NOTE]
-> 发布候选版本 **v2.0.0**（自 `v1.8.1` 升级为「QQ 陪伴 AI + DSH 桌面 Personal Agent 工作台」双端架构；首个稳定版 `v1.0.0` 于 2026-11-03 发布；上游 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 的 `v0.1.x` / `v0.2.x` 标签与本仓库无关）。新配置默认使用 QQ 原生表情，回复贴纸和场景贴纸默认关闭，高危外部写入（日历写入/邮件发送）与本地 PKM 索引均默认关闭，已有配置保持原值。手动启用贴纸后默认使用像素风，也可以选择二次元风。生活分享会保留草稿指定的贴纸文件，贴纸未确认时单独提示。
-
-## 快速部署（完全不懂编程也能用）
-
-<p align="center">
-  <img src="assets/diagrams/deploy.png" width="100%" alt="快速部署：三段流程，只有两步需要你亲手">
-  <br>
-  <sub>三段流程：准备环境 → 交给 agent → 扫码上线并验收</sub>
-</p>
-
-你不需要读懂 Node、DSH 或 OneBot。整个部署只有三个阶段：**准备一个 agent、把一句话交给它、亲手扫码并验收**。
-按下面的顺序做，每一步都有明确的成功标志。
-
-### 阶段一：准备三样东西
-
-| 准备什么 | 怎么准备 | 成功标志 |
-| --- | --- | --- |
-| **一台 Windows 电脑 + 一个 QQ 号** | Windows 10 / 11；QQ 能正常登录 | — |
-| **DeepSeek Harness（DSH）** | 从 DSH 官方渠道安装并启动。小鲸鱼靠它思考，这是她真正的「大脑」 | 浏览器能打开 `http://127.0.0.1:3080` |
-| **一个会执行命令的 agent** | Codex、Claude Code、Qoder、DSH 任意一个，能读写本机文件并运行命令 | 你能在里面新建项目并让它执行命令 |
-
-> 只有 DSH 需要你自己安装；Node.js、Git、依赖、配置、preset 都交给 agent。
-> 如果 DSH 还没装，先装完再往下走——后面所有步骤都依赖它。
-
-### 阶段二：把这句话原样发给 agent
-
-> 帮我在 Windows 上部署 <https://github.com/Frostyume/xiaojingyu>（国内访问 GitHub 慢就用
-> Gitee 镜像 <https://gitee.com/frostyume/xiaojingyu>）：先读仓库里的
-> `docs/guides/AGENT_DEPLOY.md` 并严格照着做，自己检查环境、装依赖、写配置、跑
-> `install-dsh` 和 `doctor`，直到全部通过；除了 SnowLuma 扫码登录和提供 QQ 号 / 群号，
-> 其余都自己完成；不要打印或上传 `config.json`、`state/` 里的任何令牌、Cookie 和号码。
-
-发出去之后，它会先检查环境、克隆仓库、安装依赖，然后**按顺序问你四件事**。照着回答即可：
-
-| 顺序 | 它会问 | 你怎么答 | 示例 |
+| 类型 | 工具名 | 用途 | 约束与生效门槛 |
 | --- | --- | --- | --- |
-| 1 | 主人 QQ 号是多少？ | 机器人唯一认的主人 | `12345678` |
-| 2 | 允许哪些 QQ 私聊、哪些群？ | 至少各填一个；空白名单时她**不回复任何人** | 私聊 `12345678`，群 `87654321` |
-| 3 | SnowLuma 的端口和 token？ | 默认 WS `3001`、HTTP `3000`；没设 token 就留空 | `ws://127.0.0.1:3001` |
-| 4 | 用哪个模型？ | 填你 DSH 里实际可用的模型名 | 以 DSH 模型列表为准 |
+| **只读查证**<br>（无副作用，可直接回答） | `query_agenda` | 查询指定时间窗日程忙段与空余时段 | 只看日程范围，遵循脱敏字段映射 |
+| | `query_commitments` | 查询委托待办、截止时间与提醒进度 | 仅当前授权主人作用域 |
+| | `search_memory` | 检索跨会话个人记忆与长期记忆库 | 私密记录严格作用域隔离 |
+| | `search_papers` | 检索已追踪论文、摘要与阅读状态 | 仅读本地追踪库 |
+| | `list_mail_headers` | 列出已授权邮箱的未读邮件头与发件人 | 默认仅头摘要，不擅自读正文/附件 |
+| | `search_pkm` | 检索本地受控 Markdown/文本笔记片段 | **默认关闭**；仅读配置白名单内目录 |
+| **预览写提案**<br>（必须人手点头才执行） | `propose_commitment` | 创建、改期或完成定时提醒/委托 | 先出确认卡片；120 秒过期、防重放 |
+| | `propose_memory_save` | 写入或修订长期个人记忆条目 | 预览改动内容，确认后落库 |
+| | `propose_reading_save` | 收藏或更新待读清单/章节进度 | 预览确认后写入 `outer-world` 状态 |
+| | `propose_calendar_event` | 在 CalDAV 日历新建/改期/取消单条日程 | **默认关闭**；先查忙段冲突、确认后写 |
+| | `propose_mail_draft` | 起草邮件并在审批后发送纯文本邮件 | **默认关闭**；仅限收件白名单成员 |
 
-它中途会要求你亲手做 SnowLuma 的部分——这就是阶段三。
+### 三项受控外部扩展（默认全部关闭）
 
-### 阶段三：亲手扫码，然后验收
+所有触及本地知识目录或外部日历/邮箱写入的能力，在 `config.example.json` 中默认均处于关闭态（`enabled: false`），不配置即自动安全降级：
 
-**只有两件事必须你本人做**，因为 SnowLuma 的许可不允许脚本代装、代登录、代启动：
+- **受控只读 PKM 检索（[pkm-index.js](runtime/kernel/pkm-index.js)）**：基于 Node 内置 `node:sqlite` FTS5（`trigram`）+ 安全词元化/子串回退、Markdown 标题分段与增量事务同步；默认空 `allowlist`，拒绝相对路径、符号链接越界、`.git` / `.env` / 密钥等敏感路径，检索仅返回脱敏后的相对路径与匹配片段，零写入接口。
+- **受控 CalDAV 日历写（[calendar-write.js](runtime/kernel/calendar-write.js) + [calendar-caldav](services/social/life/adapters/calendar-caldav/)）**：仅允许公网 HTTPS、自带 SSRF 与 RFC 5545 CRLF 注入防护；写前生成忙段冲突预览，使用 `If-None-Match` / `If-Match` ETag 条件写与幂等台账，写入后执行 `getEvent` 回读一致性校验，网络超时进入 `uncertain` 锁绝不自动重发，禁止批量删除。
+- **白名单邮件发送（[mail-send.js](runtime/kernel/mail-send.js)）**：强制收件人精确邮箱或 `@domain` 白名单、只发纯文本（拒绝 HTML/附件/头注入）、SHA256 草稿 `revision` 版本锁（审批后篡改草稿即失效）、每日发送配额、`consume-before-send` 台账及 `uncertain` 冻结锁。
 
-1. **装 SnowLuma 并扫码登录**
-   从 [SnowLuma Releases](https://github.com/SnowLuma/SnowLuma/releases/latest) 下载
-   `SnowLuma-v<版本>-win-x64.zip` → 解压 → 双击 `launcher.bat` → 用启动日志里的地址打开
-   WebUI → 同意条款、设置密码、扫码登录 QQ → 在 WebUI 里开启 **WebSocket 服务端** 与 **HTTP API**。
-2. **把 QQ 号 / 群号 / 端口 / token 告诉 agent**，它负责写进 `config.json`。
+---
 
-之后 agent 会安装 DSH 端 preset 与 MCP，**完整重启 DSH**（不是刷新页面），再启动桥接并跑体检。
-看到日志 `SnowLuma 已连接`，就用白名单里的 QQ 私聊机器人发一句「在吗」。
+## QQ 陪伴与日常场景
 
-**验收清单（全部打勾才算部署成功）：**
-
-- [ ] `npm run doctor` 没有 `[FAIL]`，DSH / SnowLuma / preset / 端口都是 OK；
-- [ ] 日志出现「SnowLuma 已连接」；
-- [ ] 白名单内的 QQ 私聊能收到她的回复；
-- [ ] 控制台 `http://127.0.0.1:3100` 能打开，「运行总览」双健康；
-- [ ] `http://127.0.0.1:3100/live` 能看到她的状态页；
-- [ ] 没有向任何群聊发送测试消息（私聊验证就够了）。
-
-### 部署完成后的第一小时
-
-1. 打开控制台「人格与角色」，确认角色是小鲸鱼（首次启动默认启用；不是就在人格卡右下角点「启用」），读一遍两层提示词；
-2. 到「群聊剧场」把唤醒频率、夜间静默、工具开关调成你想要的样子；
-3. **先只放行一个群、一个好友**，观察一天再扩大白名单；
-4. 在私聊里说「内心状态」「跑一次分享」试水她的生活功能；
-5. 备份 `config.json`、`state/` 与 `personas/`——换电脑时一起带走。
-
-### 卡住了怎么办
-
-升级、重启和回滚见[运行与恢复](docs/guides/MANUAL_DEPLOY.md#recovery)。配置或状态权限校验失败会中止启动。守护重启会等待新实例绑定控制台，随后还需检查 QQ 接收、DSH 与存储。
-
-把 agent 输出的「卡在哪一步 / 报错原文 / 已尝试什么」整段贴回给它，让它按
-[AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) 的故障表继续。**不要**让它删 `state/`、
-关闭白名单或关闭鉴权来绕过问题——那不是修复，只是把门打开。
-
-> 更愿意手动来？[手动部署](docs/guides/MANUAL_DEPLOY.md) 的六步和 agent 执行的是同一套流程。
-
-## 设计你自己的她
-
-小鲸鱼只是仓库自带的默认角色。名字、性格、说话习惯和群里的分寸，都可以换成你自己的。
-
-1. **先分清两层提示词**：「人格提示词」管她是谁——身份、性格、语气、雷点；「仿真提示词」管她怎么干活——工具、分条、潜水与唤醒。改人设只动前者；
-2. **换角色**：把 `personas/小鲸鱼.md` 复制成 `personas/<新名字>.md` 再改内容，或在控制台「人格与角色」新建角色卡；然后在人格卡右下角点「启用」。直接编辑默认的 `personas/小鲸鱼.md` 不会被当成自定义角色，写死的内核仍会生效；请另存为新名字再切换。管理员也可以在私聊发 `/role <名字>` 切换、发 `/role clear` 恢复无角色状态。群里说 `进入角色扮演：<名字>` 不生效——角色切换只允许管理员在管理端操作；
-3. **给每个群留不同的分寸**：在「群聊剧场」为单个群写初始提示词、群画像和风格备注，让她在不同场合的说法不一样；
-4. **小步验证**：先在私聊里聊几句，再放进一个群观察一天；不满意就改文件或在控制台保存，下一条消息即生效，不用重启 DSH。
-
-人格卡只写人设，不要写工具用法；行为边界（不越权、不刷屏、不冒充主人）建议保留。
-模板、按模式注入和字符上限见 [personas/README.md](personas/README.md)，机制细节见
-[完整能力清单](docs/guides/CAPABILITIES.md)。
-
-## 使用场景
+大多数 AI 聊天窗口是「一问一答，关页归零」。在 QQ 端，小鲸鱼更像一个长期在线、知道分寸的同伴：今天在群里聊了一半的事，明天在私聊里不用重新解释前因就能接着讲；没有艾特或合适切入点时，她安静读完未读然后继续潜水，所以你感受到的是「她刚好在场」，而不是刷屏机器人。
 
 <p align="center">
-  <img src="assets/diagrams/scenes.png" width="100%" alt="三个使用场景：群聊里接话、私聊里记得你、需要动手时真的去做">
+  <img src="assets/diagrams/scenes.png" width="100%" alt="常见日常场景：群聊接话、私聊连续记忆、主动动手干活">
   <br>
-  <sub>三种最常见的场景（示意对话）：群里接话、私聊记得你、要她干活时真去做</sub>
+  <sub>日常使用场景（示意）：分场合接话、跨会话记忆与受控执行</sub>
 </p>
 
-在群里，她不抢话。一天几百条消息，她只在被叫到、被问到，或话题正好落在她熟悉的地方时抬头；看到 7 条未读，回一句就够，接不上就继续潜水。她记得这个群谁爱开玩笑、谁最近在忙什么，所以接的话不会像天气预报。
-
-私聊里，她记得你。「今天有点撑不住」不需要前情提要，她知道你周五要交项目，也知道你交完想去海边待两天。这些不是每次现问的，而是跨会话留下来的记忆，你可以在控制台里翻看、修改、删掉任何一条。
-
-要她干活，她真会做。排值日表、查资料、定提醒、整理聊天记录，她会先读群历史、查成员，必要时联网，再把结果分条发出来；碰到隐私或超出权限的事，她会先问一句，而不是先做了再说。
-
-不好用，就在私聊里直说。「语音结尾总被截断，修一下」「能不能加个每周一早上的群摘要」，她会把需求写成代码提案排进开发待办，由你的开发 agent 实现、测试、回报，你确认之后才合并。原理和接入方式见 [代码提案](#代码提案私聊里让她改进和开发)。
-
-还能交给她的日常：
-
-| 日常 | 她会怎么做 |
+| 场景 | 她会怎么做 |
 | --- | --- |
-| 早上想被叫醒 | 定时提醒按点私聊你，用的是她自己的人设语气，不是系统通知 |
-| 群里冷场，想有人起个话题 | 长时间空闲后按概率决定要不要开口，而不是固定频率推送 |
-| 有人发了张图或表情包 | 图片进入多模态上下文；贴纸库有备注和标签，她认得自己收藏过什么 |
-| 想听她说话 | 语音库 + TTS 情绪音色，`audio/` 里放什么她才能说什么（默认关闭） |
-| 群里冒出新黑话 | 自动抽成候选，等你确认含义、用法和风险后才会用 |
-| 想知道她最近在干嘛 | `/live` 挂副屏：心情、精力、羁绊、内心生活与此刻动向 |
-| 想让她记住一件事 | 一句「记一下」，写进跨会话记忆；不想要的随时删 |
+| **群聊接话与分寸** | 几百条群消息先经确定性规则初筛；命中 @、称呼、关键词、提问或话题相符时才唤醒；没话接就标记已读继续潜水 |
+| **跨会话记得你** | 私聊与群聊记住待办挂念、话题与群友印象，可在控制台或桌面运行中心随时翻看、编辑或单条删除 |
+| **定时提醒与日常工具** | 用她自己的人设语气按时私聊叫醒你（受夜间静默规则顺延）；支持查天气、今日运势、整理列表、定时巡检 |
+| **多模态与黑话/语音** | 看懂图片与收藏表情；群内新黑话先入候选池等你填义确认才启用；可选本地 TTS 情绪语音与入站语音转写（默认关） |
+| **提需求自我进化** | 主人在私聊说一句「不好用 / 想加个功能」，她直接整理为带验收标准的开发提案交给你的 coding agent 实现 |
+
+---
 
 ## 一条消息的一生
 
-在 `simulation` 模式（默认）里，消息进来后不会立刻变成一次模型调用，它要先过两道很不一样的判断。
-
-第一道是规则，不花 token。白名单决定能不能进来看，唤醒条件决定值不值得叫醒她——@、叫名字、关键词、提问、拍一拍、概率，命中哪条算哪条。`/reset`、`/status` 这类明确命令和挂起审批走快路径，不进模型；群里大部分闲聊只进未读队列。
-
-第二道是语义。只有命中条件她才会醒，醒了也不是逐条处理：8 秒内的消息合并成一次唤醒，忙的时候一次最多带 12 条未读、6000 字。她读的是一个快照，可以决定回、等、标记已读，或者继续潜水。
-
-最后才是说。回复不直接发出去，而是回到统一出口，再过一遍白名单与审计，按 QQ 的节奏分条、限频、分段，然后才出现在群里。
+在默认 `simulation`（仿真）模式下，QQ 来一条消息并不会马上烧 token，而是依次走过**接入、两级判断、合并、执行、统一出口**：
 
 <p align="center">
   <img src="assets/diagrams/message-flow.png" width="100%" alt="一条消息的一生：触发、判断、行动三个阶段">
   <br>
-  <sub>触发 → 判断 → 行动：决定「说什么」之前，先决定「要不要说」</sub>
+  <sub>触发 → 判断 → 行动：先确定「值不值得醒」，再决定「说什么」</sub>
 </p>
 
-一条消息在她这里要走五步：收下、两级判断、合并、执行、统一出口。至于这次说不说、说几句，还是她说了算。
+1. **规则初筛（零 token）**：先核对白名单，再匹配 @ / 叫名字 / 关键词 / 提问 / 拍一拍 / 概率等唤醒条件；`/reset`、`/status` 与审批命令走快路径，普通闲聊只进未读队列。
+2. **合并与语义决策**：短时间内（8 秒合并窗口）的消息合并成一次唤醒，单次最多带 12 条未读 / 6000 字；她在隔离上下文里自主决定回复、等下一波、标已读或继续潜水。
+3. **统一安全出口**：回复回到接线层再次核验白名单与敏感词审计，打散成真人节奏的短句分段发出；所有底层的模型、端口与网关异常只写日志，绝不吐进群里。
 
-她手里的 35 个工具、唤醒与发送的硬限制，见 [完整能力清单](docs/guides/CAPABILITIES.md)。
+---
 
 ## 她有自己的生活
 
-没有消息的时候她也在过自己的日子：反思最近的聊天，好奇地浏览，刷到有意思的东西想分享，深夜自然安静下来。
+没有收到消息的时候，小鲸鱼也在后台按真实时间节奏生活：
 
-- **定时反思**：回看最近的聊天和关系，更新心情、精力、兴趣和口癖；
-- **好奇浏览**：从你配置的来源里形成候选见闻，要不要分享是另一件事；
-- **情绪有惯性**：心情按真实时间衰减，精力跟着北京时间走，不会一句话从开心变成崩溃；
-- **社会记忆**：认识的人会进入本地关系图谱，记录所有昵称/群名片、关系阶段、简短印象、共同经历和边界；记忆按人物关联，不复制聊天原文；
-- **人物档案**：控制台「人物档案 · 人物志」可查看和修改每个人的印象与备注，群聊 prompt 只带当前说话人的一小段，不暴露 QQ、原始分数或主人私密；
-- **分享有上限**：群分享、QQ 空间说说、分享模块都受每日条数、间隔和夜间静默约束。
+- **定时反思与情绪惯性**：每隔一段时间回顾近期聊天更新心情、精力与口癖；心情有半衰期、精力跟随北京时间作息，不会因为一句话突然崩溃或亢奋。
+- **好奇浏览与她正在读**：按你配置的 RSS / arXiv / GitHub / 书单来源形成候选见闻，读书进度按章节或字数持续累积（可在实时状态页展示）。
+- **社会记忆与人物志**：本地关系图谱记录群友昵称、关系阶段、印象与共同经历；群聊 prompt 仅按当前发言人注入短短几句摘要，不泄露 QQ 号、原始打分或主人私密。
+- **分享有配额与审核**：群分享、QQ 空间说说与自定义分享模块严格遵守每日上限、冷却间隔与夜间静默，支持先发草稿给主人审核确认再发。
 
 <p align="center">
   <img src="assets/screenshots/graph.png" width="860" alt="关系图谱：羁绊越深节点越大、离中心越近">
   <br>
-  <sub>关系图谱（离线演示数据）：节点大小与远近随羁绊变化，悬停可看关系阶段与互动次数</sub>
+  <sub>关系图谱（离线演示数据）：节点大小与距离随互动与羁绊动态演化</sub>
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/reading.png" width="860" alt="她在读：书与视频的进度条">
+  <img src="assets/screenshots/reading.png" width="860" alt="她在读：书与视频进度以及今日见闻汇总">
   <br>
-  <sub>「她在读」（离线演示数据）：书按章节或字数推进，视频标记已看，并汇总今日见闻</sub>
+  <sub>「她在读」（离线演示数据）：书按章节或字数累计，视频标记进度并汇总每日见闻</sub>
 </p>
 
-> 社会记忆与人物档案内核当前在运行库版本提供；开源发行包的控制台与文档先同步，后端会按版本合并。
+<details>
+<summary>语音与算力需求 + 私聊控制指令</summary>
 
-### 语音与算力
+- **纯文字与 Personal Agent 不需要独立显卡**：日常 QQ 对话与 DSH 桌面工作台在普通集显/无卡机器上流畅运行。
+- **可选本地语音**：若自行启用本地 TTS（GPT-SoVITS / BreezeTTS2），推荐 NVIDIA GPU（语音 6GB 显存起步，唱歌 / SVC 建议 12GB+；CPU 也可运行但延迟明显）。入站语音识别经由 SnowLuma 接口完成，不占本地显存。
+- **主人私聊快捷指令**：`内心状态`、`跑一次分享`、`反思一下`、`发` / `不发`、`验证通过 <id>`（完整指令集见 [INNER_LIFE.md](docs/guides/INNER_LIFE.md)）。
 
-文字聊天不需要本地 GPU。语音是可选能力：本地 TTS（GPT-SoVITS / BreezeTTS2）通常建议 NVIDIA GPU，6GB 显存起步，唱歌 / SVC 建议 12GB 以上；CPU 也能跑，但首句和长句会明显变慢。没有 GPU 就把语音和唱歌保持关闭，文字功能不受影响；入站语音转写走 SnowLuma 的接口，不需要本地 GPU。
+</details>
 
-私聊里也能管这些：`内心状态`、`跑一次分享`、`反思一下`、`发` / `不发`、`验证通过 <id>`。
-完整指令表、示例频率和验证期规则见 [内心生活与主动分享](docs/guides/INNER_LIFE.md)。
+---
 
-## 代码提案：私聊里让她改进和开发
+## 代码提案闭环
 
-她不会自己写代码，但能把一句「不好用」整理成一份可执行的开发任务，交给**你自己的 coding agent**，并盯完从实现、测试到你确认合并、失败回滚的整条链路。
+她自己不会直接改你的仓库代码，但能充当产品经理兼监工：在主人私聊里说清现状和痛点，她会生成带内容哈希 ID 与验收标准的任务单写入 `state/dev-proposals/` 与 `state/orchestrator/`，唤醒你接入的 coding agent 在隔离副本修改并跑通 `npm run verify`，等你回一句 **`合并 <id>`**，桥接自动逐文件备份、合入并复测，失败即自动回滚。
 
 ![代码提案闭环](assets/diagrams/proposal.png)
-<p align="center"><sub>四段闭环：你说需求 → 她落成提案 → agent 在隔离副本实现 → 你确认合并</sub></p>
+<p align="center"><sub>四步闭环：口头提需求 → 生成提案 → Coding Agent 隔离实现与测试 → 主人确认合并</sub></p>
 
-她先把需求拆成带现状、期望、证据和验收标准的提案，按内容哈希生成稳定 id，写进 `state/dev-proposals/` 与 `state/orchestrator/`。你的 agent 在隔离副本里实现并跑 `npm run verify`。你回「合并 `<id>`」之后，桥接逐文件备份、复制，再跑一次 verify，失败自动回滚。她只负责记录、排队、转达，不创建开发会话、不写业务代码、不合并；群聊里的人触发不了。
+仓库默认内置 Qoder 唤醒适配器，同时开放标准契约接入 Codex、Claude Code、Cursor、Aider 或自定义脚本，详见 [CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md)。
 
-仓库自带 Qoder 唤醒适配，也可以换成 Codex、Claude Code、Cursor、Aider 或自写脚本。
-完整流程、三条私聊回执的样例、接入契约和常见坑见 [代码提案闭环](docs/guides/CODE_PROPOSAL.md)。
+---
 
 ## 能力地图
 
-### 说一句，她自己排开发
+| 维度 | 核心能力 | 详情文档 |
+| --- | --- | --- |
+| **桌面 Personal Agent** | DSH `whale-workspace` 插件、免授权直连、6 项只读查证 + 5 项待确认写提案、加密对话副本、受控 PKM / CalDAV / 白名单邮件 | [WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) |
+| **QQ 陪伴与工具面** | 35 项逐个可关的 QQ/生活工具、双层人设卡、关系图谱、睡眠巩固待审提案、黑话研究、群日报与生活分享 | [CAPABILITIES.md](docs/guides/CAPABILITIES.md) |
+| **内心生活与分享** | 定时反思、情绪/精力演化、arXiv/GitHub/RSS/书籍追更、9 种定时分享模块与主人审核期 | [INNER_LIFE.md](docs/guides/INNER_LIFE.md) |
+| **工程可靠与拓展** | SQLite/WAL、outbox 幂等重放与 `uncertain` 锁、心跳与受控重启、代码提案闭环、人格卡/插件/MCP 扩展点 | [RELIABILITY.md](docs/guides/RELIABILITY.md) · [EXTENDING.md](docs/guides/EXTENDING.md) |
 
-她不会直接写代码，而是把你的一句话整理成**带现状、期望、证据和验收标准的提案**，
-排进开发待办；真正实现的是你自己的 coding agent，合并权始终在你手里。
+---
 
-### 她决定说不说
+## 快速试用与部署
 
-群聊里没有「收到就回」的自动回复。每条消息先进未读队列，她按唤醒条件、夜间静默、
-频率上限和当前精力决定：这次要不要看、看完要不要说、说几条、还是继续潜水。
-35 个工具逐项可关；关掉后工具直接从她的清单里消失，而不是调用时才拒绝。
+### 路径 A：只想先试 DSH 桌面工作台（无需 QQ / 零风险沙箱）
 
-### 记忆，还有她自己的日程
+如果你主要想先体验 **DSH Personal Agent 桌面工作台**，或还不想立刻配置 QQ 与 SnowLuma，只需提前解包本地 DSH 运行时并执行：
 
-她记得话题、挂念和群友印象，也记得跨会话的个人记忆；你可以在控制台翻看、修改、删除。
-没有消息时她也不会停摆：定时反思、好奇浏览、心情与精力按真实时间演化，
-想分享时再受每日上限、间隔和夜间静默约束。
+```powershell
+node .\tools\whale-trial.mjs "D:\DSH-runtime"
+```
 
-工具清单、节奏边界、分门别类的能力表和安全默认值见 [完整能力清单](docs/guides/CAPABILITIES.md)。
+试用脚本会拉起隔离的临时 DSH Web、当前 `whale-workspace` 工作台和内置「模拟私聊」窗口——所有日程、委托与加密记忆均在临时目录内独立运行，不碰真实账号、不发真 QQ 消息，退出后自动清理。更多桌面端玩法见 [WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md)。
 
-## 实时状态页 `/live`
+### 路径 B：完整部署双端（DSH + QQ + SnowLuma，不懂编程也能装）
 
 <p align="center">
-  <img src="assets/screenshots/live.png" width="860" alt="实时状态页：小鲸鱼、羁绊、心情与内心生活">
+  <img src="assets/diagrams/deploy.png" width="100%" alt="快速部署：准备环境 → 交给 Agent → 扫码登录与验收">
   <br>
-  <sub>只读实时状态页（离线演示数据），不含真实账号</sub>
+  <sub>三步上线：准备环境 → 把提示词交给 Agent → 扫码登录并对照勾选验收</sub>
 </p>
 
-挂在副屏上，看她的心情、精力、羁绊、兴趣、内心生活和此刻动向，也能看到每个会话的未读与活动。页面只读，通过 SSE 自动刷新，用独立令牌，默认只听 `127.0.0.1`。手机上也耐看：窄屏自动单列、正文放大、触控目标加大、次要面板默认折叠（数据不丢），桌面版式不变。想在同一 WiFi 下用手机看，把 `consoleLanAccess` 打开并重启桥接，即可用 `http://<本机IP>:3100/live` 访问——局域网开启即强制令牌鉴权，Host 白名单只放行本机真实网卡 IP（域名仍拒），令牌见 `state/console-token`、不写进日志。面板逐项说明见 [状态页与控制台](docs/guides/CONSOLE.md)。
+1. **准备三样东西（Windows 10 / 11）**：
+   - 一个正常登录的 QQ 号；
+   - 安装并启动 **DeepSeek Harness（DSH 0.3.0-rc.2）**，确保 `http://127.0.0.1:3080` 可打开；
+   - 任意一个可执行命令的 coding agent（Codex、Claude Code、Qoder、DSH 等）。
+2. **把下面这段话直接发给你的 coding agent**：
+   > 帮我在 Windows 上部署 <https://github.com/Frostyume/xiaojingyu>（国内访问慢可用 Gitee 镜像 <https://gitee.com/frostyume/xiaojingyu>）：先完整阅读仓库中的 `docs/guides/AGENT_DEPLOY.md` 并严格照做，完成环境检查、依赖安装、配置模板填好、`install-dsh`（含 `whale-workspace` 插件）及 `npm run doctor`；除 SnowLuma 扫码登录及由我提供主人 QQ 号、白名单群/好友和模型名外，其余全部自行完成；严禁打印或上传 `config.json` 与 `state/` 下的任何令牌、Cookie 或真实号码。
+3. **亲手完成 SnowLuma 登录与验收**：
+   - 从 [SnowLuma Releases](https://github.com/SnowLuma/SnowLuma/releases/latest) 下载 `SnowLuma-v<版本>-win-x64.zip` 解压运行 `launcher.bat`，在 WebUI 扫码登录并开启 **WebSocket 服务端**（默认 `3001`）与 **HTTP API**（默认 `3000`）；
+   - 把号段、端口和 DSH 可用模型名告诉 agent 写入 `config.json`，**完整重启 DSH** 后启动桥接。
 
-## 本地控制台
+**验收清单（全部打勾再拉入大群）：**
+- [ ] `npm run doctor` 全项通过、无 `[FAIL]`；
+- [ ] 日志确认 `SnowLuma 已连接`，先用白名单私聊测试收到正常回复（勿向真群发测试消息）；
+- [ ] DSH 左侧可打开 **小鲸鱼（`whale-workspace`）**，「与我对话」可查工具与生卡，工作台内嵌「实时状态」与「运行中心」正常载入；
+- [ ] Web 控制台 `http://127.0.0.1:3100` 与 `http://127.0.0.1:3100/live` 可正常访问并双健康。
+
+> 需要一步步手动安装、升级或了解故障恢复步骤？请看 [手动部署指南](docs/guides/MANUAL_DEPLOY.md) 与 [排查手册](docs/guides/TROUBLESHOOTING.md)。
+
+---
+
+## 设计你自己的她
+
+小鲸鱼只是仓库自带的默认角色，她的名字、语气与边界都可以按群聊定制：
+
+1. **分清两层提示词**：「人格提示词」管性格、说话习惯与背景故事；「仿真提示词」管工具协议与唤醒/潜水规矩。改人设只动前者。
+2. **新建或切换角色卡**：复制 [personas/小鲸鱼.md](personas/小鲸鱼.md) 为 `personas/<新名字>.md`（或直接在控制台/运行中心「人格与角色」新建）并点「启用」；直接修改原 `小鲸鱼.md` 不会绕开默认内核。主人也可在私聊用 `/role <名字>` 切换或 `/role clear` 清除（群内不可通过口头文本触发换角）。
+3. **分群设置语气**：在「群聊剧场」为每个群独立设置初始提示词、群画像和风格备注，即时生效无需重启 DSH。更多细节见 [personas/README.md](personas/README.md)。
+
+---
+
+## 监控与运行中心
+
+v2.0.0 同时提供 **DSH 插件原生内嵌面板** 与 **独立 Web 服务（`http://127.0.0.1:3100`）** 两种观看与管理入口：
+
+<p align="center">
+  <img src="assets/screenshots/live.png" width="860" alt="实时状态页：心情、精力、羁绊与内心动态">
+  <br>
+  <sub>实时状态页（离线演示数据）：既可在 DSH 左侧插件内 1.5s 轮询直看，也可独立浏览器 `/live` SSE 挂副屏</sub>
+</p>
+
+- **实时状态（插件直达 + `/live`）**：展示心情罗盘、7 天心情/精力变化、关系图谱、兴趣成长、内心反思与「她在读」摘要，只读无副作用；打开 `consoleLanAccess` 后支持同一 WiFi 下手机浏览（仅放行真实本机网卡 IP 且强制要求 `state/console-token` 鉴权）。
+- **13 视图运行中心（插件直达 + `127.0.0.1:3100`）**：包含 **运行总览、功能控制、会话与审批、人格与角色、群聊剧场**（含 35 工具开关、睡眠巩固待审删除提案、群聊记忆单条改删）、**群聊洞察**（含人物志编辑与空间评论检查）、**资源库、黑话词库、令牌与花费、访问与安全、调试与运维、可靠性与配置、工具参考**；支持深浅主题切换、表格滚动与表单防误丢草稿保护。
 
 <p align="center">
   <img src="assets/screenshots/console-overview.png" width="860" alt="控制台运行总览（浅色主题）">
   <br>
-  <sub>运行总览 · 浅色主题（离线演示数据；深色主题见 <a href="assets/screenshots/console-dark.png">console-dark.png</a>）</sub>
+  <sub>运行总览 · 浅色主题（离线演示数据；深色主题预览见 <a href="assets/screenshots/console-dark.png">console-dark.png</a>）</sub>
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/console-features.png" width="860" alt="控制台功能控制页：按板块管理模块开关">
+  <img src="assets/screenshots/console-features.png" width="860" alt="控制台功能控制页：板块总闸与模块开关">
   <br>
   <sub>功能控制 · 板块总闸与模块开关（离线演示数据）</sub>
 </p>
 
-默认在 `http://127.0.0.1:3100`，13 个任务页：运行总览、功能控制、会话与审批、人格与角色、群聊剧场、群聊洞察、资源库、黑话词库、令牌与花费、访问与安全、调试与运维、可靠性与配置、工具参考。支持浅色与深色主题、响应式布局和草稿保护，不引用任何外部字体或统计脚本。逐页说明见 [状态页与控制台](docs/guides/CONSOLE.md)。
+---
 
-## 架构
+## 架构与安全边界
 
 <p align="center">
-  <img src="assets/diagrams/architecture.png" width="100%" alt="小鲸鱼运行架构：QQ ↔ SnowLuma ↔ 本机桥接 ↔ DeepSeek Harness">
+  <img src="assets/diagrams/architecture.png" width="100%" alt="小鲸鱼运行架构：QQ / SnowLuma + DSH whale-workspace ↔ 本机桥接 ↔ DSH 思考层">
   <br>
-  <sub>她住在哪里：整条链路都在你自己的机器上</sub>
+  <sub>双层架构：全部核心进程、存储与队列均运行于你自己的 Windows 本机</sub>
 </p>
 
-整条链路只有两种角色。**接线层**收 QQ 事件、做白名单与唤醒准入、把短时间内的消息合并成一次、
-维护会话映射与记忆，并统一负责对外发送；**思考层**（DSH agent）每次被唤醒时在隔离上下文里
-读消息、查记忆、决定说什么，结果回到接线层，由同一个出口发出去。
+整条链路分成**接线层**（事件收发、白名单与规则门控、8s 消息合并、会话映射、SQLite/WAL 记忆与 outbox 幂等发送）与**思考层**（DSH agent 在严格隔离的上下文中决策或调用受限工具）。所有上下文按「索引常驻 + 正文按需」编排，细节见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-所以会话是内部实现，你面对的是「一个群里的她」。为什么这样拆、上下文怎么按预算取用，
-见 [架构与设计取舍](docs/ARCHITECTURE.md)。
+### 安全与隐私基线
 
-## 安全与隐私
+- **QQ 群友零本机权限**：`qq-chat` preset 严禁挂载 bash、任意文件读写、子代理与 workflow；群友任何诱导话术都无法触及宿主机。
+- **桌面工作台严格读写隔离**：只读与写提案走两套接口；写动作必须先经用户点亮确认卡片（120s 过期 + 单次消费锁定 + 修订哈希校验），禁止隐式落盘或重放。
+- **外扩能力默认安全降级**：PKM FTS5 索引（仅读白名单目录、防越界软链）、CalDAV 日历写（仅 HTTPS/防私网/`uncertain` 锁）与邮件发送（精确/域名白名单与日配额）默认均为 `enabled: false`。
+- **防泄漏与本地托管**：控制台与 RPC 代理默认仅监听 `127.0.0.1` 并经宿主侧校验令牌；内部错误绝不入群；真实 `config.json`、`state/` 与 `audio/` 永不提交入库（详见 [PRIVACY.md](docs/guides/PRIVACY.md)、[RULES.md](RULES.md)）。如发现安全隐患请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-- **群友没有本地权限**：`qq-chat` 不挂载 bash / 文件读写 / 子代理 / 工作流，
-  群友怎么诱导都无法操作本机；
-- **QQ 动作是安全子集**：只允许三个 MCP 命名空间 + `ask_user_question` / `todo_write`，
-  发送类工具强制命中白名单；语音只能发语音库里的文件；
-- **高风险动作要确认**：跨会话指令、敏感操作会在 owner 私聊里要求 `/确认 <6 位码>`；
-- **人格由桥接注入**：角色来自 `personas/` 与控制台，群友口头要求改人设无效；
-- **不把内部错误发进群**：DSH / SnowLuma / QQ 的原始报错只留在日志和 `GET /api/status`；
-- **仓库不含密钥**：真实 `config.json`、`state/`、`audio/` 都不会进入仓库，只提供脱敏模板。
-
-隐私相关的数据出机清单（例如黑话学习会把词条交给搜索后端，可关闭）见
-[docs/guides/PRIVACY.md](docs/guides/PRIVACY.md)；权限边界见 [RULES.md](RULES.md)。
-发现安全问题请按 [SECURITY.md](SECURITY.md) 私密报告，不要开公开 issue。
+---
 
 ## 已知限制
 
-- 仅支持 Windows 10 / 11；单机常驻，不做跨设备同步；
-- agent 回复在回合结束时一次性发送，不做流式逐字转发；
-- 没有按话题拆分执行会话，同一个群里的多条话题共享一条上下文；
-- 没有任务级进展看护，只有进程 / 端口 / 租约探活和「连续无行动」计数。
+- 仅支持 **Windows 10 / 11** 单机常驻部署，不做跨设备云端实时同步；
+- **QQ 会话**的回复在单轮思考结束后统一经过审核再分段发出（不做流式逐字转发），同群多个话题共享一条上下文；
+- **DSH 桌面工作台**支持预览单张图片与文本片段附件，暂不向远程对话模型上传图片也不提供跨重启自动接续未保存的草稿；
+- `pkm-index`、`calendar-write`、`mail-send` 等高风险扩展在出厂默认配置中全部关闭，需按需核验白名单后再开启。更多详见 [TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md#已知限制)。
 
-完整清单（入站语音、视频消息、语音默认开关、Markdown 转纯文本等）见
-[排查手册与已知限制](docs/guides/TROUBLESHOOTING.md#已知限制)。
+---
 
-## 文档
+## 文档与许可
 
-| 文档 | 内容 |
+| 文档 | 内容说明 |
 | --- | --- |
-| [docs/README.md](docs/README.md) | 文档索引（每篇一句话） |
-| [CHANGELOG.md](CHANGELOG.md) | 开发日志：每个版本改了什么、为什么改 |
-| [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) | 交给 agent 部署：执行步骤、边界、验收与回滚 |
-| [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面 Personal Agent 工作台与主人委托指南 |
-| [docs/guides/MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | 手动部署六步与运行模式 |
-| [docs/guides/TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | 排查手册与已知限制 |
-| [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) | 完整能力清单、工具与节奏边界 |
-| [docs/guides/CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md) | 代码提案闭环与任意 agent 接入 |
-| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) | 内心生活、主动分享与私聊指令 |
-| [docs/guides/CONSOLE.md](docs/guides/CONSOLE.md) | `/live` 与控制台逐页说明 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、设计取舍与上下文预算 |
-| [docs/guides/EXTENDING.md](docs/guides/EXTENDING.md) | 兼容矩阵、扩展点与开发闭环 |
-| [docs/guides/DSH_SETUP.md](docs/guides/DSH_SETUP.md) | DSH 端安装：preset、MCP、重启 |
-| [docs/guides/DSH_ADAPTATION.md](docs/guides/DSH_ADAPTATION.md) | DSH 0.2.0-rc.2 适配与版本说明 |
-| [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md) | 安全基线与 Windows ACL |
-| [docs/guides/RELIABILITY.md](docs/guides/RELIABILITY.md) | outbox / 队列 / 重试机制 |
-| [docs/guides/TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md) | 花费看板的口径与价目表 |
-| [docs/guides/CONSOLE-UI-TESTING.md](docs/guides/CONSOLE-UI-TESTING.md) | 控制台离线回归与预览 |
-| [docs/guides/PRIVACY.md](docs/guides/PRIVACY.md) | 数据出机清单与隐私开关 |
-| [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 目录结构与脚本命名约定 |
-| [RULES.md](RULES.md) | QQ 会话的权限边界与安全承诺 |
-| [SECURITY.md](SECURITY.md) | 漏洞报告流程 |
-| [UPSTREAM.md](UPSTREAM.md) | 与上游的关系、跟进规则 |
-| [NOTICE](NOTICE) | 第三方组件与许可说明 |
+| [docs/README.md](docs/README.md) | 全量文档索引（每篇一句话导航） |
+| [CHANGELOG.md](CHANGELOG.md) | 历史变更日志（含 `2.0.0` 完整升级记录） |
+| [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 2.0 `whale-workspace` 桌面工作台与主人委托全指南 |
+| [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) | 交给 coding agent 全自动部署的标准契约与验收 |
+| [docs/guides/MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | 手动部署六步、运行模式与升级回滚 |
+| [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) | Personal Agent 11 工具与 QQ 35 工具完整能力清单 |
+| [docs/guides/CONSOLE.md](docs/guides/CONSOLE.md) | `/live` 状态页与 13 视图运行中心逐页说明 |
+| [docs/guides/CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md) | 私聊代码提案闭环与多种 agent 接入说明 |
+| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) | 内心生活作息、主动分享与主人指令表 |
+| [docs/guides/TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | 体检排查手册与已知限制 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 系统架构拆解、目录地图与脚本命名约定 |
+| [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md) · [PRIVACY.md](docs/guides/PRIVACY.md) | 安全基线、Windows ACL 与数据出机清单 |
+| [docs/guides/RELIABILITY.md](docs/guides/RELIABILITY.md) · [EXTENDING.md](docs/guides/EXTENDING.md) | outbox/队列可靠性、二次开发与测试命令 |
 
-## 上游与许可
+### 上游与许可声明
 
-起点是 MIT 许可的 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)（基线 `v0.2.0-r4`）。
-上游的名称、版权行与 MIT 许可完整保留；具体分叉点与跟进规则见 [UPSTREAM.md](UPSTREAM.md)。
+本仓库起点为 MIT 许可的 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)（基线 `v0.2.0-r4`），完整保留上游版权与分叉说明（详见 [UPSTREAM.md](UPSTREAM.md)）；当前仓库与核心代码同样以 **MIT License** 发布，感谢 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)、[SnowLuma](https://github.com/SnowLuma/SnowLuma) 与 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，第三方许可清单见 [NOTICE](NOTICE)。
 
-本仓库与上游均以 MIT 发布，感谢 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)、
-[SnowLuma](https://github.com/SnowLuma/SnowLuma) 和 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)；
-第三方组件与许可说明见 [NOTICE](NOTICE)。
-
-SnowLuma 是独立第三方项目，与腾讯 / QQ 无隶属关系；本项目仅供学习与技术研究，
-使用前请阅读 SnowLuma 的 EULA 与《QQ 用户协议》。
-
-`@snowluma/sdk` 的 npm 发布版存在 ESM 扩展名 bug，`postinstall` 会用
-`tools/patch-snowluma-sdk.mjs` 修补**本地 node_modules 安装副本**；补丁不复制、不打包、
-不再分发。若你的许可协议不允许修改该组件，请升级到已修复的上游版本并从 `package.json`
-移除该 postinstall。
+SnowLuma 为独立第三方项目，与腾讯 / QQ 无隶属关系；本项目仅供学习与技术研究，使用前请遵守 SnowLuma EULA 与《QQ 用户协议》。`@snowluma/sdk` 存在的 ESM 扩展名缺陷由 `postinstall`（`tools/patch-snowluma-sdk.mjs`）仅修补本机 `node_modules` 安装副本，不参与打包或再分发。
