@@ -47,6 +47,12 @@
 
 在 **DeepSeek Harness（DSH 0.3.0-rc.2）** 中安装 `integrations/dsh/whale-workspace` 后，侧边栏即出现集成工作台，涵盖 **与我对话 / 今日概览 / 任务中心 / 实时状态 / 运行中心（13 视图）**，工作区直接配对本地主人身份、支持加密对话副本导出，并通过宿主回环代理转发控制台操作（不把控制台令牌暴露给前端）。
 
+<p align="center">
+  <img src="assets/screenshots/dsh-workspace-chat.png" width="860" alt="DSH 桌面插件「与我对话」：只读日程/待办查询与待确认 CalDAV 日历提案卡片">
+  <br>
+  <sub>DSH <code>whale-workspace</code> 插件 ·「与我对话」（离线演示数据）：只读查证工具 + 需人手点击才执行的「待确认卡片」</sub>
+</p>
+
 ### 内置 11 项个人助手工具（读写严格分离）
 
 在「与我对话」里直接用自然语言指挥她，所有内部工具分属两类通道：
@@ -220,18 +226,18 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 v2.0.0 同时提供 **DSH 插件原生内嵌面板** 与 **独立 Web 服务（`http://127.0.0.1:3100`）** 两种观看与管理入口：
 
 <p align="center">
-  <img src="assets/screenshots/live.png" width="860" alt="实时状态页：心情、精力、羁绊与内心动态">
+  <img src="assets/screenshots/dsh-workspace-live.png" width="860" alt="DSH 桌面插件内嵌「实时状态」：像素立绘、在线指标、流量与心情罗盘">
   <br>
-  <sub>实时状态页（离线演示数据）：既可在 DSH 左侧插件内 1.5s 轮询直看，也可独立浏览器 `/live` SSE 挂副屏</sub>
+  <sub>DSH 内嵌「实时状态」（1.5s 自动轮询，离线演示数据）；独立浏览器版 <code>/live</code> 预览见 <a href="assets/screenshots/live.png">live.png</a></sub>
 </p>
 
 - **实时状态（插件直达 + `/live`）**：展示心情罗盘、7 天心情/精力变化、关系图谱、兴趣成长、内心反思与「她在读」摘要，只读无副作用；打开 `consoleLanAccess` 后支持同一 WiFi 下手机浏览（仅放行真实本机网卡 IP 且强制要求 `state/console-token` 鉴权）。
 - **13 视图运行中心（插件直达 + `127.0.0.1:3100`）**：包含 **运行总览、功能控制、会话与审批、人格与角色、群聊剧场**（含 35 工具开关、睡眠巩固待审删除提案、群聊记忆单条改删）、**群聊洞察**（含人物志编辑与空间评论检查）、**资源库、黑话词库、令牌与花费、访问与安全、调试与运维、可靠性与配置、工具参考**；支持深浅主题切换、表格滚动与表单防误丢草稿保护。
 
 <p align="center">
-  <img src="assets/screenshots/console-overview.png" width="860" alt="控制台运行总览（浅色主题）">
+  <img src="assets/screenshots/dsh-workspace-center.png" width="860" alt="DSH 桌面插件内嵌「运行中心」13 视图：运行总览与模式切换">
   <br>
-  <sub>运行总览 · 浅色主题（离线演示数据；深色主题预览见 <a href="assets/screenshots/console-dark.png">console-dark.png</a>）</sub>
+  <sub>DSH 内嵌「运行中心 · 13 视图」（离线演示数据）；独立 Web 控制台预览见 <a href="assets/screenshots/console-overview.png">console-overview.png</a> · <a href="assets/screenshots/console-dark.png">深色主题</a></sub>
 </p>
 
 <p align="center">

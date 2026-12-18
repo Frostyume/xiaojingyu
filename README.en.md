@@ -47,6 +47,12 @@
 
 With `integrations/dsh/whale-workspace` installed into **DeepSeek Harness (DSH 0.3.0-rc.2)**, a native workspace lives directly in the DSH sidebar with **Talk to Me / Today Overview / Task Center / Live Status / Control Center (13 views)**, encrypted conversation export, and a loopback host RPC proxy that never exposes the console token to UI code.
 
+<p align="center">
+  <img src="assets/screenshots/dsh-workspace-chat.png" width="860" alt="DSH Desktop Talk to Me view: read-only agenda lookup and pending CalDAV confirmation card">
+  <br>
+  <sub>DSH <code>whale-workspace</code> plugin · "Talk to Me" (offline demo data): read-only tool queries paired with explicit confirmation cards</sub>
+</p>
+
 ### 11 Built-in Personal Assistant Tools (Strict Read / Write Split)
 
 | Kind | Tool | Purpose | Guardrail |
@@ -211,18 +217,18 @@ Xiaojingyu is just the bundled default persona:
 Every monitoring and operational screen is available both **natively inside the DSH `whale-workspace` plugin** and via the **standalone localhost console (`http://127.0.0.1:3100`)**:
 
 <p align="center">
-  <img src="assets/screenshots/live.png" width="860" alt="Live status page: mood, energy, bonds and inner life">
+  <img src="assets/screenshots/dsh-workspace-live.png" width="860" alt="DSH embedded Live Status view: pixel portrait, health pills, traffic and mood">
   <br>
-  <sub>Live Status (offline demo data): 1.5s polling inside DSH or standalone SSE `/live` for second monitors and mobile LAN viewing</sub>
+  <sub>DSH embedded Live Status (1.5s polling, offline demo data); standalone Web <code>/live</code> preview at <a href="assets/screenshots/live.png">live.png</a></sub>
 </p>
 
 - **Live Status**: Read-only mood compass, 7-day curves, bond graph, interests, inner life and reading progress. Enabling `consoleLanAccess` exposes `/live` to verified local-NIC IPs on your WiFi behind mandatory `state/console-token` auth.
 - **13-View Control Center**: **Overview, Features, Sessions & Approvals, Persona & Roles, Group Theatre** (35 tool switches, sleep-consolidation pending proposals, inline group memory edit/delete), **Group Insights** (person dossiers & Qzone comment check), **Library, Slang, Token Usage & Cost, Access & Security, Operations, Reliability & Config, Tool Reference** — with light/dark themes and unsaved-draft protection.
 
 <p align="center">
-  <img src="assets/screenshots/console-overview.png" width="860" alt="Control center overview (light theme)">
+  <img src="assets/screenshots/dsh-workspace-center.png" width="860" alt="DSH embedded Control Center 13-view hub: overview and mode switches">
   <br>
-  <sub>Overview · light theme (offline demo data; dark theme preview at <a href="assets/screenshots/console-dark.png">console-dark.png</a>)</sub>
+  <sub>DSH embedded Control Center · 13 views (offline demo data); standalone Web console at <a href="assets/screenshots/console-overview.png">console-overview.png</a> · <a href="assets/screenshots/console-dark.png">dark theme</a></sub>
 </p>
 
 <p align="center">
