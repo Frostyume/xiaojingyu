@@ -61,9 +61,13 @@ export function appendWindow(port, input, at, duration) {
     "SELECT type,job_key,dedupe_key,payload_json,run_after FROM jobs WHERE type=? AND job_key=? AND state='pending' " +
     'AND attempts=0 AND run_after>? ORDER BY id DESC', NOTICE_TYPE, key, at);
   let data;
+  // After a resume, yesterday's pending content can expire independently.
+  // Keep today's updates out of that batch, even before its closing time.
+  const localMidnight = new Date(at).setHours(0, 0, 0, 0);
   for (const row of rows) {
     const old = readWindow(row);
-    if (old.recipient !== recipient || old.opened > at || old.closes !== row.run_after) continue;
+    if (old.recipient !== recipient || old.opened < localMidnight || old.opened > at || old.closes !== row.run_after) continue;
+    if (module === 'paper' && input.paperSince && old.opened <= input.paperSince) continue;
     const same = old.members.some(item => item.body === member.body);
     const combined = same ? old.text : old.text + '\n\n' + text;
     // A full window starts a new one. Never clip a summary or reorder it

@@ -13,6 +13,54 @@ const DEFAULT_TOPICS = Object.freeze(['cs.AI', 'cs.CL', 'cs.CV', 'cs.LG']);
 const MAX_TOPICS = 8;
 const MAX_KEYWORDS = 10;
 const MAX_RESULTS = 50;
+const evidence = Symbol('paper-selection');
+
+// Only compare configured keywords against the original text. Some long
+// English words are intentionally masked by the general-purpose redactor.
+function includesKeyword(text, word) {
+  const ascii = c => /[a-z0-9_]/.test(c || '');
+  let start = 0;
+  while (word && (start = text.indexOf(word, start)) !== -1) {
+    if ((!ascii(word[0]) || !ascii(text[start - 1])) &&
+        (!ascii(word.at(-1)) || !ascii(text[start + word.length]))) return true;
+    start++;
+  }
+  return false;
+}
+
+function mentionsGithub(text) {
+  // A plain repository link is a hint, never proof of code or licensing.
+  const links = /(?:^|[\s(（<【：])https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_.-]{1,100})\/?(?=$|[\s)。；，）>】]|[,;!?](?:\s|$))/gi;
+  for (const [, user, path] of text.matchAll(links)) {
+    const repo = path.replace(/\.$/, '');
+    if (!user.endsWith('-') && !user.includes('--') && repo && !repo.includes('..') &&
+        !repo.endsWith('.') && !/\.git$/i.test(repo)) return true;
+  }
+  return false;
+}
+
+function arxivNumber(url) {
+  if (typeof url !== 'string') return null;
+  return /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/(\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}(?:v[1-9]\d*)?)(?:\.pdf)?$/i.exec(url)?.[1] ?? null;
+}
+
+function conflictingPreprints(ids) {
+  return new Set(ids.filter(Boolean).map(id => id.replace(/v\d+$/i, ''))).size > 1;
+}
+
+function paperEvidence({ title, abstract, arxivId, doi, keywords }) {
+  const canonical = typeof doi === 'string' &&
+    /^(?:https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/[a-z0-9()_.:/-]{1,130})$/i.exec(doi.trim());
+  const identifier = canonical && !canonical[1].includes('..') ? canonical[1].toLowerCase() : null;
+  if (!arxivId && !identifier) return null;
+  const clean = text => text.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ');
+  const fields = [clean(title), clean(abstract)];
+  return {
+    doi: identifier, arxivId,
+    projectMatch: keywords.some(word => fields.some(text => includesKeyword(text, clean(word).trim()))),
+    githubMention: mentionsGithub(abstract)
+  };
+}
 
 const TOPIC_PHRASES = Object.freeze({
   'cs.ai': 'artificial intelligence',
@@ -247,7 +295,7 @@ function paperDraft(paper, { tldr = null, tldrSource = 'title-only' } = {}) {
 
 function fallbackSummary(paper) {
   if (!paper.abstract) return { text: null, source: 'title-only' };
-  const sentence = firstSentence(paper.abstract);
+  const sentence = firstSentence(paper.abstract).replace(/https?:\/\/github\.com\/\S+/gi, '[链接]');
   return sentence ? { text: sentence, source: 'abstract-compress' } : { text: null, source: 'title-only' };
 }
 
@@ -298,24 +346,35 @@ export function parseArxivEntry(entry, { nowMs = Date.now() } = {}) {
   };
 }
 
-async function fetchOpenAlex({ topics, keywords, count, windowDays, http, nowMs }) {
+async function fetchOpenAlex({ topics, keywords, count, windowDays, http, nowMs, selection }) {
   const phrases = [...new Set([...topics.map(topicPhrase), keywords.join(' ')].map((item) => String(item).trim()).filter(Boolean))];
   const perPage = Math.max(10, Math.min(MAX_RESULTS, count * 3));
   const { from, to } = windowDates(nowMs, windowDays);
   const papers = [];
   for (const phrase of phrases) {
-    const response = await http.fetch(openAlexUrl({ phrase, from, to, perPage }), { headers: { accept: 'application/json' } });
+    const url = openAlexUrl({ phrase, from, to, perPage });
+    const response = await http.fetch(url, { headers: { accept: 'application/json' } });
     let payload;
     try { payload = JSON.parse(response.body); } catch (error) { throw new Error(`OpenAlex 响应不是合法 JSON：${error?.message ?? error}`); }
+    if (selection && (response.status !== 200 || response.url !== url || !Array.isArray(payload?.results))) selection.valid = false;
     for (const work of Array.isArray(payload?.results) ? payload.results : []) {
       const paper = parseOpenAlexWork(work, { nowMs });
+      if (paper && selection?.valid) {
+        const locations = [work.primary_location, ...(Array.isArray(work.locations) ? work.locations : [])];
+        const ids = locations.flatMap(place => [place?.landing_page_url, place?.pdf_url]).map(arxivNumber);
+        const arxivId = ids.find(Boolean) ?? null;
+        const title = work.title || work.display_name;
+        paper[evidence] = typeof title === 'string' && !conflictingPreprints(ids) && paper.published <= nowMs &&
+          new Date(paper.published).toISOString().slice(0, 10) === work.publication_date
+          ? paperEvidence({ title, abstract: paper.abstract, arxivId, doi: work.doi, keywords }) : null;
+      }
       if (paper) papers.push(paper);
     }
   }
   return papers;
 }
 
-async function fetchArxiv({ topics, keywords, count, http, nowMs }) {
+async function fetchArxiv({ topics, keywords, count, http, nowMs, selection }) {
   const query = arxivQuery(topics, keywords);
   const maxResults = Math.max(10, Math.min(MAX_RESULTS, count * 3));
   const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&sortBy=submittedDate&sortOrder=descending&max_results=${maxResults}`;
@@ -324,14 +383,28 @@ async function fetchArxiv({ topics, keywords, count, http, nowMs }) {
   if (!body.trim()) throw new Error('arXiv 响应为空');
   const entries = blocks(body, 'entry');
   if (!entries.length && !/<(?:[\w.-]+:)?feed\b/i.test(body)) throw new Error('不是有效的 Atom feed');
-  return entries.map((entry) => parseArxivEntry(entry, { nowMs })).filter(Boolean);
+  if (selection && (response.status !== 200 || response.url !== url ||
+      !/<(?:[\w.-]+:)?feed\b/i.test(body) || !/<\/(?:[\w.-]+:)?feed\s*>/i.test(body))) selection.valid = false;
+  return entries.map(entry => {
+    const paper = parseArxivEntry(entry, { nowMs });
+    if (paper && selection?.valid) {
+      const id = firstTag(entry, 'id') || linkOf(entry);
+      const arxivId = arxivNumber(id);
+      const stamp = firstTag(entry, 'published') || firstTag(entry, 'updated');
+      paper[evidence] = arxivId && !conflictingPreprints([arxivId, arxivNumber(linkOf(entry))]) && paper.published <= nowMs &&
+        new Date(paper.published).toISOString() === stamp.replace(/(\d\d:\d\d:\d\d)Z$/, '$1.000Z')
+        ? paperEvidence({ title: firstTag(entry, 'title'), abstract: firstTag(entry, 'summary'),
+          arxivId, doi: firstTag(entry, 'doi'), keywords }) : null;
+    }
+    return paper;
+  }).filter(Boolean);
 }
 
 export default {
   id: 'paper',
   maxBytes: 2 * 1024 * 1024,
   allowedHosts,
-  async sync({ config, http, now, limit = 20, summarizer = null, log = null, preview = false }) {
+  async sync({ config, http, now, limit = 20, summarizer = null, log = null, preview = false, recordPapers }) {
     const nowMs = now();
     const source = String(config?.source ?? '') === 'arxiv' ? 'arxiv' : 'openalex';
     const topics = stringList(config?.topics, MAX_TOPICS, 40);
@@ -340,9 +413,10 @@ export default {
     const count = clamp(config?.count, 1, 20, 5);
     const windowDays = clamp(config?.windowDays, 1, 30, 7);
     const maxItems = Math.min(count, Math.max(1, Number(limit) || 20));
+    const selection = !preview && recordPapers ? { valid: true } : null;
     const raw = source === 'arxiv'
-      ? await fetchArxiv({ topics: effectiveTopics, keywords, count, http, nowMs })
-      : await fetchOpenAlex({ topics: effectiveTopics, keywords, count: Math.max(count, 5), windowDays, http, nowMs });
+      ? await fetchArxiv({ topics: effectiveTopics, keywords, count, http, nowMs, selection })
+      : await fetchOpenAlex({ topics: effectiveTopics, keywords, count: Math.max(count, 5), windowDays, http, nowMs, selection });
     const since = nowMs - windowDays * DAY;
     const papers = dedupePapers(raw.filter((paper) => paper.published >= since))
       .sort((a, b) => b.published - a.published)
@@ -352,6 +426,9 @@ export default {
       const tldr = await summarizePaper(paper, summarizer, log);
       items.push(paperDraft(paper, { tldr: tldr.text, tldrSource: tldr.source }));
     }
+    // Preserve the winning row's evidence through dedupe, never a model
+    // summary or another candidate's links. Do not add it to drafts or meta.
+    if (selection?.valid) recordPapers(papers.map(paper => paper[evidence] || null));
     return {
       items,
       cursor: null,

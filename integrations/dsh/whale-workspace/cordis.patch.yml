@@ -1,0 +1,5 @@
+# Opt-in. Configure the local bridge root and optional trusted console port in DSH.
+- insert:
+    - id: whale-workspace
+      name: whale-workspace
+      config: {}

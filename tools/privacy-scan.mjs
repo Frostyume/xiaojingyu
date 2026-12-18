@@ -39,7 +39,7 @@ const DEFAULT_RULES = {
       //   123456789（表单/测试占位）、104857600（100 MiB 字节上限）、100000000 / 1000000000（每日 token 上限）、
       //   2147483647（32 位有符号上限）。按**值**豁免，而不是按文件——
       //   这样同一个文件里新出现的真实 QQ 号照样会被报出来。
-      placeholderValues: ['123456789', '104857600', '100000000', '1000000000', '2147483647'] },
+      placeholderValues: ['123456789', '104857600', '100000000', '1000000000', '2147483647', '2147483645', '2166136261', '4294967296'] },
     // Qoder/控制台会话 ID 也是 uuid 形态；真实会话 ID 会泄露工作区与主控身份（2026-10-30 实测漏过一处）。
     { name: '会话 ID（UUID）', pattern: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', flags: 'i',
       placeholderValues: ['11111111-2222-3333-4444-555555555555', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'] },
@@ -73,6 +73,22 @@ const DEFAULT_RULES = {
     // 高熵串规则没有豁免，真写死一个令牌仍会被报。
     'app/whale.js': ['本机绝对路径（非系统盘的顶层目录）', '疑似凭据赋值（有实际值）'],
     'channels/dsh/client.js': ['疑似凭据赋值（有实际值）'],
+    // Property forwarding (password: opts.password) with no literal credential.
+    'runtime/kernel/calendar-write.js': ['疑似凭据赋值（有实际值）'],
+    'services/social/life/adapters/calendar-caldav/index.js': ['疑似凭据赋值（有实际值）'],
+    // Minimal 1x1 transparent PNG data-URL test fixtures & synthetic redaction/SSRF/injection vectors.
+    'tests/doctor.test.mjs': ['QQ 号/群号（9-10 位连续数字）'],
+    'tests/agent-panel.test.mjs': ['疑似令牌/密钥（高熵串）'],
+    'tests/desk-archive.test.mjs': ['私钥头', '带凭据的 URL'],
+    'tests/desk-file.test.mjs': ['疑似令牌/密钥（高熵串）', '带凭据的 URL'],
+    'tests/desktop-attachment.test.mjs': ['疑似凭据赋值（有实际值）', '带凭据的 URL'],
+    'tests/desktop-dialog.test.mjs': ['带凭据的 URL'],
+    'tests/desktop-resume.test.mjs': ['带凭据的 URL'],
+    'tests/dialog-sync.test.mjs': ['疑似凭据赋值（有实际值）', '带凭据的 URL'],
+    'tests/whale-tools.test.mjs': ['带凭据的 URL'],
+    'tests/calendar-write.test.mjs': ['QQ 号/群号（9-10 位连续数字）', '带凭据的 URL'],
+    'tests/workspace-center-insights-b.test.mjs': ['疑似令牌/密钥（高熵串）'],
+    'tests/workspace-center-live.test.mjs': ['疑似令牌/密钥（高熵串）'],
   },
 };
 

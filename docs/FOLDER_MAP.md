@@ -3,7 +3,7 @@
 > 一句话说明每个顶层目录干什么、`tools/` 与 `tests/` 的命名约定是什么。
 > 本文**只描述现状**，不构成改动指令。文档索引见 [README.md](README.md)。
 >
-> 最后核对：2026-10-30（结构与命名统一后的版本）。
+> 最后核对：2026-12-18（v2.0.0 · Personal Agent + DSH `whale-workspace` 双入口）。
 
 ---
 
@@ -21,14 +21,14 @@ DSH/                         ← 工作区根（不是仓库根）
 | --- | --- |
 | `app/` | **进程入口**：`whale.js` 是桥接主程序（HTTP/WS 服务、控制台 API、会话编排）；`self-check.js` 是 DSH 侧链路自检 |
 | `runtime/` | **不依赖 QQ 的运行时内核**，按职责分五个子目录（见第二节） |
-| `services/` | **业务能力**：人格、媒体、社交；内部只依赖 `runtime/` 与 `channels/` |
-| `channels/` | **外部协议适配**：`qq/gateway.js`（SnowLuma OneBot v11）、`dsh/client.js`（DSH RPC 与事件流） |
+| `services/` | **业务能力**：人格、媒体、社交；`social/life/adapters/` 含 `arxiv`、`github`、`paper`、`rss`、`calendar-ics`、`calendar-caldav`（默认关） |
+| `channels/` | **外部协议适配**：`qq/gateway.js`（SnowLuma OneBot v11）、`dsh/client.js`（DSH RPC 与事件流）、`dsh/managed-web.js` / `managed-web-guard.js`（受管 DSH Web 沙箱启动与守卫） |
 | `mcp/` | 三个 MCP server：`host.js`（宿主代理）、`qq-actions.js`（QQ 动作）、`web-search.js`（受限搜索） |
 | `console/` | 控制台的**服务端半**：鉴权、只读状态页、策略 |
 | `features/` | **可插拔功能**：每个子目录一个 `index.js` manifest（`daily-report`、`rich-cards`） |
 | `web/` | 浏览器静态资源：`deck.html`（控制台）、`live.html`（实时状态页）、`assets/`（鲸鱼像素图） |
 | `personas/` | 人格卡（`小鲸鱼.md`）与格式说明；控制台「人格」页保存即生效 |
-| `integrations/dsh/` | 装进 DSH 的东西：preset 权威源、bundle、`mode-console` 插件（见第三节） |
+| `integrations/dsh/` | 装进 DSH 的东西：`whale-workspace`（Personal Agent 桌面插件 + 实时状态/13 视图运行中心）、`presets/`（preset 权威源）、`agent-presets/`（bundle）、`mode-console/` |
 | `tools/` | 运维 / 构建 / 测试辅助脚本（见第四节） |
 | `tests/` | 自动化测试与基线夹具（见第五节） |
 | `bin/` | Windows 启动器：`boot.cmd`、`reboot.cmd` |
@@ -45,7 +45,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 | 目录 | 内容 |
 | --- | --- |
-| `runtime/kernel/` | 可靠性与共享内核：`db.js`（SQLite 适配+迁移）、`outbox.js`、`inbox.js`、`jobs.js`、`config-store.js`、`config-schema.js`、`config-backup.js`、`event-bus.js`、`feature-loader.js`、`transport.js`、`budget.js`、`health.js`、`logger.js`、`memory.js`、`model-routing.js`、`prompt-budget.js`、`sensitive.js`、`session-map.js`、`session-router.mjs`、`state-file.js`、`state-acl.mjs`、`time-awareness.js`、`wake-score.js` |
+| `runtime/kernel/` | 可靠性与共享内核：`db.js`、`outbox.js`、`inbox.js`、`jobs.js`、`config-store.js`、`config-schema.js`、`config-backup.js`、`event-bus.js`、`feature-loader.js`、`transport.js`、`budget.js`、`health.js`、`logger.js`、`memory.js`、`model-routing.js`、`prompt-budget.js`、`sensitive.js`、`session-map.js`、`session-router.mjs`、`state-file.js`、`state-acl.mjs`、`time-awareness.js`、`wake-score.js`；**2.0 个人助理内核**含 `workspace-tasks.js`、`workspace-dialog*.js`、`commitments.js`、`day-agenda.js`、`today-brief.js`、`owner-*.js`、`mail-*.js`、`pkm-index.js`、`calendar-write.js`、`mail-send.js`、`private-memory-vault.js` 等 |
 | `runtime/persona/` | 人格运行时：`persona-mode.js`、`persona-pack.js`、`persona-voice.js`、`relationships.js` + `relationship-model.js`、`signature.js`、`speech.js`、`rich-card.js`、`mood-history.js`、`ai-tips.js`、`tts-emotion.js`、`tts-busy-retry.js` |
 | `runtime/share/` | 分享排版：`share-format.js`、`share-modules.js`、`share-prompts.js`、`share-state.js` |
 | `runtime/control/` | owner 权限与控制面：`control-tiers.js`、`controller-cli.js`、`owner-capabilities.js`、`owner-config.js`、`owner-features.js` |
@@ -60,6 +60,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 | 路径 | 作用 |
 | --- | --- |
+| `whale-workspace/` | DSH 2.0 Personal Agent 插件（host `lib/index.js` + 客户端 `lib/client.js`）：「与我对话」「今日概览」「任务中心」「实时状态」「运行中心（13 视图）」与本机控制台 RPC 转发（`lib/console-transport.js`），以及日程/邮件/记忆/偏好/安静时段/配额/提案传输层 |
 | `presets/qq-chat/` | **preset 权威源**：`agent.cordis.yml`（人格正文与工具面）、`preset.yml`；`qq-tool-restrict.mjs` 只是 re-export 壳 |
 | `agent-presets/` | **DSH bundle**：`package.json` 的 `dsh.bundle.patch` 指向 `presets/qq-chat.patch.yml`；`qq-tool-restrict.mjs` 是**唯一权威实现** |
 | `mode-console/` | DSH 插件：暴露 `qq-mode` 设置命名空间（只有 host 半，浏览器卡片未实现） |
@@ -92,6 +93,10 @@ DSH/                         ← 工作区根（不是仓库根）
 | `voice-locator.mjs` | 解析仓库外 `../voice-tool/` 的位置；不在时统一跳过 | 被多个测试引用 |
 | `probes/*.mjs` | 只读探针：RPC 形状、工具清单、事件流、工作区、模型、协议帧、settings 命名空间 | `npm run probe:*` |
 | `demo-console.mjs` | 离线控制台 fixture（`tests/console-ui.test.mjs` 的宿主） | `npm run test:console-ui` |
+| `check-config-reach.mjs` / `test-config-reach.mjs` | 配置可达性门禁（确保无死开关配置） | `npm run test:reach` |
+| `whale-trial.mjs` / `whale-trial-*.mjs` | 本机隔离试跑 DSH Desktop + 模拟 QQ 私聊 | `node tools/whale-trial.mjs` |
+| `whale-files.mjs` / `whale-mail.mjs` / `whale-memory.mjs` | 本地资料、邮件只读核对与私有记忆库工具 | 按需 / 插件调用 |
+| `render-diagrams.mjs` / `verify-live-mobile.mjs` / `shrink-gif.py` | 架构图渲染、实时页移动端回归检查、GIF 压缩 | 按需 |
 | `handoff.mjs` | 会话交接快照（内部使用） | `npm run handoff` |
 | `migration-preflight.mjs` | 迁移前预检 | 按需 |
 | `check-onebot.mjs` | 手工排查 OneBot 连通性 | 按需 |
@@ -119,8 +124,9 @@ docs/
 ├── FOLDER_MAP.md # 本文件
 ├── ARCHITECTURE.md # 两种角色、设计取舍与上下文预算
 └── guides/       # 面向使用者/运维：AGENT_DEPLOY / MANUAL_DEPLOY / TROUBLESHOOTING / CAPABILITIES /
-                  # CODE_PROPOSAL / INNER_LIFE / CONSOLE / EXTENDING / DSH_SETUP / DSH_ADAPTATION /
-                  # SECURITY_BASELINE / RELIABILITY / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING / PRIVACY
+                  # WHALE-WORKSPACE / CODE_PROPOSAL / INNER_LIFE / CONSOLE / EXTENDING / DSH_SETUP /
+                  # DSH_ADAPTATION / SECURITY_BASELINE / RELIABILITY / TOKEN_USAGE_CONSOLE /
+                  # CONSOLE-UI-TESTING / PRIVACY
 ```
 
 > ⚠️ **哪些文档会进公开仓库**：只发布 `docs/README.md`、`docs/FOLDER_MAP.md`、`docs/ARCHITECTURE.md` 与 `docs/guides/`。

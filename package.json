@@ -1,9 +1,9 @@
 {
   "name": "xiaojingyu",
-  "version": "1.8.1",
+  "version": "2.0.0",
   "private": true,
   "license": "MIT",
-  "description": "Bridge between SnowLuma (OneBot v11 / QQ) and DeepSeek Harness Web API: QQ messages become DSH agent prompts, agent replies go back to QQ. Targets the DSH Cookie-auth / slash-RPC / remote.mux protocol generation, so it deliberately names no DSH version here.",
+  "description": "Local-first Personal Agent & companion AI for QQ (SnowLuma / OneBot v11) and DeepSeek Harness (DSH): desktop whale-workspace plugin with confirmation-gated personal tools, live status & 13-view center, QQ social companion with relationship memory, and default-off safe extensions for CalDAV calendar write, allowlisted mail send, and FTS5 read-only PKM.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -26,6 +26,9 @@
     "test:outer-world": "node tests/outer-world.test.mjs && node tests/outer-world-schedule.test.mjs && node tests/reading-progress.test.mjs && node tests/live-layout.test.mjs",
     "verify": "npm run test:release && npm run test:reliability && node tools/gen-config-schema.mjs --check && node tools/gen-console-api.mjs --check && npm run check:reach && npm run test:reach && npm run test:core && npm run test:persona && npm run test:stage2 && npm run test:stage3 && npm run test:features && npm run test:anime-stickers && npm run test:cognition && npm run test:b2 && npm run test:life && npm run test:life-bridge && npm run test:social-memory && npm run test:social-bridge && npm run test:stage4 && npm run test:audit && npm run test:esports && npm run test:outer-world && npm run test:compress",
     "backup:check": "node tools/check-backup.mjs",
+    "mail": "node tools/whale-mail.mjs",
+    "memory": "node tools/whale-memory.mjs",
+    "files": "node tools/whale-files.mjs",
     "doctor": "node tools/healthcheck.mjs",
     "handoff": "node tools/handoff.mjs",
     "test:handoff": "node tests/handoff.test.mjs",
@@ -100,5 +103,13 @@
     "@snowluma/sdk": "^1.14.20",
     "js-yaml": "^4.3.2",
     "zod": "^4.4.3"
+  },
+  "peerDependencies": {
+    "imapflow": "2.12.2"
+  },
+  "peerDependenciesMeta": {
+    "imapflow": {
+      "optional": true
+    }
   }
 }

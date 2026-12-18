@@ -14,11 +14,13 @@ import { createHash } from 'node:crypto';
  *   db: object,
  *   scheduler: { enqueue: Function, register?: Function, registerHandler?: Function },
  *   notify: (text: string, opts?: object) => Promise<any>,
+ *   paperRoute?: import('./life-port.js').LifePort['paperRoute'],
+ *   projectPapers?: import('./life-port.js').LifePort['projectPapers'],
  *   http: { fetch: Function } | Function
  * }} deps
  * @returns {import('./life-port.js').LifePort}
  */
-export function createBridgeLifePort({ getConfig, log, now, db, scheduler, notify, http }) {
+export function createBridgeLifePort({ getConfig, log, now, db, scheduler, notify, paperRoute, projectPapers, http }) {
   if (typeof getConfig !== 'function') throw new Error('createBridgeLifePort 需要 getConfig');
   if (typeof log !== 'function') throw new Error('createBridgeLifePort 需要 log');
   if (!db) throw new Error('createBridgeLifePort 需要 db');
@@ -34,6 +36,8 @@ export function createBridgeLifePort({ getConfig, log, now, db, scheduler, notif
     db,
     scheduler,
     notify,
+    paperRoute,
+    projectPapers,
     noticeRecipient: () => {
       const owner = getConfig()?.ownerQQ;
       return owner ? createHash('sha256').update('life-owner:' + String(owner)).digest('hex') : '';

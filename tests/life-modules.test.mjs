@@ -698,3 +698,95 @@ test('配置归一化：五个模块的默认值、边界与适配器开关', ()
   assert.equal(adapterEnabled(rssOn, 'rss'), true);
   assert.equal(adapterEnabled(normalizeLifeConfig({ enabled: false, modules: { rssDigest: { enabled: true } } }), 'rss'), false, '总开关优先于模块开关');
 });
+
+function fakeGitHub(rows) {
+  const requests = [];
+  const http = { async fetch(url) {
+    requests.push(url);
+    const pieces = new URL(url).pathname.split('/');
+    const row = rows[pieces.slice(2, 4).join('/')];
+    assert.ok(row);
+    if (pieces[4] === 'issues') return { body: JSON.stringify(row.issues ?? []) };
+    if (pieces[4] === 'pulls') return { body: JSON.stringify(row.pulls ?? []) };
+    if (pieces[4] === 'releases') return { body: JSON.stringify(row.releases ?? []) };
+    return { body: JSON.stringify(row.meta ?? {
+      stargazers_count: 10, forks_count: 1, open_issues_count: row.total ?? 0,
+    }) };
+  } };
+  return {
+    requests,
+    sync: (cursor = null, metrics) =>
+      githubAdapter.sync({ config: { repos: Object.keys(rows), metrics }, now: () => NOW, cursor, http }),
+  };
+}
+
+test('GitHub 观察：已拉取的空 PR 列表会清零，未请求列表时保留基线', async () => {
+  const data = { total: 2, pulls: [{ number: 3, title: 'one' }] };
+  const f = fakeGitHub({ 'acme/demo': data });
+  const first = await f.sync();
+  data.pulls = [];
+  data.total = 1;
+  f.requests.length = 0;
+  const skipped = await f.sync(first.cursor, { issues: false, pulls: false, releases: false });
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(parseCursor(skipped.cursor).repos['acme/demo'].pullNumbers, [3]);
+  const next = await f.sync(skipped.cursor, { issues: true, pulls: false });
+  assert.equal(next.meta.repos[0].openPulls, 0);
+  assert.equal(next.meta.repos[0].openIssues, 1);
+  assert.deepEqual(parseCursor(next.cursor).repos['acme/demo'].pullNumbers, []);
+  const quiet = await f.sync(first.cursor);
+  assert.equal(quiet.meta.repos[0].openPulls, 0);
+  assert.equal(quiet.meta.repos[0].openIssues, 1);
+  assert.equal(quiet.items.length, 0);
+});
+
+test('GitHub 观察：满页时不把 PR 下限或推算的 Issue 数当作精确总数', async () => {
+  const data = { total: 113, pulls: Array.from({ length: 100 }, (_, i) => ({ number: i + 1, title: 'entry' })) };
+  const f = fakeGitHub({ 'acme/demo': data });
+  const first = await f.sync();
+  const next = await f.sync(first.cursor);
+  const row = next.meta.repos[0];
+  assert.equal(row.openPulls, 100);
+  assert.equal(row.pullsLimited, true);
+  assert.equal(row.openIssues, null);
+  assert.equal(f.requests.length, 8, '统计修正不追加请求');
+  const env = makeEnv({
+    modules: { github: { enabled: true, repos: ['acme/demo'], notifyNoChanges: true } },
+    syncAdapter: async () => ({ ...next, inserted: 0, updated: 0, latencyMs: 1 }),
+  });
+  await env.scheduler.runPush('github');
+  assert.match(env.notified[0].text, /Issue 待核对 · PR ≥100/);
+  assert.doesNotMatch(env.notified[0].text, /Issue 13/);
+});
+
+test('GitHub 观察：响应异常不清空已知条目，不将部分失败报成零', async () => {
+  const data = { total: 1, pulls: [{ number: 7, title: 'known' }] };
+  const rows = { 'acme/good': { total: 0 }, 'acme/bad': data };
+  const f = fakeGitHub(rows);
+  const first = await f.sync();
+  const before = parseCursor(first.cursor).repos['acme/bad'];
+  const broken = [
+    { pulls: { message: 'private-failure' } }, { pulls: [{}] }, { issues: {} }, { releases: {} },
+    { meta: { message: 'private-failure' } },
+  ];
+  for (const fault of broken) {
+    rows['acme/bad'] = fault;
+    const next = await f.sync(first.cursor);
+    assert.equal(next.meta.errors.length, 1);
+    assert.deepEqual(parseCursor(next.cursor).repos['acme/bad'], before);
+    assert.equal(next.items.length, 0);
+    assert.doesNotMatch(JSON.stringify(next.meta), /private-failure/);
+  }
+  const next = await f.sync(first.cursor);
+  const env = makeEnv({
+    modules: { github: { enabled: true, repos: Object.keys(rows), notifyNoChanges: true } },
+    syncAdapter: async () => ({ ...next, inserted: 0, updated: 0, latencyMs: 1 }),
+  });
+  await env.scheduler.runPush('github');
+  assert.match(env.notified[0].text, /acme\/bad · 本轮未能核对/);
+  assert.doesNotMatch(env.notified[0].text, /acme\/bad · ★ 0|private-failure/);
+  rows['acme/bad'] = data;
+  const restored = await f.sync(next.cursor);
+  assert.equal(restored.items.length, 0);
+  assert.equal(restored.meta.errors.length, 0);
+});

@@ -11,6 +11,7 @@
 //
 // 用法：
 //   node tools/install-dsh.mjs [profile]
+//   node tools/install-dsh.mjs --workspace-only [profile]   仅向已初始化的 profile 添加原生面板
 //
 // 默认 profile 为 web；可用环境变量 DSH_HOME 指定 DSH 根目录。
 import fs from 'node:fs';
@@ -18,13 +19,22 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import yaml from 'js-yaml';
-import { BUNDLE_DIR, PRESETS, buildPatches, patchFileFor } from './gen-preset-patches.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-const PROFILE = process.argv[2] || 'web';
+const args = process.argv.slice(2);
+const workspaceOnly = args.includes('--workspace-only');
+const positional = args.filter(arg => arg !== '--workspace-only');
+if (args.some(arg => arg.startsWith('--') && arg !== '--workspace-only')
+    || (workspaceOnly && (args.length !== positional.length + 1 || positional.length > 1 || positional[0] === ''))) {
+  fatal('用法：node tools/install-dsh.mjs [profile] [--workspace-only]');
+}
+const PROFILE = positional[0] || 'web';
+const { BUNDLE_DIR, PRESETS, buildPatches, patchFileFor } =
+  workspaceOnly ? {} : await import('./gen-preset-patches.mjs');
 
 // A profile is a directory name, never a path (same boundary as DSH itself).
 if (PROFILE === '.' || PROFILE === '..' || PROFILE === 'node_modules'
@@ -84,6 +94,8 @@ function backupBeforeOverwrite(file, keep = 5) {
 //          ② 从仓库权威源（integrations/dsh/presets/<preset>/）重新生成 patch 文件。
 //        旧目录不再写入、也不删除（见 reportLegacyPresetDir）。
 const BUNDLE_NAMES = ['mode-console', 'agent-presets'];
+// Opt in on a DSH 0.3 profile. Leave the original profile layout unchanged by default.
+if (process.env.QQ_BRIDGE_INSTALL_WORKSPACE === '1') BUNDLE_NAMES.push('whale-workspace');
 
 /** 从仓库源重新生成 bundle 里的 patch 文件（人格正文/工具面改了就必须重跑）。 */
 function regeneratePresetPatches() {
@@ -352,14 +364,182 @@ function autoInstallProfileBundles() {
   }
 }
 
-// Validate the existing YAML before changing any presets or configuration.
-const cordisPatch = prepareCordisPatch();
-regeneratePresetPatches();
-patchCordis(cordisPatch);
-const links = {};
-for (const name of BUNDLE_NAMES) links[name] = ensureBundle(name);
-patchProfilePackage(links);
-reportLegacyPresetDir();
-ensureLocalModeFile();
-autoInstallProfileBundles();
-log('Done. Restart DSH (or reload the profile) so the new presets/MCP take effect.');
+// DSH 0.3 loads both the profile patch and DSH_HOME/cordis.patch.yml.
+// Inspect registered QQ bundles, tool rows and renamed MCP launchers, not other profiles.
+const QQ_BUNDLES = ['qq-mode-console', 'qq-agent-presets', 'mode-console', 'agent-presets'];
+function checkWorkspaceLayer(layer) {
+  const seen = new Set();
+  function visit(value) {
+    if (typeof value === 'string') {
+      const text = value.replace(/\\/g, '/').toLowerCase();
+      if (QQ_BUNDLES.includes(text) || MANAGED_MCP_IDS.includes(text)
+          || /(?:^|[^a-z0-9])(?:snowluma|web-search-safe|life-safe|qq-chat|qq-tool-restrict|qq-agent-presets|qq-mode-console|mcp-qq|mcp-host-server)(?:[^a-z0-9]|$)/.test(text)
+          || /(?:^|[/:])(?:agent-presets|mode-console)(?:\/|$)|(?:^|\/)mcp\/(?:qq-actions|host|web-search|life-safe)\.js\b/.test(text)
+          || /^(?:qq|qq-bridge|qq_[a-z0-9_]+)$/.test(text)) {
+        throw Error('检测到 QQ 预设、工具或 MCP。请改用独立 profile（全局配置请使用独立 DSH_HOME），或先手动迁移。');
+      }
+    } else if (value && typeof value === 'object' && !seen.has(value)) {
+      seen.add(value);
+      for (const [key, item] of Object.entries(value)) { visit(key); visit(item); }
+    }
+  }
+  visit(layer);
+}
+
+// Keep this path independent of preset generation, state files and package-manager hooks.
+function installWorkspaceOnly() {
+  const name = 'whale-workspace';
+  const home = path.normalize(DSH_HOME);
+  const profile = path.join(home, 'profiles', PROFILE);
+  const modules = path.join(profile, 'node_modules');
+  const plugins = path.join(home, 'plugins');
+  const source = path.join(REPO_ROOT, 'integrations/dsh/whale-workspace');
+  const link = path.join(plugins, name);
+  const local = path.join(modules, name);
+  const pkgFile = path.join(profile, 'package.json');
+  const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
+  const same = (a, b) => path.relative(a, b) === '';
+  function directory(dir, optional = false) {
+    const entry = stat(dir);
+    if (!entry && optional) return false;
+    if (!entry?.isDirectory() || entry.isSymbolicLink()) throw Error('需要真实的本地目录，不能使用重定向目录。');
+    return true;
+  }
+  function regular(file) {
+    const entry = stat(file);
+    if (!entry?.isFile() || entry.nlink !== 1) throw Error('缺少文件或出现文件链接，请检查工作台来源和目标 profile。');
+  }
+  function read(file) {
+    regular(file);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+  }
+  function existingLink(file) {
+    const entry = stat(file);
+    if (!entry) return false;
+    if (entry.isSymbolicLink()) {
+      const target = path.resolve(path.dirname(file), fs.readlinkSync(file));
+      if (same(target, source) || (file === local && same(target, link) && existingLink(link))) return true;
+    }
+    throw Error('whale-workspace 同名目录或链接冲突，请检查安装来源并手动迁移。');
+  }
+
+  if (!path.isAbsolute(home) || (process.platform === 'win32' && !/^[A-Za-z]:\\/.test(home)) || /^[\\/]{2}/.test(home) || !PROFILE.trim()
+      || /^(?:node_modules|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(PROFILE)) {
+    throw Error('请指定本地绝对路径 DSH_HOME 和有效的 profile 名。');
+  }
+  for (const dir of [profile, source]) {
+    const chain = [];
+    for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) chain.push(at);
+    for (const part of chain.reverse()) directory(part);
+  }
+  directory(path.join(source, 'lib'));
+  for (const file of ['index.js', 'client.js']) regular(path.join(source, 'lib', file));
+  const plugin = JSON.parse(read(path.join(source, 'package.json')));
+  const layer = yaml.load(read(path.join(source, 'cordis.patch.yml')));
+  const row = layer?.[0]?.insert?.[0];
+  if (plugin?.name !== name || plugin.dsh?.bundle?.patch !== './cordis.patch.yml'
+      || plugin.exports?.['.'] !== './lib/index.js' || plugin.exports?.['./client'] !== './lib/client.js'
+      || !Array.isArray(layer) || layer.length !== 1 || !Array.isArray(layer[0]?.insert)
+      || layer[0].insert.length !== 1 || row?.id !== name || row.name !== name
+      || Object.keys(layer[0]).length !== 1 || Object.keys(row.config ?? {}).length !== 0) {
+    throw Error('工作台来源校验失败。');
+  }
+  checkWorkspaceLayer(layer);
+
+  const original = read(pkgFile);
+  const pkg = JSON.parse(original.replace(/^\uFEFF/, ''));
+  const bundles = pkg?.dsh?.profile?.bundles;
+  if (!Array.isArray(bundles) || !bundles.every(item => typeof item === 'string' && item)
+      || (Object.hasOwn(pkg, 'dependencies') && (!pkg.dependencies
+        || typeof pkg.dependencies !== 'object' || Array.isArray(pkg.dependencies)))) {
+    throw Error('需要已初始化的 DSH profile，原配置未迁移。');
+  }
+  checkWorkspaceLayer(pkg);
+  for (const dir of [home, profile]) {
+    const patch = path.join(dir, 'cordis.patch.yml');
+    if (!stat(patch)) continue;
+    const doc = yaml.load(read(patch)) ?? [];
+    if (!Array.isArray(doc)) throw Error('DSH 补丁格式无效。');
+    checkWorkspaceLayer(doc);
+    for (const op of doc) {
+      if (!op || typeof op !== 'object' || Array.isArray(op)
+          || (Object.hasOwn(op, 'insert') && !Array.isArray(op.insert))) throw Error('DSH 补丁格式无效。');
+      if (op.insert?.some(entry => entry?.id === name || entry?.name === name)) {
+        throw Error('配置已有手工插入的 whale-workspace，请先手动迁移，以免重复注册。');
+      }
+    }
+  }
+  const needsPlugins = !directory(plugins, true);
+  const needsModules = !directory(modules, true);
+  for (const bundle of QQ_BUNDLES) {
+    if (stat(path.join(modules, bundle))) checkWorkspaceLayer(bundle);
+  }
+  const needsLink = !existingLink(link);
+  const needsLocal = !existingLink(local);
+  const dependency = 'link:' + link.replace(/\\/g, '/');
+  pkg.dependencies ??= {};
+  const registered = bundles.filter(value => value === name).length;
+  if (registered > 1 || (Object.hasOwn(pkg.dependencies, name) && pkg.dependencies[name] !== dependency)) {
+    throw Error('whale-workspace 注册冲突，请检查现有依赖并手动迁移。');
+  }
+
+  // Publish the manifest last. Roll back only paths created by this attempt.
+  const undo = [];
+  function addDir(dir) {
+    fs.mkdirSync(dir);
+    undo.push(() => fs.rmdirSync(dir));
+  }
+  function addLink(file, target) {
+    fs.symlinkSync(target, file, process.platform === 'win32' ? 'junction' : 'dir');
+    undo.push(() => { if (existingLink(file)) fs.unlinkSync(file); });
+  }
+  function create(file, data) {
+    const fd = fs.openSync(file, 'wx', 0o600);
+    undo.push(() => fs.unlinkSync(file));
+    try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
+  }
+  try {
+    if (needsPlugins) addDir(plugins);
+    if (needsModules) addDir(modules);
+    if (needsLink) addLink(link, source);
+    if (needsLocal) addLink(local, link);
+    if (!existingLink(link) || !existingLink(local)) throw Error('工作台链接校验失败。');
+    if (!registered || !Object.hasOwn(pkg.dependencies, name)) {
+      if (!registered) bundles.push(name);
+      pkg.dependencies[name] = dependency;
+      const tag = randomUUID();
+      const temp = pkgFile + '.tmp-' + tag;
+      create(pkgFile + '.bak-workspace-' + tag, original);
+      create(temp, JSON.stringify(pkg, null, 2) + '\n');
+      if (read(pkgFile) !== original) throw Error('安装期间 profile 已变更，请重新核对。');
+      fs.renameSync(temp, pkgFile);
+    }
+  } catch (error) {
+    let failed = false;
+    for (const revert of undo.reverse()) {
+      try { revert(); } catch { failed = true; }
+    }
+    if (failed) throw Error('安装未完成，部分新增路径无法回退，请手动核对。');
+    throw error;
+  }
+}
+
+if (workspaceOnly) {
+  try { installWorkspaceOnly(); }
+  catch (error) {
+    fatal(error?.constructor === Error && !error.code ? error.message : '安装失败，请核对已初始化的 profile、来源、补丁格式及目录权限。');
+  }
+  log('已注册小鲸鱼原生工作台。请重新加载目标 profile。未添加 QQ 预设、工具或 MCP。');
+} else {
+  // Validate the existing YAML before changing any presets or configuration.
+  const cordisPatch = prepareCordisPatch();
+  regeneratePresetPatches();
+  patchCordis(cordisPatch);
+  const links = {};
+  for (const name of BUNDLE_NAMES) links[name] = ensureBundle(name);
+  patchProfilePackage(links);
+  reportLegacyPresetDir();
+  ensureLocalModeFile();
+  autoInstallProfileBundles();
+  log('Done. Restart DSH (or reload the profile) so the new presets/MCP take effect.');
+}

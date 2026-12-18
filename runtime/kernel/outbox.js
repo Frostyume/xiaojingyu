@@ -12,6 +12,7 @@
 //   调用方必须把 queued 当作「现在没送达」，但**不要**再自行重发同一条内容。
 
 import crypto from 'node:crypto';
+import { isBudgetedNotification } from './notification-usage.js';
 import { JobQueue } from './jobs.js';
 
 function parseJson(text, fallback = null) {
@@ -67,6 +68,33 @@ function verifyOutboxRow(db, expected) {
 
 export function hashDedupe(...parts) {
   return crypto.createHash('sha1').update(parts.map((p) => String(p ?? '')).join('\u0000')).digest('hex');
+}
+
+const DEAD_PREVIEW_CHARS = 80;
+
+/** 死信预览：压成单行、去掉 URL 查询串（可能带签名/token），再截断。 */
+export function outboxPreview(payload) {
+  const raw = typeof payload?.text === 'string'
+    ? payload.text
+    : (typeof payload?.summary === 'string' ? payload.summary : '');
+  const oneLine = raw
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (url) => url.split(/[?#]/)[0])
+    .replace(/\s+/g, ' ')
+    .trim();
+  return oneLine.slice(0, DEAD_PREVIEW_CHARS);
+}
+
+/** 控制台只读视图：死信行 → 公开字段（不带正文全文与投递结果）。 */
+export function deadEntry(item) {
+  return {
+    id: item.id,
+    at: item.updatedAt,
+    target: item.key,
+    kind: item.kind,
+    attempts: item.attempts,
+    lastError: String(item.lastError ?? '').slice(0, 200),
+    preview: outboxPreview(item.payload)
+  };
 }
 
 // A restored DB may predate a send that has already been observed by the
@@ -358,6 +386,7 @@ export class Outbox {
     retryMaxMs = 10 * 60 * 1000,
     sendTimeoutMs = 30000,
     isReady = () => true,
+    acceptsKey = () => true,
     authorizeShare = null,
     replyCheckpoints = null,
     canReconcileReply = () => true,
@@ -376,6 +405,7 @@ export class Outbox {
     this.retryMaxMs = Math.max(this.retryBaseMs, Number(retryMaxMs) || 10 * 60 * 1000);
     this.sendTimeoutMs = Math.max(1000, Number(sendTimeoutMs) || 30000);
     this.isReady = isReady;
+    this.acceptsKey = acceptsKey;
     this.authorizeShare = authorizeShare;
     this.replyCheckpoints = replyCheckpoints;
     this.canReconcileReply = canReconcileReply;
@@ -1019,13 +1049,14 @@ export class Outbox {
   }
 
   static validLifeNotice(db, item) {
-    const { lifeNotice, batch, guardId } = item.payload ?? {};
+    const { lifeNotice, batch, guardId, lifeIssuedAt } = item.payload ?? {};
     if (item.kind !== 'notice' || !lifeKinds.has(lifeNotice) || !/^private:[1-9]\d*$/.test(item.key)
         || !/^life-notice:[a-f0-9]{64}$/.test(batch) || !digestText(guardId)
+        || (lifeIssuedAt !== undefined && (!Number.isSafeInteger(lifeIssuedAt) || lifeIssuedAt <= 0 || lifeIssuedAt > item.createdAt))
         || Outbox.noticeConflict(db, item)) return false;
     return Outbox.intactBatch(item, (lower, upper) => db.all(
       'SELECT * FROM outbox WHERE dedupe_key >= ? AND dedupe_key < ? ORDER BY id', lower, upper
-    ), part => part.lifeNotice === lifeNotice && part.guardId === guardId
+    ), part => part.lifeNotice === lifeNotice && part.guardId === guardId && part.lifeIssuedAt === lifeIssuedAt
       && part.transport === 'ws' && typeof part.text === 'string' && part.text.trim()
       && !part.shareGuard && !part.reminderId && !part.replyToMessageId && !part.atUserId && !part.dailyReportDate);
   }
@@ -1065,7 +1096,7 @@ export class Outbox {
 
   // Direct mode keeps only a fingerprint and an intent, never a second copy
   // of the text. A missing confirmation after a crash forbids automatic replay.
-  static beginLifeNotice(db, { key, text, batch, direct, maxPerHour, at = Date.now() }) {
+  static beginLifeNotice(db, { key, text, batch, direct, maxPerHour, at = Date.now(), admit }) {
     const marker = 'life-direct:' + batch;
     const fingerprint = Outbox.batchDigest(key, 'notice', [batch, text]);
     const unknown = { ok: false, state: 'uncertain' };
@@ -1079,6 +1110,11 @@ export class Outbox {
         return row?.fingerprint === fingerprint && row.sent === true
           ? { ok: true, state: 'sent' } : unknown;
       }
+      // A prior receipt still settles during a pause. Check before creating
+      // a new direct intent, inside the same SQLite write transaction.
+      // Existing queued batches are checked against their original digest.
+      // A duplicate can read the receipt, never initiate a new attempt.
+      if (admit && !admit() && (direct || !queued())) return { ok: false, state: 'blocked' };
       if (!direct) return null;
       const wait = Outbox.lifeNoticeDelay(db, maxPerHour, at);
       if (wait) return { ok: false, state: 'deferred', retryAfterMs: wait };
@@ -1180,6 +1216,16 @@ export class Outbox {
     return rowToItem(this.db.get('SELECT * FROM outbox WHERE dedupe_key = ?', String(dedupeKey)));
   }
 
+  /** 只读：最近的死信（state=dead），按「变成死信的时间」倒序。 */
+  listDead({ limit = 50 } = {}) {
+    const capped = Math.min(500, Math.max(1, Number(limit) || 50));
+    const rows = this.db.all(
+      'SELECT * FROM outbox WHERE state = \'dead\' ORDER BY updated_at DESC, id DESC LIMIT ?',
+      capped
+    );
+    return rows.map((row) => ({ ...rowToItem(row), maxAttempts: this.maxAttempts }));
+  }
+
   /** 尝试一次投递（串行链内）。返回 'sent' | 'retry' | 'dead' | 'skipped'。 */
   // Manual review authorizes immediate processing of this one row. Do not
   // start a general drain or preempt other pending items on its behalf.
@@ -1193,7 +1239,7 @@ export class Outbox {
 
   async _attempt(id, background = false, receipt = null, expected = null) {
     const item = this.get(id);
-    if (!item || item.state !== 'pending' || (background && this.reserved.has(id))) return 'skipped';
+    if (!item || item.state !== 'pending' || !this.acceptsKey(item.key) || (background && this.reserved.has(id))) return 'skipped';
     if (expected && JSON.stringify(item) !== JSON.stringify(expected)) return 'skipped';
     if (this._receiptConflict(item)) {
       // Keep both sides for review, including an unexpected lock on a
@@ -1512,6 +1558,27 @@ export class Outbox {
     return this._sendEntry(entry);
   }
 
+  // The command and its reply must survive a crash together. build runs
+  // synchronously on this database and never touches the network.
+  async sendCommandReply(dedupeKey, build) {
+    let committed;
+    const entry = this.db.transaction(() => {
+      if (this.findByDedupe(dedupeKey)) return { duplicate: true };
+      const reply = build(this.db);
+      if (reply == null) return null;
+      if (!reply.key || !reply.kind || !reply.payload) throw new Error('指令回复不完整');
+      committed = reply.committed;
+      const row = this.enqueue({ key: reply.key, kind: reply.kind, payload: reply.payload, dedupeKey });
+      if (row.duplicate) throw new Error('指令回复记录冲突');
+      return row;
+    });
+    if (entry && !entry.duplicate) {
+      committed?.();
+      await this._sendEntry(entry);
+    }
+    return !!entry;
+  }
+
   _sendEntry(entry) {
     const run = this.chain.then(async () => {
       // The entry was already committed. A read/claim outage cannot turn it
@@ -1591,7 +1658,7 @@ export class Outbox {
         "SELECT * FROM outbox WHERE state='pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) AND id > ? ORDER BY id LIMIT 32",
         at, cursor);
       for (const candidate of page) {
-        if (this.reserved.has(candidate.id)) continue;
+        if (this.reserved.has(candidate.id) || !this.acceptsKey(candidate.key)) continue;
         const previous = this._previousState(rowToItem(candidate));
         if (['pending', 'sending', 'uncertain'].includes(previous)) continue;
         row = candidate;
@@ -1738,6 +1805,9 @@ export class Outbox {
   }
 
   retryBlock(item) {
+    if (item?.state === 'uncertain' && isBudgetedNotification(item)) {
+      return '主动通知回执不明，已预留名额。请核对原消息，避免重复打扰';
+    }
     if (this._receiptConflict(item)) {
       return '发件箱状态与投递凭据冲突，请核对聊天记录和备份';
     }
@@ -1786,7 +1856,9 @@ export class Outbox {
       const item = this.get(id);
       if (!item || !['pending', 'dead', 'failed', 'uncertain'].includes(item.state)
           || (this.replyCheckpoints && Outbox.replyTarget(item) !== target) || (allow && !allow(item))) return false;
-      const at = this.now();
+      // Closing an unresolved notification must not move its reservation
+      // into the operator's day, or free it for another send today.
+      const at = item.state === 'uncertain' && isBudgetedNotification(item) ? item.updatedAt : this.now();
       const message = (item.state === 'uncertain' ? '原投递结果未知，' : '') + String(note).slice(0, 180);
       for (const part of [item, ...this._reviewTail(item, true)]) {
         const lastError = part.id === item.id ? message : '前一段已人工丢弃';

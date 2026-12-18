@@ -1,3 +1,7 @@
+import { createPrivateRoute } from '../runtime/kernel/transport.js';
+import { openDatabase as openRouteDb } from '../runtime/kernel/db.js';
+import { Outbox as RouteOutbox } from '../runtime/kernel/outbox.js';
+import { apply as applyTaskHost } from '../integrations/dsh/whale-workspace/lib/index.js';
 // Exercise the bridge request handler in memory. No HTTP listener, network, agent or provider.
 import test from 'node:test';
 import { createLifeButler } from '../services/social/life/index.js';
@@ -7,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { dayStatsFromAudit, pruneBroadcastJournal, reviewBroadcastAudit } from '../services/social/broadcast-limits.js';
 import { inspectBackup } from '../tools/backup-review.mjs';
 import { MemoryStore } from '../runtime/kernel/memory.js';
+import { createPauseWorkspace } from '../runtime/kernel/workspace-pause.js';
 import { dailyBackup, inspectDailySnapshot, pruneDatabase } from '../runtime/kernel/db.js';
 import { SnowLumaWebSocketClient } from '@snowluma/sdk';
 import { NodeApiClient } from '../channels/dsh/client.js';
@@ -22,7 +27,9 @@ import { createSnowLumaAsr } from '../runtime/persona/speech.js';
 import * as reminders from '../services/social/reminders.js';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { readPagePreview } from '../runtime/kernel/page-preview.js';
 import { bridgeHarness } from './bridge-harness.mjs';
+import { bindOwnerCommitments as bindOwnerWithCode } from '../runtime/kernel/owner-commitments.js';
 
 test('offline delivery: all send routes preserve unread and report queued parts as unconfirmed', async t => {
   const { h, st, key, requestRoute } = await fixture(t);
@@ -67,7 +74,9 @@ async function fixture(t, globals = {}, options = {}) {
       return { listen(_port, _addr, ready) { if (options.bound) ready(); }, on() {}, address: () => ({ port: 8181 }) };
     }
   };
-  const h = await bridgeHarness({ ...options, globals: { http, ...reminders, ...globals } });
+  // 这些用例按授权口令流程编写；默认开启 requireAuthorization，页面默认免授权连接由 workspace-trust 覆盖。
+  const h = await bridgeHarness({ ...options, globals: { http, ...reminders,
+    bindOwnerCommitments: options => bindOwnerWithCode({ ...options, requireAuthorization: true }), ...globals } });
   t.after(() => h.close());
   h.setSnowlumaConnected(false);
   h.startConsoleServer();
@@ -1610,6 +1619,241 @@ test('queued prompt reset while upstream is creating a session cancels the entir
   assert.equal(h.prepareGuardedRestart(), true);
 });
 
+test('offline prompt protection: missed periodic checks rearm without claiming a lease, a wake or a prompt', async t => {
+  const { h, key, st } = await proactiveTimerFixture(t);
+  h.cfg.simulation.proactive.probability = 1;
+  h.setReady(false);
+  const state = () => JSON.stringify([st.wakeConfig, st.wakeTimes, st.lastWakeReason, st.pendingWakeReasons]);
+  const before = state();
+  for (let n = 0; n < 80; n++) {
+    const current = st.proactiveTimer;
+    current.invoke();
+    assert.notEqual(st.proactiveTimer, current);
+    assert.equal(st.proactiveTimer.ms, 150000);
+    assert.equal((await h.sendWakePrompt(key, 'proactiveCheck')).skipped, true);
+  }
+  // A disconnect between the decision and delivery must not queue a fresh check.
+  assert.equal((await h.deliverPrompt(key, '', { wakeReason: 'proactiveCheck' })).skipped, true);
+  assert.equal(state(), before);
+  assert.equal(h.prepareGuardedRestart(), true);
+  h.setReady(true);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length + h.calls.sent.length, 0);
+  // A subsequent normal interval can still run a genuine check.
+  st.proactiveTimer.invoke();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(st.lastWakeReason, 'proactiveCheck');
+});
+
+test('offline prompt protection: a periodic check cannot steal a queued user wake after its lease expires', async t => {
+  const leases = [];
+  const { h, key, st } = await fixture(t, {
+    setTimeout(fn, ms) {
+      const timer = { invoke: fn, unref() {} };
+      if (ms === 1800000) leases.push(timer);
+      return timer;
+    },
+    clearTimeout() {}
+  });
+  h.setReady(false);
+  st.unread = [{ seq: 1, messageId: '1', text: '待处理的问题' }];
+  st.lastUnreadSeq = 1;
+  await h.sendWakePrompt(key, 'question');
+  assert.equal(st.lastWakeReason, 'question');
+  assert.equal(h.isConversationBusy(key, st), true);
+  const saved = JSON.stringify([st.wakeConfig, st.wakeTimes, st.pendingWakeReasons]);
+  leases.at(-1).invoke();
+  assert.equal(h.isConversationBusy(key, st), false);
+  for (const ready of [false, true]) {
+    h.setReady(ready);
+    assert.equal((await h.sendWakePrompt(key, 'proactiveCheck')).skipped, true);
+    assert.equal(JSON.stringify([st.wakeConfig, st.wakeTimes, st.pendingWakeReasons]), saved);
+    expectRestartBusy(h, 'the user wake remains pending');
+  }
+  const gate = holdSessionCall(h, 'prompt');
+  const flush = h.flushQueue();
+  await gate.entered;
+  try {
+    assert.equal((await h.sendWakePrompt(key, 'proactiveCheck')).skipped, true);
+    expectRestartBusy(h, 'detached user wake');
+  } finally { gate.release(); }
+  await flush;
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(st.lastWakeReason, 'question');
+  assert.equal(h.calls.sent.length, 0);
+});
+
+test('offline recovery: automatic checks leave the durable schedule and restart gate alone', async t => {
+  const { h, key, st, until, advance } = await sleepingFixture(t);
+  h.setReady(false);
+  const before = JSON.stringify([st.wakeConfig, st.wakeTimes, st.lastWakeReason, st.pendingWakeReasons]);
+  for (const reason of ['timeout', 'replyCheck', 'clingyFollowUp', 'proactiveCheck']) {
+    const result = await h.sendWakePrompt(key, reason);
+    assert.equal(result.skipped, true, reason);
+    assert.equal((await h.deliverPrompt(key, '', { wakeReason: reason })).skipped, true, reason);
+  }
+  assert.equal(JSON.stringify([st.wakeConfig, st.wakeTimes, st.lastWakeReason, st.pendingWakeReasons]), before);
+  assert.equal(h.isConversationBusy(key, st), false);
+  assert.equal(h.supervisorStatus().queued, 0);
+  assert.equal(h.supervisorStatus().promptWorkBusy, false);
+  assert.equal(h.prepareGuardedRestart(), true);
+  const disk = JSON.parse(fs.readFileSync(path.join(h.temp, 'state', 'simulation.json'), 'utf8')).conversations[key];
+  assert.equal(disk.wakeConfig.sleepUntil, until);
+  advance(120001);
+  h.setReady(true);
+  h.setupSleepTimer(key);
+  await h.flushQueue();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.prompts.length + h.calls.sent.length + h.calls.created.length, 0);
+  assert.equal(st.wakeConfig.sleepUntil, until);
+  assert.equal(st.sleepTimer ?? null, null);
+});
+
+test('offline recovery: a process waking late leaves the expired clock alone without a fresh attempt', async t => {
+  const { h, key, st, until, advance } = await sleepingFixture(t, 1000);
+  h.setupSleepTimer(key);
+  const timer = st.sleepTimer;
+  assert.equal(timer.ms, 1000);
+  advance(121001);
+  timer.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(st.wakeConfig.sleepUntil, until);
+  assert.equal(st.sleepTimer ?? null, null);
+  assert.equal(h.calls.prompts.length + h.calls.sent.length + h.calls.created.length, 0);
+  assert.equal(h.supervisorStatus().promptWorkBusy, false);
+});
+
+test('offline recovery: observed expiry stays held after clock rollback before the first flush', async t => {
+  const { h, advance } = await sleepingFixture(t);
+  h.setMode('chat');
+  h.setReady(false);
+  assert.equal((await h.deliverPrompt('private:123', 'expired-first')).queued, true);
+  advance(120001);
+  assert.equal(h.supervisorStatus().backlog.held, 1);
+  advance(-119999);
+  assert.equal((await h.deliverPrompt('private:123', 'fresh-second')).queued, true);
+  h.setReady(true);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 1);
+  assert.match(h.calls.prompts[0].content[0].text, /fresh-second$/u);
+  assert.equal(h.supervisorStatus().backlog.held, 1);
+  assert.equal(h.supervisorStatus().promptWorkBusy, true);
+});
+
+test('offline recovery: expired volatile entries stay fenced without replay or blocking fresh requests', async t => {
+  const { h, key, advance, requestRoute } = await sleepingFixture(t);
+  h.setMode('chat');
+  h.setReady(false);
+  for (const session of [key, 'private:123']) {
+    assert.equal((await h.deliverPrompt(session, 'private-fixture-never-replay')).queued, true);
+  }
+  const initial = h.supervisorStatus();
+  assert.equal(initial.queued, 2);
+  assert.equal(initial.promptWorkBusy, true);
+  assert.deepEqual({ ...initial.backlog }, { ownerPrivate: 1, otherPrivate: 0, group: 1, other: 0, wakes: 0, held: 0 });
+  advance(120001);
+  assert.equal((await h.deliverPrompt(key, 'fresh-fixture')).queued, true);
+  h.setReady(true);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 1);
+  assert.match(h.calls.prompts[0].content[0].text, /fresh-fixture$/u);
+  assert.doesNotMatch(JSON.stringify(h.calls.prompts), /never-replay/u);
+  const status = h.supervisorStatus();
+  assert.equal(status.queued, 2);
+  assert.equal(status.flushing, 0);
+  assert.equal(status.backlog.held, 2);
+  assert.equal(status.promptWorkBusy, true);
+  const { prompts } = (await requestRoute('/api/reliability', {}, null)).result;
+  assert.deepEqual(prompts.backlog, { ...status.backlog });
+  assert.doesNotMatch(JSON.stringify([prompts, status]), /private:123|group:456|private-fixture|fresh-fixture/u);
+  advance(-120001);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(h.calls.sent.length, 0);
+  assert.equal(h.supervisorStatus().backlog.held, 2);
+  expectRestartBusy(h, 'held volatile entries');
+});
+
+test('offline recovery: expiry while waiting for session creation holds the request before the model call', async t => {
+  const { h, key, advance } = await sleepingFixture(t);
+  h.setMode('chat');
+  h.setReady(false);
+  await h.deliverPrompt(key, 'delayed-fixture');
+  h.setReady(true);
+  const gate = holdSessionCall(h, 'create');
+  const flush = h.flushQueue();
+  try {
+    await gate.entered;
+    const status = h.supervisorStatus();
+    assert.equal(status.queued, 0);
+    assert.equal(status.flushing, 1);
+    assert.equal(status.promptWorkBusy, true);
+    expectRestartBusy(h, 'detached queue');
+    advance(120001);
+  } finally { gate.release(); await flush; }
+  const retained = h.supervisorStatus();
+  assert.equal(retained.backlog.held, 1);
+  assert.equal(retained.queued, 1);
+  assert.equal(retained.flushing, 0);
+  assert.equal(h.calls.prompts.length + h.calls.sent.length, 0);
+  expectRestartBusy(h, 'expired while detached');
+});
+
+test('offline prompt protection: a full volatile queue rejects new arrivals without dropping accepted work', async t => {
+  const { h, key } = await fixture(t, {}, { config: { sendDelayMs: 1 } });
+  h.setMode('chat');
+  h.setReady(false);
+  const accepted = Array.from({ length: 50 }, (_, n) => 'request-' + n);
+  for (const text of accepted) assert.equal((await h.deliverPrompt(key, text)).queued, true);
+  for (const result of [await h.deliverPrompt(key, 'excess'),
+    await h.handleIncoming('group', 456, plainGroupMessage(1001), h.cfg)]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.queued, false);
+    assert.equal(result.code, 'PROMPT_QUEUE_FULL');
+    assert.equal(result.rejected, true);
+    assert.equal(result.retryable, false);
+  }
+  assert.match(JSON.stringify(h.getOutbox().list({})), /队列已满/);
+  assert.equal(h.calls.sent.length, 0);
+  expectRestartBusy(h, 'retained queue');
+  h.setReady(true);
+  await h.flushQueue();
+  await h.flushQueue();
+  assert.deepEqual(h.calls.prompts.map(p => p.content[0].text.match(/request-\d+$/u)?.[0]), accepted);
+});
+
+test('offline prompt protection: interrupted flush reserves the unconfirmed tail and retains FIFO on a typed refusal', async t => {
+  const { h, key } = await fixture(t, {}, { config: { sendDelayMs: 1 } });
+  h.setMode('chat');
+  h.setReady(false);
+  const accepted = Array.from({ length: 49 }, (_, n) => 'earlier-' + n);
+  for (const text of accepted) await h.deliverPrompt(key, text);
+  refuseFirst(h, { code: 'busy', retryable: true });
+  const gate = holdSessionCall(h, 'prompt');
+  h.setReady(true);
+  const flush = h.flushQueue();
+  await gate.entered;
+  try {
+    h.setReady(false);
+    assert.equal(await h.handleIncoming('group', 456, plainGroupMessage(1002), h.cfg), undefined);
+    const refusal = await h.handleIncoming('group', 456, plainGroupMessage(1003), h.cfg);
+    assert.equal(refusal.code, 'PROMPT_QUEUE_FULL');
+    assert.match(JSON.stringify(h.getOutbox().list({})), /队列已满/);
+  } finally { gate.release(); }
+  await flush;
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal((await h.deliverPrompt(key, 'extra')).code, 'PROMPT_QUEUE_FULL');
+  h.setReady(true);
+  await h.flushQueue();
+  const sent = h.calls.prompts.map(p => p.content[0].text);
+  assert.equal(sent.length, 51);
+  assert.match(sent[0], /earlier-0$/);
+  assert.deepEqual(sent.slice(1, 50).map(s => s.match(/earlier-\d+$/u)?.[0]), accepted);
+  assert.match(sent.at(-1), /text1002$/);
+});
+
 test('queued prompt cannot cross a mode change even when both modes allow the same target', async t => {
   const { h, key } = await fixture(t);
   h.setReady(false);
@@ -1933,6 +2177,12 @@ test('prompt refusal: a terminal timeout does not create a new sleep retry, a fu
       if (offline) h.setReady(false);
       await h.sendWakePrompt(key, remaining ? 'question' : 'timeout');
       h.setReady(true);
+      if (offline && !remaining) {
+        // checkDsh reinstalls persisted sleep deadlines before flushing.
+        assert.equal(h.supervisorStatus().queued, 0);
+        h.setupSleepTimer(key);
+        await new Promise(resolve => setImmediate(resolve));
+      }
       await h.flushQueue();
       await h.flushQueue();
       assert.equal(h.calls.prompts.length, 1);
@@ -1993,6 +2243,146 @@ test('upstream lost or malformed prompt acknowledgements never replay the submit
     assert.equal(report.result.prompts.uncertain, 1, failure);
     assert.equal(report.result.prompts.queued, 0);
     assert.equal(h.calls.sent.length, 0);
+  }
+});
+
+test('pinned owner wake retries a refused connection once through the existing replay queue', async t => {
+  const { h, requestRoute } = await fixture(t, {}, { config: { ownerPrivateTarget: '123' } });
+  const key = 'private:123', st = h.getSimulationState(key);
+  st.unread = [{ seq: 1, messageId: '1', isOwner: true, userId: '123', time: Date.now(), text: 'fixture-owner-question' }];
+  st.lastUnreadSeq = 1;
+  fixturePrompt(h, () => {
+    if (h.calls.prompts.length === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    return acceptedPrompt();
+  });
+  await h.sendWakePrompt(key, 'private', 1);
+  assert.equal(h.calls.prompts.length, 1);
+  const status = async () => (await requestRoute('/api/reliability', {}, null)).result.prompts;
+  assert.equal((await status()).queued, 1);
+  assert.equal(st.modelSeenSeqs.size, 0);
+  assert.equal(st.unread.length, 1);
+  const deadline = Date.now() + 6000;
+  while (h.calls.prompts.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(h.calls.prompts.length, 2);
+  assert.match(h.calls.prompts[1].content[0].text, /fixture-owner-question/);
+  assert.equal((await status()).queued, 0);
+  assert.equal(st.modelSeenSeqs.size, 1);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 2);
+});
+
+test('pinned owner wake bootstrap retry respects the exact unread entry and its original deadline', async t => {
+  for (const change of ['none', 'read', 'expired']) {
+    let now = Date.now();
+    const { h, requestRoute } = await fixture(t, { Date: class extends Date { static now() { return now; } } },
+      { config: { ownerPrivateTarget: '123', storage: { inboxReplayMaxAgeMs: 120000 } } });
+    const key = 'private:123', st = h.getSimulationState(key);
+    st.unread = [{ seq: 1, messageId: '1', isOwner: true, userId: '123', time: now - 110000, text: 'fixture-owner-bootstrap' }];
+    st.lastUnreadSeq = 1;
+    fixturePrompt(h, () => {
+      if (h.calls.prompts.length === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+      return acceptedPrompt();
+    });
+    await h.sendWakePrompt(key, 'bootstrap');
+    assert.equal((await requestRoute('/api/reliability', {}, null)).result.prompts.queued, 1, change);
+    if (change === 'read') st.unread.length = 0;
+    if (change === 'expired') now += 10001;
+    await h.flushQueue();
+    await h.flushQueue();
+    assert.equal(h.calls.prompts.length, change === 'none' ? 2 : 1, change);
+    assert.equal(st.modelSeenSeqs.size, change === 'none' ? 1 : 0, change);
+  }
+});
+
+for (const first of ['read', 'expired', 'expired-read', 'both-expired']) {
+  test('pinned owner wake second question when the first is ' + first, async t => {
+    let now = Date.now();
+    const { h, requestRoute } = await fixture(t, { Date: class extends Date { static now() { return now; } } },
+      { config: { ownerPrivateTarget: '123', storage: { inboxReplayMaxAgeMs: 120000 } } });
+    const key = 'private:123', st = h.getSimulationState(key);
+    fixturePrompt(h, () => {
+      if (h.calls.prompts.length === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+      return acceptedPrompt();
+    });
+    for (const seq of [1, 2]) {
+      st.unread.push({ seq, messageId: String(seq), isOwner: true, userId: '123', time: now, text: 'owner-followup-' + seq });
+      st.recentMessages.push(st.unread.at(-1));
+      st.lastUnreadSeq = seq;
+      await h.sendWakePrompt(key, 'private', seq);
+      if (seq === 1) now += 8000;
+    }
+    assert.equal(h.calls.prompts.length, 1);
+    assert.equal((await requestRoute('/api/reliability', {}, null)).result.prompts.queued, 1);
+    assert.ok(st.pendingWakeReasons.some(row => row.reason === 'private' && row.seq === 2));
+    if (first !== 'expired') st.unread.shift();
+    if (first !== 'read') now += first === 'both-expired' ? 121000 : 114000;
+    await h.flushQueue();
+    await h.flushQueue();
+    if (first === 'expired' || first === 'both-expired') {
+      assert.equal(h.calls.prompts.length, 1);
+      assert.equal(st.modelSeenSeqs.size, 0);
+      assert.deepEqual(Array.from(st.unread, row => row.seq), first === 'expired' ? [1, 2] : [2]);
+      assert.equal((await requestRoute('/api/reliability', {}, null)).result.prompts.queued, 1);
+      return;
+    }
+    assert.equal(h.calls.prompts.length, 2);
+    assert.match(h.calls.prompts[1].content[0].text, /owner-followup-2/);
+    assert.doesNotMatch(h.calls.prompts[1].content[0].text, /owner-followup-1/);
+    assert.equal(st.modelSeenSeqs.size, 1);
+    assert.equal(st.pendingWakeReasons.some(row => row.reason === 'private' && row.seq === 2), false);
+    const status = (await requestRoute('/api/reliability', {}, null)).result.prompts;
+    assert.equal(status.queued, first === 'expired-read' ? 1 : 0);
+    assert.equal(status.backlog.held, status.queued);
+  });
+}
+
+for (const change of ['fresh', 'read', 'owner']) {
+  test('pinned owner wake checks the offline successor before dispatch · ' + change, async t => {
+    const { h, requestRoute } = await fixture(t, {}, { config: { ownerPrivateTarget: '123' } });
+    const key = 'private:123', st = h.getSimulationState(key);
+    h.setReady(false);
+    fixturePrompt(h, acceptedPrompt);
+    for (const seq of [1, 2]) {
+      st.unread.push({ seq, messageId: String(seq), isOwner: true, userId: '123', time: Date.now(), text: 'offline-followup-' + seq });
+      st.recentMessages.push(st.unread.at(-1));
+      st.lastUnreadSeq = seq;
+      await h.sendWakePrompt(key, 'private', seq);
+    }
+    assert.equal(h.calls.prompts.length, 0);
+    assert.equal((await requestRoute('/api/reliability', {}, null)).result.prompts.queued, 1);
+    assert.ok(st.pendingWakeReasons.some(row => row.reason === 'private' && row.seq === 2));
+    st.unread.shift();
+    if (change === 'read') st.unread.shift();
+    if (change === 'owner') h.cfg.ownerQQ = 456;
+    h.setReady(true);
+    await h.flushQueue();
+    await h.flushQueue();
+    assert.equal(h.calls.prompts.length, change === 'fresh' ? 1 : 0);
+    assert.equal(st.modelSeenSeqs.size, change === 'fresh' ? 1 : 0);
+    if (change === 'fresh') {
+      assert.match(h.calls.prompts[0].content[0].text, /offline-followup-2/);
+      assert.doesNotMatch(h.calls.prompts[0].content[0].text, /offline-followup-1/);
+      assert.equal(st.pendingWakeReasons.some(row => row.reason === 'private' && row.seq === 2), false);
+    }
+  });
+}
+
+test('pinned owner wake never replays ambiguous timeouts or refused automatic checks', async t => {
+  for (const reason of ['private', 'proactiveCheck']) {
+    const { h, requestRoute } = await fixture(t, {}, { config: { ownerPrivateTarget: '123' } });
+    const key = 'private:123', st = h.getSimulationState(key);
+    st.unread = [{ seq: 1, messageId: '1', isOwner: true, userId: '123', time: Date.now(), text: 'fixture-owner-question' }];
+    st.lastUnreadSeq = 1;
+    fixturePrompt(h, () => {
+      throw new TypeError('fetch failed', { cause: { code: reason === 'private' ? 'ETIMEDOUT' : 'ECONNREFUSED' } });
+    });
+    await h.sendWakePrompt(key, reason, reason === 'private' ? 1 : null);
+    const stats = (await requestRoute('/api/reliability', {}, null)).result.prompts;
+    assert.equal(stats.queued, 0);
+    assert.equal(stats.uncertain, reason === 'private' ? 1 : 0);
+    await h.flushQueue();
+    assert.equal(h.calls.prompts.length, 1);
+    assert.equal(st.modelSeenSeqs.size, 0);
   }
 });
 
@@ -4011,6 +4401,251 @@ function dshResult(value) {
 function modeSnapshot(mode, ownerQQ = '') {
   return dshResult({ namespaces: [{ ns: 'qq-mode', value: { mode, ownerQQ } }] });
 }
+
+function fakeManagedEvents(t) {
+  const sockets = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  class Socket extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    readyState = 0;
+    sent = [];
+    constructor() { super(); sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    open() { this.readyState = 1; this.dispatchEvent(new Event('open')); }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+    frame(value, streamId = this.sent[0].streamId) {
+      const data = JSON.stringify({ type: 'item', streamId, value });
+      this.dispatchEvent(new MessageEvent('message', { data }));
+    }
+  }
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: Socket });
+  t.after(() => Object.defineProperty(globalThis, 'WebSocket', original));
+  const client = new NodeApiClient(null, 1000, { managedWeb: {} });
+  const login = t.mock.method(client._managed, 'connect', async () => 'synthetic=temporary');
+  client.events.follow('sample-session');
+  const ready = { type: 'ready', clientId: 'private-client-id', host: { home: 'private-home' } };
+  return { client, ready, sockets, login };
+}
+
+test('managed events: only an authenticated peer can unlock policy checks, follows and offline replay', async t => {
+  const { h, key } = await fixture(t, {
+    process: { pid: 999, platform: process.platform, env: { WHALE_MANAGED_WEB: '1' }, uptime: () => 10, exit: assert.fail }
+  });
+  h.setInnerLife(null);
+  h.setMode('chat');
+  h.setReady(false);
+  const { client, ready, sockets, login } = fakeManagedEvents(t);
+  const describe = h.api.settings.describe;
+  let checks = 0;
+  h.api.settings.describe = async () => { checks++; return describe(); };
+  h.api.events.mux = client.events.mux;
+  const open = async (number) => {
+    const run = h.runMuxFixture();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sockets.length, number);
+    const socket = sockets.at(-1);
+    socket.open();
+    assert.deepEqual(socket.sent.map(frame => frame.endpoint), ['$events']);
+    assert.deepEqual(socket.sent[0].payload, { args: {} });
+    return { run, socket };
+  };
+  await h.checkDsh();
+  assert.equal(checks, 0);
+  assert.equal(h.supervisorStatus().managedEventsReady, false);
+  const first = await open(1);
+  first.socket.frame(ready, 'unrelated-stream');
+  await h.checkDsh();
+  assert.equal(checks, 0);
+  assert.equal(h.supervisorStatus().dsh, false);
+  first.socket.frame(ready);
+  assert.deepEqual(first.socket.sent.map(frame => frame.endpoint), ['$events', 'session/follow']);
+  assert.equal(h.supervisorStatus().managedEventsReady, true);
+  assert.equal(h.supervisorStatus().dsh, false);
+  await h.checkDsh();
+  assert.equal(checks, 1);
+  assert.equal(h.supervisorStatus().dsh, true);
+  assert.doesNotMatch(JSON.stringify(h.supervisorStatus()), /private-client-id|private-home|synthetic/);
+  const delay = Promise.withResolvers();
+  h.api.settings.describe = () => delay.promise;
+  const probe = h.checkDsh();
+  client.invalidateAuth();
+  assert.equal(h.supervisorStatus().managedEventsReady, false);
+  assert.equal(h.supervisorStatus().dsh, false);
+  await first.run;
+  assert.equal(client.cookie, null);
+  delay.resolve(modeSnapshot('chat'));
+  await probe;
+  assert.equal(h.supervisorStatus().dsh, false, 'a late policy response must not resurrect this peer');
+  assert.equal((await h.deliverPrompt(key, 'synthetic-queued')).queued, true);
+  h.api.settings.describe = describe;
+  const second = await open(2);
+  await h.checkDsh();
+  assert.equal(h.calls.prompts.length, 0);
+  second.socket.frame({ ...ready, clientId: 'next-client-id' });
+  await h.checkDsh();
+  await h.checkDsh();
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(login.mock.callCount(), 2);
+  second.socket.frame(ready);
+  assert.equal(h.supervisorStatus().dsh, false);
+  await second.run;
+  assert.equal(h.supervisorStatus().managedEventsReady, false);
+  assert.equal(sockets.length, 2);
+});
+
+test('managed events: a malformed or silent first frame times out without following sessions or retrying', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { client, ready, sockets, login } = fakeManagedEvents(t);
+  let accepted = 0;
+  for (const value of [
+    { ...ready, clientId: '' }, { ...ready, clientId: 42 }, { ...ready, host: {} },
+    { ...ready, host: { ...ready.host, extra: true } }, { ...ready, type: 'waterfall' }, null
+  ]) {
+    const stream = client.events.mux({}, undefined, () => accepted++)[Symbol.asyncIterator]();
+    const done = stream.next();
+    await new Promise(resolve => setImmediate(resolve));
+    const socket = sockets.at(-1);
+    socket.open();
+    if (value) socket.frame(value);
+    else {
+      t.mock.timers.tick(14999);
+      assert.equal(socket.readyState, 1);
+      t.mock.timers.tick(1);
+    }
+    assert.equal((await done).done, true);
+    assert.deepEqual(socket.sent.map(frame => frame.endpoint), ['$events']);
+    assert.equal(socket.readyState, 3);
+    assert.equal(client.cookie, null);
+    assert.equal(accepted, 0);
+  }
+  t.mock.timers.tick(60000);
+  assert.equal(login.mock.callCount(), 6);
+  assert.equal(sockets.length, 6);
+});
+
+test('DSH readiness: settings failures expose only safe reasons while retaining an established inbound policy', async t => {
+  const { h } = await fixture(t);
+  h.setInnerLife(null);
+  h.setMode('chat');
+  h.setModePending();
+  h.setReady(false);
+  const describe = h.api.settings.describe;
+  const check = async (reason, policyReady) => {
+    await h.checkDsh();
+    const status = h.supervisorStatus();
+    assert.equal(status.dsh, false);
+    assert.equal(status.dshIssue, reason);
+    assert.equal(status.policyReady, policyReady);
+    assert.ok(!JSON.stringify(status).includes('private-detail'));
+  };
+  h.api.settings.describe = async () => { throw new Error('private-detail HTTP 401 ECONNREFUSED'); };
+  await check('settings', false);
+  h.api.settings.describe = describe;
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().policyReady, true);
+  assert.equal(h.supervisorStatus().dsh, true);
+  assert.ok(!Object.hasOwn(h.supervisorStatus(), 'dshIssue'));
+  for (const [error, reason] of [
+    [{ cause: { code: 'ECONNREFUSED' } }, 'refused'],
+    [{ name: 'TimeoutError' }, 'timeout'],
+    [{ cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }, 'timeout'],
+    [{ code: 'ETIMEDOUT' }, 'timeout'],
+    [{ status: 403 }, 'auth'],
+    [{ status: '401', code: 'private-detail' }, 'settings'],
+  ]) {
+    h.api.settings.describe = async () => { throw Object.assign(new Error('private-detail'), error); };
+    await check(reason, true);
+  }
+  h.api.settings.describe = async () => dshResult({ namespaces: [null] });
+  await check('mode', false);
+});
+
+test('DSH readiness: preserve structured final transport status without changing unrelated responses', async () => {
+  const client = new NodeApiClient('http://dsh.invalid', 1000, {});
+  const calls = [];
+  client._doFetchWithAuth = async (url, init, retry) => {
+    calls.push([url.pathname, init.method, retry]);
+    return { ok: false, status: 401 };
+  };
+  for (const method of ['settings.describe', 'agentPresets.list']) {
+    await assert.rejects(client.callUnary(method, {}), error => error.status === 401);
+  }
+  assert.deepEqual(calls, [['/api/settings/describe', 'POST', false], ['/api/agentPresets/list', 'POST', false]]);
+  const other = await client.doFetch(new URL('http://dsh.invalid/api/session/list'), { method: 'POST' });
+  assert.equal(other.status, 401);
+});
+
+test('DSH readiness: isolate preset failures, stale probes and recovery', async t => {
+  const { h } = await fixture(t);
+  h.setInnerLife(null);
+  h.setMode('chat');
+  const list = h.api.agentPresets.list;
+  h.api.agentPresets.list = async () => { throw Object.assign(new Error('private-detail'), { status: 401 }); };
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().dshIssue, 'auth');
+  assert.equal(h.supervisorStatus().policyReady, false);
+  h.api.agentPresets.list = async () => dshResult({ presets: [] });
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().dshIssue, 'presets');
+  h.api.agentPresets.list = async () => dshResult({ presets: [{ id: 'not-the-installed-preset' }] });
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().dshIssue, 'missing');
+  let fail;
+  const delayed = new Promise((_, reject) => { fail = reject; });
+  h.api.agentPresets.list = () => delayed;
+  const pending = h.checkDsh();
+  await new Promise(resolve => setImmediate(resolve));
+  h.api.agentPresets.list = list;
+  await h.checkDsh();
+  fail(Object.assign(new Error('private-detail'), { code: 'ETIMEDOUT' }));
+  await pending;
+  assert.equal(h.supervisorStatus().dsh, true);
+  assert.equal(h.supervisorStatus().policyReady, true);
+  assert.ok(!Object.hasOwn(h.supervisorStatus(), 'dshIssue'));
+});
+
+test('DSH readiness: owner can ask for today once policy is confirmed, but not before first verification', async t => {
+  const { h } = await fixture(t, {}, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setInnerLife(null);
+  h.setSnowlumaConnected(true);
+  h.setModePending();
+  h.setReady(false);
+  const offline = async () => { throw Object.assign(new Error('offline'), { cause: { code: 'ECONNREFUSED' } }); };
+  const ask = async message_id => {
+    const event = { user_id: 123, self_id: 999, message_id, time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text: '今日待办' } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+  };
+  h.api.settings.describe = offline;
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().policyReady, false);
+  await ask('before-policy');
+  assert.equal(h.calls.sent.length, 0);
+  assert.equal(h.getInbox().stats().unprocessed, 1);
+
+  h.api.settings.describe = async () => modeSnapshot('simulation');
+  await h.checkDsh();
+  await waitForReplay(h);
+  assert.equal(h.isDshReady(), true);
+  assert.equal(h.getInbox().stats().unprocessed, 0);
+  assert.equal(h.calls.sent.length, 1);
+  assert.match(h.calls.sent[0].text, /^今日待办/);
+
+  h.api.settings.describe = offline;
+  await h.checkDsh();
+  assert.equal(h.supervisorStatus().dsh, false);
+  assert.equal(h.supervisorStatus().dshIssue, 'refused');
+  assert.equal(h.supervisorStatus().policyReady, true);
+  await ask('after-policy');
+  await ask('after-policy');
+  assert.equal(h.calls.sent.length, 2);
+  assert.match(h.calls.sent[1].text, /^今日待办/);
+  assert.equal(h.getInbox().stats().unprocessed, 0);
+  assert.equal(h.calls.prompts.length, 0);
+});
 
 test('preset boot holds both queues and keeps the original session until a usable list arrives', async t => {
   const { h, key } = await fixture(t, {}, { config: { sendDelayMs: 1 } });
@@ -10576,6 +11211,116 @@ async function lifeNoticeFixture(t, extra = {}, { direct = false, files } = {}) 
   return { h, send, port, requestRoute, db: port.db, cfg: h.cfg.simulation.lifeButler, outbox: h.getOutbox() };
 }
 
+function manageLifePause(f) {
+  const options = { db: f.db, owner: () => 'owner:123', target: () => 'private:123',
+    allowed: () => true, now: () => Date.now() };
+  const api = createPauseWorkspace(options);
+  const rpc = body => api.execute('desk', body, Date.now() + 8000, () => true);
+  const code = rpc({ op: 'pauseConnect' }).code;
+  api.consent('授权主动通知 ' + code, Date.now()).committed();
+  return paused => {
+    const { revision } = rpc({ op: 'pauseRead' });
+    const result = rpc({ op: 'pauseSave', revision, turn: randomUUID().replaceAll('-', ''), paused });
+    assert.equal(result.outcome, paused ? 'saved' : 'deleted');
+  };
+}
+
+test('life delivery: pause blocks new pushes on both routes without minting an intent or changing feature grants', async t => {
+  for (const direct of [true, false]) {
+    const keys = ['github', 'calendarMorning', 'weeklyReview', 'rssDigest', 'paper'];
+    const f = await lifeNoticeFixture(t, { modules: Object.fromEntries(keys.map(k => [k, { enabled: true }])) }, { direct });
+    f.h.setSnowlumaConnected(true);
+    const change = manageLifePause(f);
+    change(true);
+    const kinds = ['life-brief-morning', 'life-brief-evening', ...keys.map(k => 'life-push-' + k)];
+    for (const kind of kinds) assert.equal((await f.send(kind, kind)).state, 'blocked');
+    assert.equal(f.db.get("SELECT COUNT(*) AS n FROM meta WHERE key GLOB 'life-direct:*'").n, 0);
+    assert.equal(f.db.get("SELECT COUNT(*) AS n FROM outbox WHERE kind='notice'").n, 0);
+    assert.equal(f.h.calls.sent.length, 0);
+    change(null);
+    f.cfg.digest.enabled = false;
+    assert.equal((await f.send('new')).state, 'blocked');
+    f.cfg.digest.enabled = true;
+    assert.equal((await f.send('new')).state, 'sent');
+    assert.equal((await f.send('new')).state, 'sent');
+    assert.equal(f.h.calls.sent.length, 1);
+    change(true);
+    assert.equal((await f.send('new')).state, 'sent');
+    assert.equal((await f.send('new', 'life-brief-morning', 'changed')).ok, false);
+    assert.equal(f.h.calls.sent.length, 1);
+  }
+});
+
+test('life delivery: a pause between parts preserves a confirmed prefix and never replays it', async t => {
+  for (const direct of [true, false]) {
+    const f = await lifeNoticeFixture(t, {}, { direct });
+    f.h.setSnowlumaConnected(true);
+    const change = manageLifePause(f);
+    const sent = f.h.calls.sent;
+    sent.push = function (...items) {
+      const n = Array.prototype.push.apply(this, items);
+      if (n === 1) change(true);
+      return n;
+    };
+    const send = () => f.send('long', 'life-brief-morning', 'a'.repeat(4005));
+    assert.equal((await send()).ok, false);
+    assert.equal(sent.length, 1);
+    change(null);
+    if (direct) {
+      assert.equal((await send()).state, 'uncertain');
+      assert.equal(sent.length, 1);
+    } else {
+      const tail = f.outbox.list().find(row => row.state === 'pending');
+      assert.equal(tail.attempts, 0);
+      f.outbox.now = () => tail.nextAttemptAt + 1;
+      await f.outbox.drain();
+      assert.equal(sent.length, 2);
+      assert.ok(f.outbox.list().every(row => row.state === 'sent'));
+      assert.equal((await send()).state, 'sent');
+      assert.equal(sent.length, 2);
+    }
+  }
+});
+
+test('life delivery: stored content delayed before enqueue keeps its original day across restart and resume', async t => {
+  const f = await lifeNoticeFixture(t);
+  const issuedAt = new Date().setHours(-1, 30, 0, 0);
+  const opts = { issuedAt, kind: 'life-brief-morning', noticeId: 'yesterday', channel: 'owner-private' };
+  assert.equal((await f.port.notify('z'.repeat(4005), opts)).state, 'pending');
+  assert.ok(f.outbox.list().every(row => row.payload.lifeIssuedAt === issuedAt));
+  await f.send('fresh');
+  manageLifePause(f)(true);
+  assert.equal((await f.send('fresh')).state, 'pending');
+  const restored = await lifeNoticeFixture(t, {}, { files: copyLifeSnapshot(f) });
+  restored.h.setSnowlumaConnected(true);
+  await restored.outbox.drain();
+  assert.equal(restored.h.calls.sent.length, 0);
+  assert.ok(restored.outbox.list().every(row => row.state === 'pending' && row.attempts === 0));
+  manageLifePause(restored)(null);
+  const after = Date.now() + 62000;
+  restored.outbox.now = () => after;
+  await restored.outbox.drain();
+  assert.equal(restored.h.calls.sent.length, 1);
+  assert.equal(restored.h.calls.sent[0].text, 'sample fresh');
+  assert.equal((await restored.port.notify('x', { ...opts, noticeId: 'late' })).state, 'blocked');
+  assert.equal((await restored.port.notify('x', { ...opts, noticeId: 'future', issuedAt: Date.now() + 30000 })).state, 'blocked');
+  assert.equal(restored.h.calls.sent.length, 1);
+});
+
+test('life delivery: damaged pause does not allow new or queued delivery', async t => {
+  for (const direct of [true, false]) {
+    const f = await lifeNoticeFixture(t, {}, { direct });
+    if (!direct) await f.send('held');
+    manageLifePause(f)(true);
+    const changed = f.db.run("DELETE FROM meta WHERE key GLOB 'whale-pause:*'");
+    assert.equal(changed.changes, 1);
+    f.h.setSnowlumaConnected(true);
+    assert.equal((await f.send('new')).state, 'blocked');
+    if (!direct) await f.outbox.drain();
+    assert.equal(f.h.calls.sent.length, 0);
+  }
+});
+
 test('life delivery: queued messages obey current owner and switch policy before actual delivery', async t => {
   for (const mode of ['owner', 'module', 'digest', 'main']) {
     const { h, send, cfg, outbox } = await lifeNoticeFixture(t);
@@ -10903,7 +11648,9 @@ test('life delivery: the real brief handler distinguishes an offline batch from 
 });
 
 test('notice window: feature settings, durable jobs and outbox release follow one live configuration', async t => {
-  let now = Date.now();
+  // Keep the simulated two-minute window within one local date and behind
+  // the bridge's wall clock. A future issuance must not authorize a send.
+  let now = new Date().setHours(-12, 0, 0, 0);
   let source = 0;
   let current;
   let started;
@@ -11064,7 +11811,7 @@ test('job settlement: console, disabled queue and offline snapshot count results
   assert.match(nodes.relMeta.textContent, /任务结果待补写 1 项.*自动补写暂停/);
   assert.equal(nodes.relMeta.className, 'meta err');
   const doctor = fs.readFileSync(new URL('../tools/healthcheck.mjs', import.meta.url), 'utf8');
-  const diagnostic = doctor.match(/if \(pendingSettlements\) \{[\s\S]*?\n      \}/)?.[0];
+  const diagnostic = doctor.match(/if \(pendingSettlements\) \{[\s\S]*?\n {6,10}\}/)?.[0];
   assert.ok(diagnostic);
   let level;
   Function('pendingSettlements', 'cfg', 'add', diagnostic)(1, { storage: { jobsEnabled: false } },
@@ -11079,7 +11826,7 @@ test('job settlement: console, disabled queue and offline snapshot count results
   await render();
   assert.match(nodes.relMeta.textContent, /任务结果记录异常 1 项/);
   assert.equal(nodes.relMeta.className, 'meta err');
-  const invalid = doctor.match(/if \(invalidSettlements \|\| stoppedSettlements\) \{[\s\S]*?\n      \}/)?.[0];
+  const invalid = doctor.match(/if \(invalidSettlements \|\| stoppedSettlements\) \{[\s\S]*?\n {6,10}\}/)?.[0];
   assert.ok(invalid);
   Function('invalidSettlements', 'stoppedSettlements', 'add', invalid)(1, 0,
     (_, status, title) => { level = status; assert.match(title, /任务结果记录异常/); });
@@ -12106,4 +12853,2198 @@ test('reset commit: guarded restart must finish a retained reset before releasin
   const restored = await fixture(t, {}, { files: savedDeliveryFiles(h) });
   assert.equal(restored.st.unread.length, 0);
   assert.equal(restored.h.getOutbox().stats().pending, 0);
+});
+
+test('owner delegation: recorded private QQ event reaches the scheduler exactly once without a model prompt', async t => {
+  const { h } = await fixture(t, {}, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setSnowlumaConnected(true);
+  const event = {
+    user_id: 123, self_id: 999, message_id: 'fixture-delegation-1', time: Math.floor(Date.now() / 1000),
+    message: [{ type: 'text', data: { text: '委托 15分钟后 查看项目' } }],
+  };
+  for (let i = 0; i < 2; i++) {
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+  }
+  const jobs = h.getJobQueue().listByDedupePrefix('commitment:');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].type, 'commitment.check');
+  assert.equal(jobs[0].payload.commitment.target_session, 'private:123');
+  assert.equal(h.calls.prompts.length, 0);
+  assert.equal(h.calls.sent.length, 1);
+  assert.match(h.calls.sent[0].text, /已记下/);
+  assert.equal(h.supervisorStatus().delegations.active, 1);
+});
+
+test('slots bridge: owner QQ and authorized task view agree across reminders, partial ICS and revocation', async t => {
+  const now = +new Date(2026, 10, 2, 8, 30);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  let fetches = 0;
+  const icsDate = t => new Date(t).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+  let calendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-one',
+    'DTSTART:' + icsDate(now + 1800000), 'DTEND:' + icsDate(now + 5400000), 'SUMMARY:PRIVATE TITLE',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const life = {
+    enabled: true, adapters: { 'calendar-ics': { enabled: true, url: 'https://cal.example.com/sample.ics' } },
+    quietHours: { enabled: false },
+  };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started;
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, clock: { now: () => now }, resolve: async () => ['93.184.216.34'],
+        fetchImpl: async () => { fetches++; return new Response(calendar, { headers: { 'content-type': 'text/calendar' } }); },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.ok(instance?.started);
+  const adapter = instance.adapters.find(a => a.id === 'calendar-ics');
+  assert.equal(adapter.enabled, true);
+  await instance.syncAdapter('calendar-ics');
+  assert.ok(instance.pipeline.calendarBusy(adapter.config.url)?.coverage);
+  const bridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-routes-'));
+  t.after(() => fs.rmSync(bridgeRoot, { recursive: true, force: true }));
+  const dir = path.join(bridgeRoot, 'state');
+  fs.mkdirSync(dir);
+  const pid = 4321;
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), String(pid));
+  h.setSnowlumaConnected(true);
+  const poll = createSupervisorPoll({ dir, guarded: false, pid, instance: randomUUID(),
+    status: () => h.taskSupervisorStatus(dir, () => true),
+    log: () => assert.fail('Unexpected polling error in isolated state'),
+  });
+  let call;
+  applyTaskHost({ connection: { rpc: { handle: (_, fn) => { call = fn; } } } }, { bridgeRoot });
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const invoke = async request => {
+    poll();
+    const response = call('tasks', { view: 'b'.repeat(32), request }, new AbortController().signal, peer);
+    poll();
+    return response;
+  };
+  let seq = 0;
+  const send = async text => {
+    const event = {
+      user_id: 123, self_id: 999, message_id: 'ws-owner-' + (++seq), time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }],
+    };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  };
+  const request = { op: 'slots', day: 'today', minutes: 30 };
+  assert.equal((await invoke(request)).error.code, 'denied');
+  assert.match(await send('委托 今天 10:15 整理材料'), /已记下/);
+  const link = await invoke({ op: 'connect' });
+  assert.equal(link.value?.state, 'pending');
+  assert.match(await send('授权任务台 ' + link.value.code), /已授权/);
+  const list = await invoke({ op: 'list', page: 0 });
+  assert.equal(list.value?.total, 1);
+  const jobs = () => h.getJobQueue().listByDedupePrefix('commitment:');
+  const before = fetches;
+  const reply = await send('帮我找今天 30 分钟空档');
+  assert.match(reply, /10:30–11:00/);
+  const { slots } = (await invoke(request)).value;
+  assert.equal(slots.state, 'ready');
+  assert.equal(slots.rows.length, 3);
+  assert.equal(slots.rows[0].start, '10:30');
+  for (const item of slots.rows) assert.ok(reply.includes(item.start + '–' + item.end));
+  assert.doesNotMatch(reply + JSON.stringify(slots), /私人|PRIVATE|整理材料|example\.com|fixture-one|revision|private:123/);
+  assert.equal(fetches, before);
+  const tomorrow = { op: 'tomorrow' };
+  const plan = (await invoke(tomorrow)).value.tomorrow;
+  assert.equal(plan.state, 'ready');
+  assert.equal(plan.total, 0);
+  const tomorrowReply = await send('明日安排');
+  assert.ok(tomorrowReply.includes(plan.date));
+  assert.doesNotMatch(tomorrowReply + JSON.stringify(plan), /PRIVATE|整理材料|example\.com|fixture-one|revision|private:123/);
+  assert.equal(fetches, before);
+  assert.equal(jobs().length, 1);
+  const config = h.cfg.simulation.lifeButler;
+  const activeAdapter = h.cfg.simulation.life.adapters['calendar-ics'];
+  const previous = activeAdapter.timezone;
+  activeAdapter.timezone = previous === 'UTC' ? 'Asia/Shanghai' : 'UTC';
+  assert.equal((await invoke(request)).value.slots.state, 'unavailable');
+  activeAdapter.timezone = previous;
+  assert.match(await send('今天有一小时空闲时间吗？'), /无法核对/);
+  await instance.pipeline.syncAdapter(adapter, { reason: 'test' });
+  assert.equal((await invoke(request)).value.slots.state, 'ready');
+  config.enabled = false;
+  assert.equal((await invoke(tomorrow)).value.tomorrow.state, 'no_calendar');
+  assert.equal((await invoke(request)).value.slots.state, 'unavailable');
+  config.enabled = true;
+  assert.equal((await invoke(request)).value.slots.state, 'unavailable', 'reactivating a source needs a new sync');
+  calendar = calendar.replace('END:VEVENT', 'RRULE:FREQ=MONTHLY\r\nEND:VEVENT');
+  await instance.pipeline.syncAdapter(adapter, { reason: 'test' });
+  assert.equal((await invoke(request)).value.slots.state, 'unavailable');
+  config.enabled = false;
+  assert.match(await send('帮我找明天 30 分钟空档'), /无法核对/);
+  await send('撤销任务台');
+  assert.equal((await invoke(tomorrow)).value.state, 'denied');
+  assert.equal((await invoke(request)).error.code, 'denied');
+  assert.equal(jobs().length, 1);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner agenda: fixture ICS sync and real QQ command handling agree on overlaps and revocation', async t => {
+  const now = Date.now();
+  const icsDate = t => new Date(t).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+  const calendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-one',
+    'DTSTART:' + icsDate(now), 'DTEND:' + icsDate(now + 3600000), 'SUMMARY:PRIVATE TITLE',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const life = {
+    enabled: true, adapters: { 'calendar-ics': { enabled: true, url: 'https://cal.example.com/sample.ics' } },
+    quietHours: { enabled: false },
+  };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started;
+  const { h } = await fixture(t, {
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, clock: { now: () => now }, resolve: async () => ['93.184.216.34'],
+        fetchImpl: async () => new Response(calendar, { headers: { 'content-type': 'text/calendar' } }),
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.ok(instance?.started);
+  const adapter = instance.adapters.find(a => a.id === 'calendar-ics');
+  assert.equal(adapter.enabled, true);
+  await instance.pipeline.syncAdapter(adapter, { reason: 'test' });
+  h.setSnowlumaConnected(true);
+  let seq = 0;
+  const send = async text => {
+    const event = {
+      user_id: 123, self_id: 999, message_id: 'agenda-' + (++seq), time: Math.floor(now / 1000),
+      message: [{ type: 'text', data: { text } }],
+    };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  };
+  assert.match(await send('委托 15分钟后 整理材料'), /已记下/);
+  const day = new Date(now + 900000).getDate() === new Date(now).getDate() ? '今天' : '明天';
+  const result = await send(day + '日程');
+  assert.match(result, /提醒时间重叠 1 项/);
+  assert.doesNotMatch(result, /PRIVATE|example\.com|整理材料/);
+  h.cfg.simulation.lifeButler.enabled = false;
+  assert.match(await send(day + '日程'), /没有可核对/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner reading: fixture arXiv sync, delivered list, local bibliography and single scheduled reminder', async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const xml = '<feed>' + [1, 2].map(i => '<entry><title>Paper ' + i + '</title><id>https://arxiv.org/abs/2610.1111' +
+    i + 'v1</id><published>' + new Date(now - 1000 * i).toISOString() + '</published></entry>').join('') + '</feed>';
+  const life = { enabled: true, modules: { paper: { enabled: true, source: 'arxiv', topics: ['cs.AI'] } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started, failed = false;
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, clock: { now: () => now }, resolve: async () => ['93.184.216.34'],
+        summarizer: null,
+        fetchImpl: async () => {
+          if (failed) throw new Error('feed offline');
+          return new Response(xml, { headers: { 'content-type': 'application/atom+xml' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.ok(instance?.started);
+  const adapter = instance.adapters.find(a => a.id === 'paper');
+  assert.equal(adapter.enabled, true);
+  const sync = preview => instance.pipeline.syncAdapter(adapter, { reason: 'test', preview });
+  await sync(true);
+  assert.equal(instance.pipeline.paperSelection(), null);
+  await sync(false);
+  assert.equal(instance.pipeline.paperSelection().items.length, 2);
+  h.setSnowlumaConnected(true);
+  let seq = 0;
+  const send = async text => {
+    const event = {
+      user_id: 123, self_id: 999, message_id: 'reading-' + (++seq), time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }],
+    };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  };
+  assert.match(await send('今日论文'), /2\. Paper 2/);
+  t.mock.timers.tick(2100);
+  assert.match(await send('第二篇放进文献库，明天 18:00 提醒我复现'), /已安排提醒/);
+  assert.match(await send('我的文献库'), /arxiv\.org\/abs\/2610\.11112/);
+  assert.equal(h.getJobQueue().listByDedupePrefix('commitment:').length, 1);
+  const paperConfig = h.cfg.simulation.lifeButler.modules.paper;
+  paperConfig.enabled = false;
+  assert.match(await send('今日论文'), /等待本次启动后的有效同步/);
+  paperConfig.enabled = true;
+  assert.equal(instance.pipeline.paperSelection(), null);
+  failed = true;
+  await assert.rejects(sync(false));
+  assert.equal(instance.pipeline.paperSelection(), null);
+  assert.match(await send('今日论文'), /等待本次启动后的有效同步/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('DSH model catalog: current endpoint, legacy fallbacks and no retry across denied requests', async t => {
+  const { h, requestRoute } = await fixture(t);
+  h.cfg.dsh.provider = 'fixture-catalog';
+  h.cfg.dsh.model = 'fixture-model';
+  const value = { groups: [{ id: 'fixture-catalog', models: [{ id: 'fixture-model',
+    reasoning: { efforts: [{ id: 'high', name: 'fixture-high' }, { id: 'other', name: 'unsupported' }],
+      defaultEffort: 'high' } }] }] };
+  const read = async () => (await requestRoute('/api/dsh/model', {}, null, null, true, 'GET')).result;
+  const methods = ['models.catalog', 'session.modelCatalog', 'session.models'];
+  for (const current of methods) {
+    const calls = [];
+    h.api.callUnary = async (method, args) => {
+      calls.push(method);
+      assert.equal(Object.keys(args).length, 0);
+      if (method === current) return { result: { ok: true, value } };
+      if (method === 'models.catalog') return { result: { ok: false, error: { code: 'method-not-found' } } };
+      throw new Error('transport failure for /api/session/modelCatalog: HTTP 404');
+    };
+    const row = await read();
+    assert.deepEqual(calls, methods.slice(0, methods.indexOf(current) + 1));
+    assert.equal(row.catalogSource, 'dsh');
+    assert.deepEqual(row.options, ['high']);
+    assert.equal(row.providerDefault, 'high');
+    assert.equal(row.labels.high.name, 'fixture-high');
+    assert.equal(row.labels.other, undefined);
+  }
+  for (const reason of ['forbidden', 'timeout', '401', 'HTTP 503']) {
+    const calls = [];
+    h.api.callUnary = async method => {
+      calls.push(method);
+      if (reason === 'forbidden') return { result: { ok: false, error: { code: reason } } };
+      throw new Error(reason);
+    };
+    assert.equal((await read()).catalogSource, 'fallback');
+    assert.deepEqual(calls, ['models.catalog']);
+  }
+});
+
+test('owner workspace: bridge intake and supervisor serve the same task over a disposable encrypted mailbox', async t => {
+  const { h } = await fixture(t, {}, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  const bridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-routes-'));
+  t.after(() => fs.rmSync(bridgeRoot, { recursive: true, force: true }));
+  const dir = path.join(bridgeRoot, 'state');
+  fs.mkdirSync(dir);
+  const pid = 4321;
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), String(pid));
+  h.setSnowlumaConnected(true);
+  const poll = createSupervisorPoll({ dir, guarded: false, pid, instance: randomUUID(),
+    status: () => h.taskSupervisorStatus(dir, () => true),
+    log: () => assert.fail('Unexpected polling error in isolated state'),
+  });
+  let call;
+  applyTaskHost({ connection: { rpc: { handle: (_, fn) => { call = fn; } } } }, { bridgeRoot });
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const invoke = async request => {
+    poll();
+    const response = call('tasks', { view: 'b'.repeat(32), request }, new AbortController().signal, peer);
+    poll();
+    return response;
+  };
+  let seq = 0;
+  const send = async text => {
+    const event = {
+      user_id: 123, self_id: 999, message_id: 'ws-owner-' + (++seq), time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }],
+    };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  };
+  assert.match(await send('委托 25分钟后 阅读论文'), /已记下/);
+  const link = await invoke({ op: 'connect' });
+  assert.equal(link.value?.state, 'pending');
+  assert.match(await send('授权任务台 ' + link.value.code), /已授权/);
+  const list = await invoke({ op: 'list', page: 0 });
+  assert.equal(list.value?.total, 1);
+  const [task] = list.value.items;
+  assert.equal(task.goal, '阅读论文');
+  const cancelled = await invoke({ op: 'cancel', page: 0, id: task.id, revision: task.revision });
+  assert.equal(cancelled.value?.result, 'saved');
+  assert.match(await send('查询委托 ' + task.id), /已取消/);
+  const heartbeat = fs.readFileSync(path.join(dir, 'runtime-health.json'), 'utf8');
+  assert.doesNotMatch(heartbeat, /阅读论文|owner:|private:/);
+  assert.equal(JSON.parse(heartbeat).delegations.active, 0);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner workspace: feature inventory, QQ approval, durable switch, schedule and revocation without task access', async t => {
+  const life = { enabled: true, modules: { paper: { enabled: false, topics: ['fixture.omit'] },
+    github: { enabled: false, repos: ['fixture/omit'] } } };
+  const social = { commitments: { enabled: false }, reminders: { enabled: false }, nightQuiet: { enabled: false } };
+  const { h } = await fixture(t, {}, { config: { simulation: { ...social, lifeButler: life } } });
+  const bridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-routes-'));
+  t.after(() => fs.rmSync(bridgeRoot, { recursive: true, force: true }));
+  const dir = path.join(bridgeRoot, 'state');
+  fs.mkdirSync(dir);
+  const pid = 4321;
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), String(pid));
+  h.setSnowlumaConnected(true);
+  const poll = createSupervisorPoll({ dir, guarded: false, pid, instance: randomUUID(),
+    status: () => h.taskSupervisorStatus(dir, () => true),
+    log: () => assert.fail('Unexpected polling error in isolated state'),
+  });
+  let call;
+  applyTaskHost({ connection: { rpc: { handle: (_, fn) => { call = fn; } } } }, { bridgeRoot });
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const invoke = async request => {
+    poll();
+    const response = call('tasks', { view: 'b'.repeat(32), request }, new AbortController().signal, peer);
+    poll();
+    return response;
+  };
+  let seq = 0;
+  const send = async text => {
+    const event = {
+      user_id: 123, self_id: 999, message_id: 'ws-owner-' + (++seq), time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }],
+    };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  };
+  const config = path.join(h.temp, 'config.json');
+  const disk = () => JSON.parse(fs.readFileSync(config, 'utf8'));
+  const before = disk();
+  const enabled = cfg => cfg.simulation.lifeButler.modules.paper.enabled;
+  const read = async () => (await invoke({ op: 'appRead' })).value.apps;
+  assert.equal((await invoke({ op: 'connect' })).error.code, 'unavailable');
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  const link = await invoke({ op: 'appConnect' });
+  assert.equal(link.value?.state, 'pending');
+  assert.match(await send('授权应用台 ' + link.value.code), /查看功能开关/);
+  const apps = await read();
+  assert.equal(apps.master, true);
+  assert.equal(apps.rows.length, 5);
+  assert.ok(apps.boards.length > 1);
+  assert.doesNotMatch(JSON.stringify(apps), /fixture|ownerQQ|private:|group:|token|adapter|url/i);
+  assert.equal(apps.rows.find(r => r.id === 'paper').enabled, false);
+  const change = (revision, enabled) => invoke({ op: 'appPrepare', revision, id: 'paper', enabled });
+  const order = (await change(apps.revision, true)).value.apps.review;
+  assert.match(order.command, /^确认开关 开启 论文推送 [a-f0-9]{12}$/);
+  const save = ticket => invoke({ op: 'appApply', ticket });
+  assert.equal((await save(order.ticket)).value.result, 'waiting');
+  assert.match(await send(order.command.replace('开启', '关闭')), /没有匹配/);
+  assert.equal((await read()).review.approved, false);
+  assert.match(await send(order.command), /已同意开启/);
+  assert.deepEqual(disk(), before, 'approval is not a write');
+  const committed = await save(order.ticket);
+  assert.equal(committed.value.result, 'saved');
+  assert.equal(enabled(h.cfg), true);
+  const expected = structuredClone(before);
+  expected.simulation.lifeButler.modules.paper.enabled = true;
+  assert.deepEqual(disk(), expected);
+  assert.ok(fs.readdirSync(h.temp).some(f => f.includes('workspace') && f !== 'config.json'));
+  assert.equal((await save(order.ticket)).value.result, 'changed');
+  const running = await read();
+  const paper = running.rows.find(r => r.id === 'paper');
+  assert.equal(paper.status, 'loaded');
+  assert.equal(paper.lastSuccess, null);
+  assert.ok(paper.next > 0);
+  const db = h.getTestDatabase();
+  const changes = () => Number(db.get('SELECT total_changes() AS count').count);
+  const start = changes();
+  await read();
+  assert.equal(changes(), start, 'read-only inventory must not initialize health or touch queues');
+  db.run("UPDATE life_sync_state SET state='disabled',last_error='sensitive',cursor='sensitive' WHERE adapter='paper'");
+  const expired = await read();
+  assert.equal(expired.rows.find(r => r.id === 'paper').status, 'auth');
+  assert.doesNotMatch(JSON.stringify(expired), /sensitive/);
+  db.run("UPDATE life_sync_state SET state='ok' WHERE adapter='paper'");
+  db.run("UPDATE jobs SET state='cancelled' WHERE type='life.push' AND state='pending'");
+  const unscheduled = (await read()).rows.find(r => r.id === 'paper');
+  assert.equal(unscheduled.status, 'unqueued');
+  assert.equal(unscheduled.next, null);
+  const off = (await change(running.revision, false)).value.apps.review;
+  assert.match(await send(off.command), /已同意关闭/);
+  assert.equal((await save(off.ticket)).value.result, 'saved');
+  assert.deepEqual(disk(), before);
+  assert.equal((await read()).rows.find(r => r.id === 'paper').status, 'off');
+  const again = (await change((await read()).revision, true)).value.apps.review;
+  assert.match(await send(again.command), /已同意开启/);
+  assert.match(await send('撤销应用台'), /已撤销/);
+  assert.equal((await save(again.ticket)).value.state, 'denied');
+  assert.deepEqual(disk(), before);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'runtime-health.json'), 'utf8'), /fixture|论文推送|确认开关|授权应用台/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+async function approvalFixture(t, { bound = true, dispatchRoute = false, receipt = 'ok', onDispatch, dropConfig = false, proposalHooks = {} } = {}) {
+  // The transport never opens a socket. Only the round-trip test issues
+  // a real config change, against its own isolated bridge and temporary file.
+  let router;
+  let blocked = false, sends = 0, admissions = 0, ignored = false, h;
+  const route = '/api/simulation/owner-config';
+  const owner = 'private:123';
+  const body = { key: owner, action: 'set', configKey: 'qzone.minGapMinutes', value: 125, confirm: true };
+  const http = {
+    createServer(handle) {
+      router = handle;
+      return { listen(_port, _host, ready) { if (bound) ready(); }, on() {}, address: () => ({ port: 8181 }) };
+    },
+    request(options, reply) {
+      sends++;
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      req.end = data => {
+        void (async () => {
+          if (dispatchRoute) {
+            onDispatch?.(h);
+            const request = Object.assign(Readable.from([data]), { method: 'POST', url: options.path, headers: options.headers });
+            let status;
+            await router(request, {
+              writeHead(code) { status = code; },
+              end(payload) {
+                const response = new EventEmitter();
+                response.statusCode = status;
+                reply(response);
+                response.emit('data', Buffer.from(payload));
+                response.emit('end');
+              },
+            });
+            return;
+          }
+          const value = JSON.parse(data.toString('utf8'));
+          const call = () => h.ownerHighRiskGuard(options.path, value, { headers: options.headers });
+          if (receipt === 'unadmitted') {
+            const response = new EventEmitter();
+            response.statusCode = 200;
+            reply(response);
+            response.emit('data', Buffer.from('{"ok":true}'));
+            response.emit('end');
+            return;
+          }
+          const result = await call();
+          if (result.ok) admissions++;
+          if ((await call()).ok) admissions++;
+          const response = new EventEmitter();
+          response.statusCode = result.ok ? 200 : (result.status || 403);
+          reply(response);
+          if (receipt === 'aborted') {
+            response.emit('aborted');
+            response.emit('error', new Error('simulated abort'));
+            return;
+          }
+          if (receipt === 'timeout') { req.emit('error', new Error('simulated timeout')); return; }
+          const payload = receipt === 'empty' ? '{}' : receipt === 'malformed' ? '{' :
+            JSON.stringify({ ok: result.ok && receipt !== 'negative' });
+          response.emit('data', Buffer.from(payload));
+          response.emit('end');
+        })().catch(error => req.emit('error', error));
+      };
+      return req;
+    },
+  };
+  const result = await fixture(t, {
+    http,
+    ...proposalHooks,
+    coreAtomicWriteJson(file, value, options) {
+      if (dropConfig && path.basename(file) === 'config.json') return;
+      if (path.basename(file) === 'pending-actions.json') {
+        if (blocked) throw new Error('simulated storage failure');
+        if (ignored) return;
+      }
+      return atomicWriteJson(file, value, options);
+    },
+  }, { config: { simulation: { controlTiers: { enabled: true, requireConfirmForHighRisk: true } } } });
+  h = result.h;
+  h.setSnowlumaConnected(true);
+  const filename = path.join(h.temp, 'state', 'pending-actions.json');
+  return {
+    h, route, owner, body, filename,
+    disk() { return JSON.parse(fs.readFileSync(filename, 'utf8')); },
+    propose: () => h.ownerHighRiskGuard(route, body, { headers: {} }),
+    block() { blocked = true; }, ignore() { ignored = true; },
+    get sends() { return sends; }, get admissions() { return admissions; },
+  };
+}
+
+test('owner approval: failing to store a proposal never publishes a confirmation or leaves a usable record', async t => {
+  const f = await approvalFixture(t);
+  f.block();
+  const result = await f.propose();
+  assert.equal(result.status, 503);
+  assert.equal(f.h.pendingActionsNow().length, 0);
+  assert.equal(f.h.calls.sent.length, 0);
+  assert.equal(f.sends, 0);
+});
+
+test('owner approval: the durable claim precedes any replay even if the writer fails silently', async t => {
+  for (const fail of ['block', 'ignore']) {
+    const f = await approvalFixture(t);
+    const response = await f.propose();
+    assert.equal(response.payload?.needsConfirm, true);
+    const [row] = f.disk();
+    assert.equal(row.status, 'pending');
+    f[fail]();
+    const result = await f.h.confirmPendingActionByCode(row.code, f.owner);
+    assert.equal(f.admissions, 0);
+    assert.equal(f.sends, 0);
+    assert.equal(result.ok, false);
+    assert.equal(f.disk()[0].status, 'pending');
+  }
+});
+
+test('owner approval: unavailable local transport never consumes a confirmation', async t => {
+  const f = await approvalFixture(t, { bound: false });
+  await f.propose();
+  const [row] = f.disk();
+  const result = await f.h.confirmPendingActionByCode(row.code, f.owner);
+  assert.equal(result.ok, false);
+  assert.equal(f.disk()[0].status, 'pending');
+  assert.equal(f.h.pendingActionsNow()[0].status, 'pending');
+  assert.equal(f.sends, 0);
+});
+
+test('owner approval: only the original private owner can consume a decision once', async t => {
+  const f = await approvalFixture(t);
+  await f.propose();
+  const [row] = f.disk();
+  assert.equal((await f.h.confirmPendingActionByCode(row.code, 'group:456')).ok, false);
+  assert.equal(f.sends, 0);
+  const results = await Promise.all([0, 1].map(() => f.h.confirmPendingActionByCode(row.code, f.owner)));
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(f.sends, 1);
+  assert.equal(f.admissions, 1);
+  assert.equal(f.disk().find(r => r.id === row.id)?.status, 'used');
+});
+
+test('owner approval: raw private text → original config handler → one write, no dispatch for group or quoted text', async t => {
+  const f = await approvalFixture(t, { dispatchRoute: true });
+  const before = fs.readFileSync(path.join(f.h.temp, 'config.json'), 'utf8');
+  const response = await f.propose();
+  const code = response.payload.code;
+  let seq = 0;
+  const send = async (kind, quoted) => {
+    const text = '/确认 ' + code;
+    const message = [{ type: 'text', data: { text } }];
+    if (quoted) message.unshift({ type: 'reply', data: { id: 'test-reply' } });
+    const event = { user_id: 123, self_id: 999, group_id: kind === 'group' ? 456 : undefined,
+      message, raw_message: text, message_id: ++seq, time: Math.floor(Date.now() / 1000) };
+    const id = kind === 'group' ? 456 : 123;
+    await f.h.processInbound(kind, id, event, f.h.recordInbound(kind, id, event));
+  };
+  await send('group', false);
+  await send('private', true);
+  assert.equal(f.sends, 0);
+  assert.equal(fs.readFileSync(path.join(f.h.temp, 'config.json'), 'utf8'), before);
+  assert.equal(f.disk()[0].status, 'pending');
+  await send('private', false);
+  assert.equal(f.sends, 1);
+  assert.match(f.h.calls.sent.at(-1).text, /已执行/);
+  assert.equal(f.h.cfg.simulation.innerLife.qzone.minGapMs, 125 * 60000);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.h.temp, 'config.json'), 'utf8')).simulation.innerLife.qzone.minGapMs, 125 * 60000);
+  assert.equal(f.disk()[0].status, 'used');
+  assert.equal(f.disk()[0].body, undefined);
+  await send('private', false);
+  assert.equal(f.sends, 1);
+  assert.equal(f.h.calls.prompts.length, 0);
+});
+
+test('owner approval: changed storage, switched owner and ambiguous codes cannot execute an old decision', async t => {
+  const changed = await approvalFixture(t);
+  await changed.propose();
+  const [rec] = changed.disk();
+  const external = { ...rec, body: { ...rec.body, value: 20 } };
+  fs.writeFileSync(changed.filename, JSON.stringify([external]));
+  assert.equal((await changed.h.confirmPendingActionByCode(rec.code, changed.owner)).ok, false);
+  assert.deepEqual(changed.disk(), [external]);
+  assert.equal(changed.sends, 0);
+  const switched = await approvalFixture(t);
+  await switched.propose();
+  const [prev] = switched.disk();
+  switched.h.cfg.ownerQQ = '456';
+  assert.equal((await switched.h.confirmPendingActionByCode(prev.code, 'private:456')).ok, false);
+  assert.equal(switched.sends, 0);
+  const duplicate = await approvalFixture(t);
+  await duplicate.propose();
+  const [item] = duplicate.disk();
+  duplicate.h.pendingActionsNow().push({ ...item, id: '0'.repeat(18) });
+  assert.equal((await duplicate.h.confirmPendingActionByCode(item.code, duplicate.owner)).ok, false);
+  assert.equal(duplicate.sends, 0);
+});
+
+test('owner approval: after restart, a spent or interrupted approval cannot be reused', async t => {
+  const f = await approvalFixture(t);
+  await f.propose();
+  const [rec] = f.disk();
+  assert.equal((await f.h.confirmPendingActionByCode(rec.code, f.owner)).ok, true);
+  const restored = await approvalFixture(t);
+  fs.writeFileSync(restored.filename, JSON.stringify(f.disk()));
+  assert.equal((await restored.h.confirmPendingActionByCode(rec.code, restored.owner)).ok, false);
+  assert.equal(restored.sends, 0);
+  const interrupted = await approvalFixture(t);
+  fs.writeFileSync(interrupted.filename, JSON.stringify([{ ...rec, status: 'approved' }]));
+  const guard = (body, headers) => interrupted.h.ownerHighRiskGuard(interrupted.route, body, { headers });
+  assert.equal((await guard(interrupted.body, { 'x-owner-confirm-id': rec.id })).ok, false);
+  assert.equal((await guard({ ...interrupted.body, confirmCode: rec.code }, {})).ok, false);
+  assert.equal((await interrupted.h.confirmPendingActionByCode(rec.code, interrupted.owner)).ok, false);
+  assert.equal(interrupted.sends, 0);
+});
+
+test('owner approval: duplicate proposals reuse a durable decision only while the original remains intact', async t => {
+  const f = await approvalFixture(t);
+  const response = await f.propose();
+  const retry = await f.propose();
+  assert.equal(retry.payload.reused, true);
+  assert.equal(retry.payload.actionId, response.payload.actionId);
+  assert.equal(retry.payload.code, response.payload.code);
+  assert.equal(retry.payload.expiresAt, response.payload.expiresAt);
+  assert.equal(f.disk().length, 1);
+  const n = f.h.calls.sent.length;
+  fs.writeFileSync(f.filename, '[]');
+  assert.equal((await f.propose()).status, 503);
+  assert.equal(f.h.calls.sent.length, n);
+  assert.equal((await f.h.confirmPendingActionByCode(response.payload.code, f.owner)).ok, false);
+  assert.equal(f.sends, 0);
+  assert.deepEqual(f.disk(), []);
+  const altered = await approvalFixture(t);
+  const original = await altered.propose();
+  altered.h.pendingActionsNow()[0].summary = 'other action';
+  assert.equal((await altered.h.confirmPendingActionByCode(original.payload.code, altered.owner)).ok, false);
+  assert.equal(altered.sends, 0);
+});
+
+test('owner approval: a negative or incomplete receipt never reports success or opens a second attempt', async t => {
+  for (const receipt of ['negative', 'empty', 'aborted', 'malformed', 'timeout', 'unadmitted']) {
+    const f = await approvalFixture(t, { receipt });
+    const { payload } = await f.propose();
+    const result = await f.h.confirmPendingActionByCode(payload.code, f.owner);
+    assert.equal(result.ok, false, receipt);
+    assert.match(result.error, receipt === 'negative' ? /未成功/ : /未核实执行结果/);
+    assert.equal(f.disk()[0].status, 'used');
+    assert.equal((await f.h.confirmPendingActionByCode(payload.code, f.owner)).ok, false);
+    assert.equal(f.sends, 1);
+    assert.equal(f.admissions, receipt === 'unadmitted' ? 0 : 1);
+  }
+});
+
+test('owner approval: an older confirmation cannot overwrite a newer config, even after consuming the code', async t => {
+  for (const when of ['before', 'on-dispatch']) {
+    const change = h => {
+      const file = path.join(h.temp, 'config.json');
+      const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+      current.simulation ??= {};
+      current.simulation.innerLife ??= {};
+      current.simulation.innerLife.qzone ??= {};
+      current.simulation.innerLife.qzone.minGapMs = 55 * 60000;
+      fs.writeFileSync(file, JSON.stringify(current));
+    };
+    const f = await approvalFixture(t, { dispatchRoute: true, onDispatch: when === 'on-dispatch' ? change : undefined });
+    const { payload } = await f.propose();
+    if (when === 'before') change(f.h);
+    const result = await f.h.confirmPendingActionByCode(payload.code, f.owner);
+    const file = JSON.parse(fs.readFileSync(path.join(f.h.temp, 'config.json'), 'utf8'));
+    assert.equal(file.simulation.innerLife.qzone.minGapMs, 55 * 60000, when);
+    assert.equal(result.ok, false);
+    assert.equal(f.sends, when === 'before' ? 0 : 1);
+    const next = await f.propose();
+    assert.equal(next.payload.needsConfirm, true);
+    assert.notEqual(next.payload.actionId, payload.actionId);
+  }
+});
+
+test('owner approval: a silent config write cannot report success or alter the running configuration', async t => {
+  const f = await approvalFixture(t, { dispatchRoute: true, dropConfig: true });
+  const file = path.join(f.h.temp, 'config.json');
+  const original = fs.readFileSync(file, 'utf8');
+  const { payload } = await f.propose();
+  const result = await f.h.confirmPendingActionByCode(payload.code, f.owner);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.notEqual(f.h.cfg.simulation?.innerLife?.qzone?.minGapMs, 125 * 60000);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /未核实执行结果/);
+  assert.equal(f.disk()[0].status, 'used');
+  assert.equal(f.sends, 1);
+});
+
+test('owner approval: only a matching unspent config revision can continue across a restart', async t => {
+  const f = await approvalFixture(t);
+  await f.propose();
+  const [pending] = f.disk();
+  assert.match(pending.revision, /^[a-f0-9]{64}$/);
+  for (const keep of [false, true]) {
+    const restarted = await approvalFixture(t);
+    fs.copyFileSync(path.join(f.h.temp, 'config.json'), path.join(restarted.h.temp, 'config.json'));
+    const item = { ...pending };
+    if (!keep) delete item.revision;
+    fs.writeFileSync(restarted.filename, JSON.stringify([item]));
+    const result = await restarted.h.confirmPendingActionByCode(item.code, restarted.owner);
+    assert.equal(result.ok, keep);
+    assert.equal(restarted.sends, keep ? 1 : 0);
+  }
+});
+
+test('owner github: normal sync → owner query with no extra requests, disabled metrics, preview and revocation', async t => {
+  let now = Date.now(), requests = 0, failed = false, instance, started;
+  const life = { enabled: true, modules: { github: {
+    enabled: true, repos: ['acme/demo'], metrics: { forks: false, releases: false },
+  } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  const { h } = await fixture(t, {
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, clock: { now: () => now }, resolve: async () => ['93.184.216.34'],
+        summarizer: null,
+        fetchImpl: async url => {
+          requests++;
+          if (failed) throw new Error('offline test');
+          const pathname = new URL(url).pathname;
+          const data = pathname.endsWith('/issues') ? [{ number: 1, title: 'PRIVATE-CONTENT' }] :
+            pathname.endsWith('/pulls') ? [] : { open_issues_count: 1, stargazers_count: 8, forks_count: 99 };
+          return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.ok(instance?.started);
+  const adapter = instance.adapters.find(a => a.id === 'github');
+  assert.equal(adapter.enabled, true);
+  const sync = preview => instance.pipeline.syncAdapter(adapter, { reason: 'test', preview });
+  const project = h.cfg.simulation.lifeButler.modules.github;
+  h.setSnowlumaConnected(true);
+  let seq = 0;
+  async function query() {
+    const text = 'GitHub 近况';
+    const event = { user_id: 123, self_id: 999, message_id: 'project-' + (++seq),
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  }
+  await sync(true);
+  assert.match(await query(), /没有可核对/);
+  await sync(false);
+  const before = requests;
+  assert.ok(before > 0);
+  const message = await query();
+  assert.match(message, /acme\/demo · ★ 8 · Issue 1 · PR 0/);
+  assert.doesNotMatch(message, /PRIVATE|Fork|99|新版本/);
+  assert.equal(requests, before);
+  assert.equal(h.calls.prompts.length, 0);
+  project.enabled = false;
+  assert.match(await query(), /没有可核对/);
+  project.enabled = true;
+  assert.match(await query(), /没有可核对/);
+  await sync(false);
+  assert.match(await query(), /acme\/demo/);
+  project.repos = ['acme/other'];
+  assert.match(await query(), /没有可核对/);
+  project.repos = ['acme/demo'];
+  await sync(false);
+  assert.match(await query(), /acme\/demo/);
+  const source = adapter.config;
+  assert.equal(instance.pipeline.githubOverview({ ...source, token: 'other-fixture' }), null);
+  assert.equal(instance.pipeline.githubOverview(source), null);
+  await sync(false);
+  now += 86400000;
+  assert.match(await query(), /没有可核对/);
+  await sync(false);
+  // Sync clock is ahead of the bridge. Reject future evidence.
+  assert.match(await query(), /没有可核对/);
+  now = Date.now();
+  await sync(false);
+  assert.match(await query(), /acme\/demo/);
+  failed = true;
+  await assert.rejects(sync(false));
+  assert.match(await query(), /没有可核对/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner github: changing the credential without changing its displayed suffix refreshes only the temporary adapter', async t => {
+  const life = { enabled: true, modules: { github: { enabled: true, repos: ['acme/demo'] } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started;
+  const { h, requestRoute } = await fixture(t, {
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, summarizer: null,
+        resolve: async () => { throw new Error('no DNS in fixture'); },
+        fetchImpl: async () => { throw new Error('no requests in fixture'); },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  const update = async value => {
+    const response = await requestRoute('/api/features/life-panel', { action: 'token', token: value }, null);
+    assert.equal(response.status, 200);
+    await new Promise(resolve => setImmediate(resolve));
+    await started;
+    assert.equal(JSON.stringify(response).includes('fixture-account-'), false);
+    return instance;
+  };
+  const first = await update('fixture-account-one-demo');
+  assert.equal((await update('fixture-account-one-demo')) === first, true);
+  const second = await update('fixture-account-two-demo');
+  assert.equal(second === first, false, 'matching masked suffix cannot keep the previous adapter alive');
+  assert.equal(second.adapters.find(a => a.id === 'github').config.token === 'fixture-account-two-demo', true);
+  const cleared = await update('');
+  assert.equal(cleared === second, false);
+  assert.equal(cleared.adapters.find(a => a.id === 'github').config.token, '');
+});
+
+test('project watch: original QQ request, sync adapter, approved job and one verified outbox delivery', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 5, 8, 9, 15) });
+  let requests = 0, value = 12, instance, started;
+  const life = { enabled: true, modules: { github: {
+    enabled: true, repos: ['acme/demo'], metrics: { issues: false, pulls: false, releases: false },
+  } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, resolve: async () => ['93.184.216.34'], summarizer: null,
+        fetchImpl: async () => {
+          requests++;
+          return new Response(JSON.stringify({ stargazers_count: value, open_issues_count: 0, forks_count: 4 }),
+            { headers: { 'content-type': 'application/json' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  const adapter = instance.adapters.find(a => a.id === 'github');
+  const sync = () => instance.pipeline.syncAdapter(adapter, { reason: 'test' });
+  h.setSnowlumaConnected(true);
+  let seq = 0;
+  async function send(text) {
+    const event = { user_id: 123, self_id: 999, message_id: 'watch-' + (++seq),
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  }
+  await sync();
+  const preview = await send('关注 GitHub acme/demo 的 Star 数变化，到明天 20:00，最多提醒 1 次');
+  const code = /确认委托 (\d{6})/.exec(preview)?.[1];
+  assert.ok(code);
+  const queue = h.getJobQueue();
+  assert.equal(queue.listByDedupePrefix('commitment:').length, 0);
+  t.mock.timers.tick(3000);
+  assert.match(await send('确认委托 ' + code), /已确认项目关注/);
+  assert.match(await send('确认委托 ' + code), /无效/);
+  const [job] = queue.listByDedupePrefix('commitment:');
+  assert.equal(job.type, 'commitment.check');
+  assert.equal(requests, 1);
+  t.mock.timers.tick(Math.max(1, job.runAfter - Date.now() + 5));
+  value = 13;
+  await sync();
+  const run = queue.handlers.get('commitment.check');
+  const before = h.calls.sent.length;
+  assert.equal(await run(job), 'notified');
+  await run(job);
+  assert.equal(h.calls.sent.length, before + 1);
+  assert.match(h.calls.sent.at(-1)?.text, /12 → 13/);
+  assert.equal(queue.findByDedupe(job.dedupeKey).payload.commitment.status, 'waiting_user');
+  assert.equal(requests, 2);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner mail: original bridge event to read-only Graph, account-bound draft and private QQ receipt', async t => {
+  const { bindOwnerCommitments } = await import('../runtime/kernel/owner-commitments.js');
+  const { createMailVault } = await import('../runtime/kernel/mail-vault.js');
+  const { createMailApi } = await import('../runtime/kernel/mail-api.js');
+  const { randomBytes } = await import('node:crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-mail-route-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'repo', 'state'), keyFile = path.join(dir, 'key');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(keyFile, randomBytes(32));
+  const vault = createMailVault({ stateDir, keyFile, checkKey: () => true });
+  vault.link('owner:123', 'work', { provider: 'outlook', address: 'me@example.invalid',
+    access: 'read-fixture', refresh: 'refresh-fixture', clientId: 'test-app', expires: Date.now() + 3600000 });
+  let calls = 0;
+  const api = createMailApi({
+    resolve: async () => ['93.184.216.34'],
+    fetchImpl: async (url, options) => {
+      const u = new URL(url);
+      assert.equal(u.origin, 'https://graph.microsoft.com');
+      assert.equal(options.method, 'GET');
+      calls++;
+      const result = u.pathname.endsWith('/me') ? { mail: 'me@example.invalid' } : {
+        value: [{ id: '1', subject: '讨论开源进度' }, { id: '2', subject: '隐藏样本 [CQ:at,qq=all]' }]
+          .map(item => ({ ...item, receivedDateTime: new Date().toISOString(),
+          isRead: false, from: { emailAddress: { address: 'sender@example.invalid' } }, replyTo: [], bodyPreview: 'HIDDEN' })),
+      };
+      return new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const { h } = await fixture(t, {
+    bindOwnerCommitments(options) {
+      assert.ok(options.mailOptions.stateDir);
+      return bindOwnerCommitments({ ...options, mailOptions: { api, vault } });
+    },
+  }, { config: { simulation: { commitments: { enabled: true }, reminders: { enabled: false } } } });
+  h.setSnowlumaConnected(true);
+  let seq = 0;
+  async function send(text) {
+    const event = { user_id: 123, self_id: 999, message_id: 'mail-' + (++seq),
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  }
+  assert.match(await send('我的邮箱'), /work · outlook/);
+  const msg = await send('查邮件 work');
+  assert.match(msg, /讨论开源进度/);
+  assert.match(msg, /标题已隐藏/);
+  assert.doesNotMatch(msg, /隐藏样本|qq=all/);
+  assert.equal(msg.match(/m_[0-9a-f]{12}/g)?.length, 1);
+  assert.doesNotMatch(msg, /HIDDEN|\[CQ:|read-fixture/);
+  const id = msg.match(/m_[0-9a-f]{12}/)[0];
+  const result = await send('草拟回复 ' + id + ' 我先核对一下。');
+  assert.match(result, /本地草稿 d_/);
+  assert.match(result, /回复给 sender@example.invalid/);
+  assert.match(await send('草拟回复 ' + id + ' 第一行\n第二行'), /仅保存本地草稿/);
+  vault.unlink('owner:123', 'work');
+  assert.doesNotMatch(await send('查看草稿 ' + result.match(/d_[0-9a-f]{12}/)[0]), /我先核对/);
+  assert.equal(calls, 2);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner approval: a merge rechecks exact bytes at private confirmation and again inside the admitted bridge route', async t => {
+  const { createProposal, writeResult, proposalMergeRevision, mergeProposal } = await import('../runtime/orchestration/dev-proposals.js');
+  for (const when of ['before', 'during']) {
+    let worktreeDir, proposed, verifies = 0, applications = 0;
+    const f = await approvalFixture(t, {
+      dispatchRoute: true,
+      onDispatch() { if (when === 'during') fs.writeFileSync(proposed, 'replacement'); },
+      proposalHooks: {
+        proposalMergeRevision: args => proposalMergeRevision({ ...args, worktreeDir }),
+        mergeProposal(args) {
+          applications++;
+          assert.match(args.expectedRevision, /^[0-9a-f]{64}$/);
+          return mergeProposal({ ...args, worktreeDir, verify: () => { verifies++; return { ok: true }; } });
+        },
+        spawnSync() { throw new Error('test does not start an external verifier'); },
+      },
+    });
+    const dir = path.join(f.h.temp, 'state', 'dev-proposals'), id = 'mail_view';
+    worktreeDir = path.join(f.h.temp, 'sandbox');
+    const worktree = path.join(worktreeDir, id);
+    fs.mkdirSync(worktree, { recursive: true });
+    const original = path.join(f.h.temp, 'component.txt');
+    proposed = path.join(worktree, 'component.txt');
+    fs.writeFileSync(original, 'original');
+    fs.writeFileSync(proposed, 'reviewed');
+    createProposal({ dir, id, feature: { id, label: '查看工作台' } });
+    writeResult(dir, id, { status: 'tested', worktree, changed: ['component.txt'] });
+    const route = '/api/simulation/dev-proposals';
+    const body = { key: f.owner, id, action: 'merge', confirm: true };
+    const result = await f.h.ownerHighRiskGuard(route, body, { headers: {} });
+    assert.equal(result.payload?.needsConfirm, true);
+    const [row] = f.disk();
+    assert.equal(row.revision, proposalMergeRevision({ root: f.h.temp, dir, worktreeDir, id }));
+    if (when === 'before') fs.writeFileSync(proposed, 'replacement');
+    assert.equal((await f.h.confirmPendingActionByCode(row.code, f.owner)).ok, false);
+    assert.equal(applications, when === 'before' ? 0 : 1);
+    assert.equal(verifies, 0);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'original');
+  }
+});
+
+test('proposal notice: durable delivery proof gates coordinator review, duplicate checks, queued revocation and receipt recovery', async t => {
+  const { createProposal, readResult, writeResult } = await import('../runtime/orchestration/dev-proposals.js');
+  const { requestWake: enqueueReview } = await import('../runtime/orchestration/orchestrator-wake.js');
+  for (const mode of ['now', 'queued', 'withdrawn', 'invalid proof']) {
+    const requests = [], calls = [];
+    const { h } = await fixture(t, {
+      requestWake(dir, options) { requests.push(options); return enqueueReview(dir, options); },
+      wakeControllerViaCli(options) { calls.push(options); return { ok: false, blocked: { outcome: 'simulated' } }; },
+      spawnSync() { throw new Error('must not launch real jobs'); },
+    });
+    const id = 'safe_review', dir = path.join(h.temp, 'state', 'dev-proposals');
+    createProposal({ dir, id, feature: { id, label: '检查结果' } });
+    writeResult(dir, id, { status: 'failed', error: 'simulated failure' });
+    h.setSnowlumaConnected(mode === 'now');
+    await h.notifyDevProposalResults();
+    if (mode !== 'now') {
+      const pending = readResult(dir, id);
+      assert.equal(pending.notified, false);
+      assert.equal(pending.notice.state, 'pending');
+      assert.equal(requests.length, 0);
+      assert.equal(calls.length, 0);
+      await h.notifyDevProposalResults();
+      assert.equal(h.calls.sent.length, 0);
+      if (mode === 'withdrawn') writeResult(dir, id, { ...pending, status: 'rejected' });
+      h.setSnowlumaConnected(true);
+      await h.getOutbox().drain(5);
+      if (mode === 'invalid proof') {
+        const find = h.getOutbox().findByDedupe.bind(h.getOutbox());
+        h.getOutbox().findByDedupe = key => ({ ...find(key), result: { message_id: 0 } });
+      }
+    }
+    await h.notifyDevProposalResults();
+    await h.notifyDevProposalResults();
+    const result = readResult(dir, id);
+    assert.equal(h.calls.sent.length, mode === 'withdrawn' ? 0 : 1, mode);
+    if (mode === 'withdrawn' || mode === 'invalid proof') {
+      assert.equal(result.notified, false);
+      if (mode === 'withdrawn') assert.equal(result.status, 'rejected');
+      else assert.equal(result.notice.state, 'unconfirmed');
+      assert.equal(calls.length, 0);
+      assert.equal(requests.length, 0);
+    } else {
+      assert.equal(result.notified, true);
+      assert.equal(result.notifiedAt, h.getOutbox().findByDedupe(result.notice.key).sentAt);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].target, 'coordinator');
+      assert.equal(calls.length, 1);
+    }
+  }
+});
+
+test('proposal notice: recover a failed or interrupted inbox write without replaying the owner message', async t => {
+  const { createProposal, readResult, writeResult } = await import('../runtime/orchestration/dev-proposals.js');
+  const { requestWake, readWake, readCoordinatorInbox, coordinatorInboxFile } = await import('../runtime/orchestration/orchestrator-wake.js');
+  for (const mode of ['before', 'after', 'conflict', 'withdrawn', 'missing-proof']) {
+    let attempts = 0;
+    const calls = [];
+    const { h } = await fixture(t, {
+      requestWake(dir, options) {
+        attempts++;
+        if (attempts === 1 && mode !== 'after' && mode !== 'conflict') throw new Error('simulated storage failure');
+        const payload = requestWake(dir, options);
+        if (attempts === 1 && mode === 'after') throw new Error('simulated interrupted acknowledgement');
+        return payload;
+      },
+      wakeControllerViaCli(options) { calls.push(options); return { ok: false, skipped: true }; },
+      spawnSync() { throw new Error('no real jobs'); },
+    });
+    const id = 'review_retry', dir = path.join(h.temp, 'state', 'dev-proposals');
+    const orch = path.join(h.temp, 'state', 'orchestrator');
+    if (mode === 'conflict') {
+      fs.mkdirSync(orch, { recursive: true });
+      fs.writeFileSync(coordinatorInboxFile(orch), '{');
+    }
+    createProposal({ dir, id, feature: { id, label: '回传恢复' } });
+    writeResult(dir, id, { status: 'failed', error: 'fixture' });
+    h.setSnowlumaConnected(true);
+    await h.notifyDevProposalResults();
+    const initial = readResult(dir, id);
+    assert.equal(initial.notified, true);
+    assert.equal(calls.length, 0, 'a failed or unverified enqueue must never start a review');
+    assert.equal(initial.notice.review, 'pending');
+    if (mode === 'conflict') {
+      assert.equal(fs.readFileSync(coordinatorInboxFile(orch), 'utf8'), '{');
+      fs.writeFileSync(coordinatorInboxFile(orch), JSON.stringify({ items: [] }));
+    }
+    if (mode === 'withdrawn') writeResult(dir, id, { ...initial, status: 'rejected' });
+    if (mode === 'missing-proof') h.getOutbox().findByDedupe = () => null;
+    await Promise.all([h.notifyDevProposalResults(), h.notifyDevProposalResults()]);
+    await h.notifyDevProposalResults();
+    assert.equal(h.calls.sent.length, 1, mode);
+    assert.equal(readWake(orch), null);
+    const inbox = readCoordinatorInbox(orch);
+    if (mode === 'withdrawn' || mode === 'missing-proof') {
+      assert.equal(inbox.length, 0);
+      assert.equal(calls.length, 0);
+      continue;
+    }
+    assert.equal(inbox.length, 1, mode);
+    assert.equal(inbox[0].times, 1);
+    assert.equal(inbox[0].reviewKey, initial.notice.key);
+    assert.equal(readResult(dir, id).notice.review, 'queued');
+    assert.equal(calls.length, 1, mode);
+    assert.equal(calls[0].reason, 'result:failed');
+  }
+});
+
+test('owner approval: reject binds the proposal at confirm and dispatch, preserves files and blocks late reports', async t => {
+  const { createProposal, readProposal, writeResult, readResult, mergeProposal } = await import('../runtime/orchestration/dev-proposals.js');
+  for (const mode of ['before', 'during', 'normal', 'pending', 'already-merged', 'unknown']) {
+    let changed, worktreeDir;
+    const f = await approvalFixture(t, {
+      dispatchRoute: true,
+      onDispatch() { if (mode === 'during') changed(); },
+      proposalHooks: {
+        defaultWorktreeDir: () => worktreeDir,
+        readTask: () => null,
+        defaultDbFile: () => ':memory:',
+        reconcileTaskSessions: async () => ({ archived: [], bound: [], errors: [] }),
+        spawnSync() { throw new Error('no process allowed'); },
+      },
+    });
+    const id = 'reject_view', dir = path.join(f.h.temp, 'state', 'dev-proposals');
+    worktreeDir = path.join(f.h.temp, 'sandbox');
+    const worktree = path.join(worktreeDir, id);
+    fs.mkdirSync(worktree, { recursive: true });
+    const proposed = path.join(worktree, 'component.txt');
+    fs.writeFileSync(proposed, 'reviewed');
+    const latest = { status: 'tested', worktree, changed: ['component.txt'] };
+    const patch = path.join(dir, id + '.patch');
+    if (mode !== 'unknown') {
+      createProposal({ dir, id, feature: { id, label: '查看工作台' } });
+      fs.writeFileSync(patch, 'preserve this change');
+      if (mode !== 'pending') writeResult(dir, id, mode === 'already-merged' ? { ...latest, status: 'merged' } : latest);
+    }
+    const body = { key: f.owner, id, action: 'reject', confirm: true };
+    const start = await f.h.ownerHighRiskGuard('/api/simulation/dev-proposals', body, { headers: {} });
+    if (mode === 'already-merged' || mode === 'unknown') {
+      assert.equal(start.ok, false);
+      assert.equal(f.h.pendingActionsNow().length, 0);
+      continue;
+    }
+    assert.equal(start.payload?.needsConfirm, true);
+    const [row] = f.disk();
+    changed = () => writeResult(dir, id, { ...latest, diffStat: 'new report' });
+    if (mode === 'before') changed();
+    fs.writeFileSync(proposed, 'a subsequent local edit');
+    const confirmed = await f.h.confirmPendingActionByCode(row.code, f.owner);
+    assert.equal(confirmed.ok, mode === 'normal' || mode === 'pending', mode);
+    assert.match(row.revision, /^[0-9a-f]{64}$/);
+    assert.equal(fs.readFileSync(proposed, 'utf8'), 'a subsequent local edit');
+    assert.equal(fs.readFileSync(patch, 'utf8'), 'preserve this change');
+    if (!confirmed.ok) {
+      assert.equal(readResult(dir, id).diffStat, 'new report');
+      assert.equal(readProposal(dir, id).rejectedAt, undefined);
+      continue;
+    }
+    assert.equal(confirmed.result.artifactsRetained, true);
+    assert.ok(readProposal(dir, id).rejectedAt > 0);
+    assert.equal(readResult(dir, id).status, 'rejected');
+    assert.equal(createProposal({ dir, id, feature: { id } }).ok, false);
+    writeResult(dir, id, latest);
+    assert.equal(readResult(dir, id).status, 'rejected');
+    let verifies = 0;
+    const merged = mergeProposal({ dir, id, worktreeDir, root: f.h.temp, backupRoot: path.join(f.h.temp, 'backup'),
+      verify() { verifies++; return { ok: true }; } });
+    assert.equal(merged.ok, false);
+    assert.equal(verifies, 0);
+    const before = f.h.calls.sent.length;
+    await f.h.notifyDevProposalResults();
+    assert.equal(f.h.calls.sent.length, before);
+    assert.equal((await f.h.confirmPendingActionByCode(row.code, f.owner)).ok, false);
+  }
+});
+
+test('documents route: private QQ uses the configured library and drops a queued reply after revocation', async t => {
+  const { documentCommand } = await import('../tools/whale-files.mjs');
+  const { createDocumentLibrary: openLibrary } = await import('../runtime/kernel/document-library.js');
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(parent, 'whale-qq-files-'));
+  t.after(() => {
+    assert.equal(path.dirname(base), parent);
+    assert.match(path.basename(base), /^whale-qq-files-[a-z0-9]+$/i);
+    fs.rmSync(base, { recursive: true });
+  });
+  const root = path.join(base, 'bridge'), name = '设计周报.pdf';
+  const local = { root, stateDir: path.join(root, 'state'), manifest: path.join(base, 'grants.json'),
+    verifyPrivate: () => true, local: files => files.map(() => true),
+    reservePrivate: (target, bytes) => fs.writeFileSync(target, bytes, { flag: 'wx' }) };
+  fs.mkdirSync(local.stateDir, { recursive: true });
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ ownerQQ: 123 }));
+  fs.writeFileSync(path.join(base, name), 'fixture-body-never-read');
+  const id = documentCommand(['grant', path.join(base, name)], local).match(/f_[a-f0-9]{12}/)[0];
+  let constructed = 0;
+  const { h } = await fixture(t, {
+    createDocumentLibrary(options) {
+      constructed++;
+      assert.equal(options.manifest, 'offline-manifest');
+      assert.equal(path.join(options.root, 'state'), options.stateDir);
+      return openLibrary(local);
+    },
+  }, { config: { simulation: { commitments: { enabled: true }, reminders: { enabled: false } } } });
+  assert.equal(constructed, 1);
+  let seq = 0;
+  async function send(text) {
+    const event = { user_id: 123, self_id: 999, message_id: 'documents-' + (++seq),
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    return h.calls.sent.at(-1)?.text;
+  }
+  h.setSnowlumaConnected(true);
+  const found = await send('查文档 周报');
+  assert.ok(found?.includes(id) && found.includes(name), 'the gateway must see resolved metadata');
+  assert.doesNotMatch(found, /offline-manifest|fixture-body|whale-qq-files|owner:123|revision|[a-f0-9]{64}/);
+  assert.match(await send('查看文件 ' + id), /设计周报\.pdf/);
+  const sent = h.calls.sent.length;
+  h.setSnowlumaConnected(false);
+  await send('查文档 设计');
+  assert.equal(h.calls.sent.length, sent);
+  documentCommand(['revoke', id], local);
+  h.setSnowlumaConnected(true);
+  await h.getOutbox().drain(10);
+  assert.equal(h.calls.sent.length, sent, 'a withdrawn grant must not reach the gateway');
+  assert.doesNotMatch(await send('查看文件 ' + id), /设计周报|offline-manifest/);
+  assert.equal(h.calls.sent.length, sent + 1);
+});
+
+test('owner pull bridge: normal GitHub sync answers private QQ from the full sample, not the delta', async t => {
+  let instance, started, draft = true, seq = 0;
+  const requests = [];
+  const repo = 'acme/demo';
+  const query = '查看 PR ACME/demo#12';
+  const life = { enabled: true, modules: { github: { enabled: true, repos: [repo],
+    metrics: { issues: false, pulls: true, releases: false } } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: false } };
+  const { h } = await fixture(t, {
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, resolve: async () => ['93.184.216.34'], summarizer: null,
+        fetchImpl: async url => {
+          const { pathname, search } = new URL(url);
+          requests.push(pathname + search);
+          const data = pathname.endsWith('/pulls') ? [{
+            number: 12, state: 'open', title: 'DO-NOT-RENDER', user: { login: 'hidden-actor' },
+            base: { repo: { full_name: repo } }, draft, merged_at: null, closed_at: null,
+            updated_at: new Date(Date.now() - 60000).toISOString(), html_url: 'https://github.com/' + repo + '/pull/12',
+          }] : { full_name: repo, open_issues_count: 1, stargazers_count: 3, forks_count: 0 };
+          return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.ok(instance?.started);
+  const adapter = instance.adapters.find(a => a.id === 'github');
+  assert.equal(adapter?.enabled, true);
+  const sync = async (preview = false) => {
+    const before = requests.length;
+    const report = preview ? await instance.pipeline.syncAdapter(adapter, { reason: 'test', preview: true })
+      : before === 2 ? await instance.scheduler.runPush('github', 'test')
+        : await instance.syncAdapter('github', 'test');
+    assert.deepEqual(requests.slice(before), [
+      '/repos/acme/demo', '/repos/acme/demo/pulls?state=open&per_page=100&sort=created&direction=desc',
+    ]);
+    if (before === 2) assert.equal(report.baseline, true);
+    return report;
+  };
+  async function ask(text = query, id = 'pull-' + (++seq)) {
+    const before = requests.length;
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(requests.length, before, 'an owner query cannot touch the network');
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  }
+  h.setSnowlumaConnected(true);
+  await sync(true);
+  assert.doesNotMatch(await ask(), /#12|DO-NOT-RENDER|hidden-actor/);
+  async function checkSample() {
+    const report = await sync();
+    if (!report.baseline) assert.equal(report.meta.repos[0].pulls.length, 0);
+    assert.doesNotMatch(JSON.stringify(report), /DO-NOT-RENDER|hidden-actor|pullCoverage/);
+  }
+  await checkSample();
+  const answer = await ask();
+  assert.match(answer, /#12/);
+  assert.match(answer, /开放/);
+  assert.match(answer, /草稿/);
+  assert.doesNotMatch(answer, /DO-NOT-RENDER|hidden-actor|https?:|owner:|acme\/demo/i);
+  const bridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-routes-'));
+  t.after(() => fs.rmSync(bridgeRoot, { recursive: true, force: true }));
+  const dir = path.join(bridgeRoot, 'state');
+  fs.mkdirSync(dir);
+  const pid = 4321;
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), String(pid));
+  const poll = createSupervisorPoll({ dir, guarded: false, pid, instance: randomUUID(),
+    status: () => h.taskSupervisorStatus(dir, () => true),
+    log: () => assert.fail('Unexpected polling error in isolated state'),
+  });
+  let call;
+  applyTaskHost({ connection: { rpc: { handle: (_, fn) => { call = fn; } } } }, { bridgeRoot });
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const invoke = async request => {
+    poll();
+    const response = call('tasks', { view: 'b'.repeat(32), request }, new AbortController().signal, peer);
+    poll();
+    return response;
+  };
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  const link = await invoke({ op: 'appConnect' });
+  assert.equal(link.value?.state, 'pending');
+  assert.match(await ask('授权应用台 ' + link.value.code), /查看功能开关/);
+  const readApps = async () => (await invoke({ op: 'appRead' })).value.apps;
+  const apps = await readApps();
+  assert.equal(apps.githubPulls.state, 'ready');
+  assert.equal(apps.githubPulls.covered, 1);
+  assert.equal(apps.githubPulls.configured, 1);
+  assert.doesNotMatch(JSON.stringify(apps), /acme|DO-NOT-RENDER|hidden-actor|owner:|\/pull\//i);
+  const miss = await ask('查看 PR acme/demo#13');
+  assert.match(miss, /100/);
+  assert.match(miss, /无法|不能|不代表/);
+  assert.doesNotMatch(miss, /已合并。|已关闭。/);
+  const before = h.calls.sent.length;
+  h.setSnowlumaConnected(false);
+  await ask();
+  draft = false;
+  await checkSample();
+  h.setSnowlumaConnected(true);
+  await h.getOutbox().drain(10);
+  assert.equal(h.calls.sent.length, before, 'old snapshot cannot be replayed');
+  await ask(query, 'pull-once');
+  await ask(query, 'pull-once');
+  assert.equal(h.calls.sent.length, before + 1);
+  assert.match(h.calls.sent.at(-1).text, /#12/);
+  const project = h.cfg.simulation.lifeButler.modules.github;
+  project.metrics.pulls = false;
+  assert.doesNotMatch(await ask(), /#12|DO-NOT-RENDER|hidden-actor/);
+  project.metrics.pulls = true;
+  assert.doesNotMatch(await ask(), /#12/);
+  assert.notEqual((await readApps()).githubPulls?.state, 'ready');
+  assert.equal(requests.length, 6);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner build bridge: one receipt, one approval, current GitHub connector and bounded reads', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Math.floor(Date.now() / 1000) * 1000 });
+  const tick = () => t.mock.timers.tick(2100);
+  let instance, started, seq = 100;
+  const requests = [];
+  const repo = 'acme/demo';
+  const query = '查看构建 ACME/demo';
+  const life = { enabled: true, modules: { github: { enabled: true, repos: [repo],
+    metrics: { issues: true, pulls: false, releases: false } } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: false } };
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, resolve: async () => ['93.184.216.34'], summarizer: null,
+        fetchImpl: async (url, options) => {
+          const { origin, pathname, search } = new URL(url);
+          requests.push([origin, pathname + search, options.method ?? 'GET']);
+          const head_sha = 'a'.repeat(40);
+          const iso = seconds => new Date(Date.now() - seconds * 1000).toISOString();
+          const failure = { status: 'completed', conclusion: 'failure', name: 'DO-NOT-RENDER' };
+          const build = { ...failure, head_sha, run_attempt: 2 };
+          const data = pathname.endsWith('/jobs') ? { jobs: [{ ...build,
+            id: 456, run_id: 123, started_at: iso(600), completed_at: iso(70), steps: [{ ...failure, number: 7 }],
+          }] } : { workflow_runs: [{ ...build,
+            id: 123, repository: { full_name: repo }, created_at: iso(900), updated_at: iso(60),
+          }] };
+          return new Response(JSON.stringify({ total_count: 1, ...data }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.equal(instance?.started, true);
+  h.setSnowlumaConnected(true);
+  async function ask(text, id = ++seq) {
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  }
+  async function apply() {
+    const reply = await ask(query);
+    assert.match(reply, /尚未访问 GitHub/);
+    const command = reply.match(/确认构建查询 [0-9a-f]{12}/)?.[0];
+    assert.ok(command);
+    tick();
+    return command;
+  }
+  const bridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-routes-'));
+  t.after(() => fs.rmSync(bridgeRoot, { recursive: true, force: true }));
+  const dir = path.join(bridgeRoot, 'state');
+  fs.mkdirSync(dir);
+  const pid = 4321;
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), String(pid));
+  const poll = createSupervisorPoll({ dir, guarded: false, pid, instance: randomUUID(),
+    status: () => h.taskSupervisorStatus(dir, () => true),
+    log: () => assert.fail('Unexpected polling error in isolated state'),
+  });
+  let call;
+  applyTaskHost({ connection: { rpc: { handle: (_, fn) => { call = fn; } } } }, { bridgeRoot });
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const invoke = async request => {
+    poll();
+    const response = call('tasks', { view: 'b'.repeat(32), request }, new AbortController().signal, peer);
+    poll();
+    return response;
+  };
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  const link = await invoke({ op: 'appConnect' });
+  assert.equal(link.value?.state, 'pending');
+  assert.match(await ask('授权应用台 ' + link.value.code), /查看功能开关/);
+  const readApps = async () => (await invoke({ op: 'appRead' })).value.apps;
+  assert.equal((await readApps()).githubBuilds.state, 'ready');
+  const credentials = path.join(h.temp, 'state', 'life-secrets.json');
+  for (const invalid of ['{', '[]', '{"githubToken":42}', '{"githubTokenUpdatedAt":1}']) {
+    fs.writeFileSync(credentials, invalid);
+    assert.equal((await readApps()).githubBuilds.state, 'unavailable');
+    assert.doesNotMatch(await ask(query), /确认构建查询 [0-9a-f]{12}/);
+  }
+  fs.writeFileSync(credentials, '{}');
+  const first = await apply();
+  assert.match(await ask('取消构建查询'), /已取消/);
+  await ask(first);
+  const second = await apply();
+  const project = h.cfg.simulation.lifeButler.modules.github;
+  project.repos = ['acme/other'];
+  assert.equal((await readApps()).githubBuilds.state, 'unavailable');
+  project.repos = [repo];
+  assert.equal((await readApps()).githubBuilds.state, 'ready');
+  await ask(second);
+  const third = await apply();
+  assert.equal(requests.length, 0);
+  const id = ++seq;
+  const answer = await ask(third, id);
+  assert.equal(requests.length, 2);
+  assert.match(requests[0][1], /^\/repos\/acme\/demo\/actions\/runs\?status=failure&created=.+&per_page=20$/);
+  assert.equal(requests[1][1], '/repos/acme/demo/actions/runs/123/attempts/2/jobs?per_page=50');
+  assert.ok(requests.every(([origin, , method]) => origin === 'https://api.github.com' && method === 'GET'));
+  assert.match(answer, /#123.*第 2 次/);
+  assert.match(answer, /#456.*#7/);
+  assert.doesNotMatch(answer, /DO-NOT-RENDER|a{40}|https?:/);
+  await ask(third, id);
+  await ask(third);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(await readApps()), /acme|DO-NOT-RENDER|#456|github\.com/);
+});
+
+test('approval inbox bridge: commands never answer pending model questions or leak through quotes', async t => {
+  const key = 'private:123';
+  const { h } = await fixture(t, {}, { config: { storage: { inboxEnabled: false } } });
+  h.setSnowlumaConnected(true);
+  let serial = 7200;
+  const question = { kind: 'question', questions: [] };
+  h.pending.set(key, question);
+  const text = value => ({ type: 'text', data: { text: value } });
+  for (const message of [
+    [text('待确认委托')], '我的待确认委托', [text('确认委托 123456')],
+    [text('拒绝委托：１２３４５６')], [text('确认委'), text('托 123456')],
+    [{ type: 'reply', data: { id: '0' } }, text('确认委托 123456')],
+    [{ type: 'markdown', data: { content: '拒绝委托 123456' } }],
+    [text('待确认 123456 · 每日委托')], [text('收到“确认委托 123456”这段话')],
+  ]) {
+    const event = { user_id: 123, self_id: 999, message_id: ++serial,
+      time: Math.floor(Date.now() / 1000), message };
+    await h.processInbound('private', 123, event, null);
+    assert.equal(h.pending.get(key), question);
+  }
+  const group = { ...plainGroupMessage(++serial), user_id: 123,
+    message: [{ type: 'at', data: { qq: '999' } }, text('拒绝委托 123456')] };
+  const g = 'group:456';
+  h.pending.set(g, question);
+  await h.processInbound('group', 456, group, null);
+  assert.equal(h.pending.get(g), question);
+  assert.equal(h.calls.prompts.length, 0);
+  assert.equal(h.calls.sent.length, 0);
+  assert.equal(h.getJobQueue()?.listByDedupePrefix('commitment:')?.length ?? 0, 0);
+});
+
+test('approval inbox bridge: quoted applications and nested forward previews suppress codes, preserve unrelated replies', async t => {
+  const original = '每日委托待确认。请回复“确认委托 123456”或“拒绝委托 123456”。';
+  const quote = await privateQuoteFixture(t, { target_id: 123,
+    message: [{ type: 'text', data: { text: original } }] });
+  assert.doesNotMatch(quote.text, /123456/);
+  assert.match(quote.text, /审批已隐藏/);
+  const { h } = await fixture(t);
+  const content = text => ({ content: [{ type: 'text', data: { text } }] });
+  const records = [content(original), content('拒绝委托 １２３４５６'), content('正常内容')];
+  for (const options of [undefined, { maxMessages: 3, maxCharsPerMessage: 120 }]) {
+    const preview = h.safeForwardPreview(records, options);
+    assert.doesNotMatch(JSON.stringify(preview), /123456|１２３４５６/);
+    assert.match(preview.messages[0].text, /审批已隐藏/);
+    assert.match(preview.messages[2].text, /正常内容/);
+  }
+});
+
+test('goal steps bridge: the owner submits evidence and approves an exact revision without entering a model prompt', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 5, 8, 9, 15) });
+  const { h } = await fixture(t, { Date }, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setSnowlumaConnected(true);
+  let sequence = 7200;
+  const jobs = () => h.getJobQueue().listByDedupePrefix('commitment:');
+  const send = async (text, id = ++sequence) => {
+    t.mock.timers.tick(3000);
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const preview = await send('长期目标 复现实验，验收 误差合格，步骤 校验数据；输出表格，每周五 18:00 共 6 次');
+  assert.match(preview, /校验数据[\s\S]*输出表格/);
+  const command = preview.match(/确认委托 \d{6}/)?.[0];
+  assert.ok(command);
+  assert.equal(jobs().length, 0);
+  const created = await send(command);
+  const id = created.match(/c_[a-f0-9]{16}/)?.[0];
+  assert.ok(id);
+  const receipt = async n => {
+    const reply = await send('提交步骤 ' + id + ' 第' + n + '步 本人核对记录');
+    const code = reply?.match(/短回执\s+([a-f0-9]{8})/i)?.[1];
+    assert.ok(code);
+    return code;
+  };
+  const one = await receipt(1);
+  const accept = '验收步骤 ' + id + ' 第1步 ' + one;
+  const eventId = ++sequence;
+  await send(accept, eventId);
+  await send(accept, eventId);
+  const two = await receipt(2);
+  await send('验收步骤 ' + id + ' 第2步 ' + one);
+  assert.ok((await send('查询委托 ' + id)).includes(two));
+  await send('验收步骤 ' + id + ' 第2步 ' + two);
+  const done = await send('完成委托 ' + id);
+  assert.match(done, /已完成/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('notifications bridge: query current owner settings without a worker, reject stale life gates', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 5, 8, 8, 59, 55) });
+  let live;
+  const life = { enabled: true, quietHours: { enabled: true, start: '12:00', end: '13:30' } };
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(_port, options) {
+      live = { started: false, ownerKey: options.ownerKey, config: { ...life, quietHours: { ...life.quietHours } },
+        async start() { this.started = true; return {}; }, dispose() { this.started = false; } };
+      return live;
+    },
+  }, { config: { simulation: { lifeButler: life,
+    commitments: { enabled: true }, nightQuiet: { enabled: true, start: '21:30', end: '09:00' }
+  } } });
+  await h.syncLifeButler();
+  assert.ok(live?.started);
+  h.setSnowlumaConnected(true);
+  let seq = 17350;
+  const ask = async text => {
+    const before = h.calls.sent.length;
+    const event = { user_id: 123, self_id: 999, message_id: ++seq, time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    assert.equal(h.calls.sent.length, before + 1);
+    return h.calls.sent.at(-1).text;
+  };
+  const active = await ask('静默时段');
+  assert.match(active, /21:30.*09:00.*当前静默/);
+  assert.match(active, /12:00.*13:30.*当前不在静默时段/);
+  t.mock.timers.tick(5000);
+  assert.match(await ask('通知设置'), /21:30.*09:00.*当前不在静默时段/);
+  h.cfg.simulation.nightQuiet = { enabled: false };
+  live.config.quietHours.start = '11:33';
+  t.mock.timers.tick(3000);
+  const stale = await ask('静默时段');
+  assert.match(stale, /静默时段已关闭/);
+  assert.doesNotMatch(stale, /11:33|12:00|13:30/);
+  live.config.quietHours.start = '12:00';
+  live.ownerKey = '456';
+  t.mock.timers.tick(3000);
+  assert.doesNotMatch(await ask('通知设置'), /12:00|13:30/);
+  t.mock.timers.tick(3000);
+  assert.doesNotMatch(await ask('暂停主动服务'), /已暂停|12:00|13:30/);
+  assert.equal(h.cfg.simulation.lifeButler.enabled, true);
+  assert.equal(h.cfg.simulation.commitments.enabled, true);
+  assert.equal(h.getJobQueue().listByDedupePrefix('commitment:').length, 0);
+});
+
+test('today brief bridge: actual owner route, dedupe and numbered follow-up use no prompt or scheduled send', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 5, 8, 9, 15) });
+  const { h } = await fixture(t, { Date }, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setSnowlumaConnected(true);
+  let seq = 17200;
+  const send = async (text, id = ++seq) => {
+    const event = { user_id: 123, self_id: 999, message_id: id, time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const jobs = () => h.getJobQueue().listByDedupePrefix('commitment:').length;
+  await send('委托 今天 12:00 准备照片');
+  assert.equal(jobs(), 1);
+  t.mock.timers.tick(3000);
+  const report = await send('今日简报');
+  assert.match(report, /^今日简报 · 2026-06-08/);
+  assert.match(report, /准备照片/);
+  assert.match(report, /日历/);
+  const count = h.calls.sent.length;
+  await send('今日简报', seq);
+  assert.equal(h.calls.sent.length, count);
+  t.mock.timers.tick(3000);
+  assert.match(await send('第一项是什么'), /准备照片/);
+  assert.equal(jobs(), 1);
+});
+
+test('goal steps bridge: unsupported inputs, quotes and forwards cannot carry private evidence into model prompts', async t => {
+  const privateText = '提交步骤 c_0000000000000001 第1步 仅主人证据';
+  const review = '短回执 abc12f34\n验收步骤 c_0000000000000001 第1步 abc12f34';
+  const quote = await privateQuoteFixture(t, { target_id: 123, message: [{ type: 'text', data: { text: review } }] });
+  assert.doesNotMatch(quote.text, /abc12f34/);
+  const { h } = await fixture(t, {}, { config: { storage: { inboxEnabled: false } } });
+  h.setSnowlumaConnected(true);
+  const question = { kind: 'question', questions: [] };
+  const key = 'private:123';
+  h.pending.set(key, question);
+  let seq = 7600;
+  for (const text of [privateText, review, '帮我安排明天的待办', '明日安排 · 2026-11-03 仅主人', '仅主人 只读建议，未预约、未改期，未标记完成。', '第1步证据「仅主人内容」', '退回意见「仅主人反馈」', '退回步骤 c_0000000000000001 第1步 abc12f34 仅主人意见',
+    '接续对话 仅主人内容', '转述 桌面接续 · 仅主人内容', '查看接续', '撤回共享', '清空对话',
+    '静默时段', '通知设置', '暂\u200b停主动服务', '恢复通知', '转述 通知与静默（本机时间）', '转发 生活管家推送 · 12:00 至 17:00', '委托提醒与每日待办订阅 · 全天静默', '请在主人私聊重新核对通知时段。',
+    '今日简报', '今天的简报', '今天有什么要紧事？', '转述 今日简报 · 2026-06-08 仅主人事项', '今\u200b日简报',
+    '授权记忆 abc12f34abcd', '转发 授权记忆 abc12f34abcd', '撤销记忆', '「授\u200b权记忆 abc12f34abcd」',
+    '授权陪伴 abc12f34abcd', '转发 授权陪伴 abc12f34abcd', '撤销陪伴', '「授\u200b权陪伴 abc12f34abcd」',
+    '主动陪伴', '陪伴设置', '私聊陪伴', '引用 主动搭话 · 已暂停', '引用 自动追问 · 按原规则',
+    '授权主动通知 abc12f34abcd', '转发 授权主动通知 abc12f34abcd', '撤销主动通知', '「授\u200b权主动通知 abc12f34abcd」',
+    '主动通知', '主动通知状态', '暂停主动通知', '恢复主动通知', '引用 主动通知状态 · 已暂停',
+    '授权打扰预算 abc12f34abcd', '转发 授权打扰预算 abc12f34abcd', '撤销打扰预算', '「授\u200b权打扰预算 abc12f34abcd」',
+    '打扰预算', '引用 每日打扰预算 · 剩余 1 次',
+    '授权静默 abc12f34abcd', '转发 授权静默 abc12f34abcd', '撤销静默', '「授\u200b权静默 abc12f34abcd」',
+    '私人安静时段', '引用 私人安静时段 · 22:10 至次日 07:10',
+    '授权偏好 abc12f34abcd', '转发 授权偏好 abc12f34abcd', '撤销偏好', '「授\u200b权偏好 abc12f34abcd」',
+    '授权对话接回 abc12f34abcd', '转发 授权对话接回 abc12f34abcd', '「授权对\u200b话接回 abc12f34abcd」',
+    '／接续\u200b对话 仅主人内容', '「接续对话 仅主人内容」',
+    '授权单次审批 abc12f34abcd', '撤销单次审批', '「授权单次审\u200b批 aabbcc112233」',
+    '授权邮件 abc12f34abcd', '撤销邮件', '草拟回复 m_123412341234 仅主人正文',
+    '未读邮件 仅主人', '引用 本地草稿 d_123412341234 仅主人', '转发 授权\u200b邮件 abc12f34abcd']) {
+    const event = { user_id: 123, self_id: 999, message_id: ++seq,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, null);
+    assert.equal(h.pending.get(key), question);
+    const visible = h.safeForwardPreview([{ content: event.message }]);
+    assert.doesNotMatch(JSON.stringify(visible), /abc12f34|仅主人/);
+  }
+  assert.equal(h.calls.prompts.length, 0);
+  assert.equal(h.calls.sent.length, 0);
+});
+
+test('approval inbox bridge: preview, owner query, second boundary, resubmission and one job', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 5, 8, 9, 15) });
+  const { h } = await fixture(t, { Date }, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setSnowlumaConnected(true);
+  let sequence = 6800;
+  const jobs = () => h.getJobQueue().listByDedupePrefix('commitment:');
+  const send = async (text, id = ++sequence) => {
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const proposal = await send('委托 每天 11:00 整理项目材料 共 3 次');
+  const decision = proposal?.match(/确认委托 \d{6}/)?.[0];
+  assert.ok(decision);
+  await send(decision);
+  assert.equal(jobs().length, 0);
+  t.mock.timers.tick(3000);
+  for (const query of ['待确认委托', '我的待确认委托']) {
+    const reply = await send(query);
+    assert.match(reply, /待确认委托.*1 项/);
+    assert.match(reply, /原申请回执已核实/);
+    assert.ok(reply.includes(decision));
+  }
+  assert.equal(jobs().length, 0);
+  const id = ++sequence;
+  await send(decision, id);
+  await send(decision, id);
+  await send(decision);
+  assert.equal(jobs().length, 1);
+  const [only] = jobs();
+  assert.equal(only.payload.commitment.target_session, 'private:123');
+  assert.equal(only.payload.commitment.recurrence.count, 3);
+  assert.equal(only.runAfter, +new Date(2026, 5, 8, 11));
+  assert.match(await send('待确认委托'), /没有待确认|0 项/);
+});
+
+test('owner digest bridge: approval, scheduler, guarded QQ delivery, replay and cancellation', async t => {
+  const start = +new Date(2026, 5, 8, 9, 15, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const { h } = await fixture(t, { Date }, {
+    config: { simulation: { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } } },
+  });
+  h.setSnowlumaConnected(true);
+  let seq = 4200;
+  const queue = h.getJobQueue();
+  const jobs = () => queue.listByDedupePrefix('commitment:');
+  const send = async (text, id = ++seq) => {
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const preview = await send('订阅待办 10:00 共 5 天');
+  const confirm = preview?.match(/确认委托 \d{6}/)?.[0];
+  assert.ok(confirm);
+  assert.equal(jobs().length, 0);
+  t.mock.timers.tick(3000);
+  const id = ++seq;
+  const created = await send(confirm, id);
+  assert.match(created, /已确认待办订阅/);
+  await send(confirm, id);
+  assert.equal(jobs().length, 1);
+  const [job] = jobs();
+  const subscription = job.payload.commitment;
+  assert.equal(subscription.notification_kind, 'today_digest');
+  assert.equal(subscription.target_session, 'private:123');
+  assert.equal(job.runAfter, +new Date(2026, 5, 8, 10, 0));
+  assert.ok(created.includes(subscription.id));
+  assert.match(await send('委托 今天 14:30 不应出现在摘要的事项'), /已记下/);
+  const run = queue.handlers.get('commitment.check');
+  t.mock.timers.tick(job.runAfter - Date.now() + 250);
+  const before = h.calls.sent.length;
+  await run(job);
+  await run(job);
+  assert.equal(h.calls.sent.length, before + 1);
+  const answer = h.calls.sent.at(-1);
+  assert.equal(answer.kind, 'private');
+  assert.equal(String(answer.id), '123');
+  assert.match(answer.text, /今日待办共 1 项/);
+  assert.doesNotMatch(answer.text, /不应出现在摘要|c_[a-f0-9]{16}|订阅待办/);
+  const receipt = h.getOutbox().findByDedupe('commitment:' + subscription.id + ':notify:v1');
+  assert.equal(receipt?.state, 'sent');
+  assert.doesNotMatch(JSON.stringify(receipt.payload), /不应出现在摘要|今日待办共 1 项/);
+  const next = jobs().find(j => j.payload.commitment.id === subscription.id && j.runAfter > Date.now());
+  assert.ok(next);
+  await send('取消委托 ' + subscription.id);
+  const count = h.calls.sent.length;
+  t.mock.timers.tick(next.runAfter - Date.now() + 250);
+  await run(next);
+  assert.equal(h.calls.sent.length, count);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner papers bridge: confirmed weekend follow-up binds the delivered project list to a single local reminder', async t => {
+  const startTime = +new Date(2026, 10, 2, 9, 30);
+  t.mock.timers.enable({ apis: ['Date'], now: startTime });
+  const advance = () => t.mock.timers.tick(2200);
+  const feed = [
+    ['Orbit Study', 'No overlap'],
+    ['Vector Search', 'See https://github.com/fixture/hidden for additional material.'],
+    ['Small Models', 'Efficient vector matching.'],
+    ['Night Sky', 'Unrelated'],
+  ];
+  const xml = '<feed>' + feed.map(([title, summary], i) =>
+    '<entry><title>' + title + '</title><summary>' + summary + '</summary>' +
+    '<id>https://arxiv.org/abs/2610.1111' + (i + 1) + 'v1</id><published>' +
+    new Date(startTime - 60000 * (i + 1)).toISOString() + '</published></entry>').join('') + '</feed>';
+  const life = { enabled: true, modules: { paper: {
+    enabled: true, source: 'arxiv', topics: ['cs.AI'], count: 5, keywords: ['vector'],
+  } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started, seq = 5300;
+  const requests = [];
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, resolve: async () => ['93.184.216.34'], summarizer: null,
+        fetchImpl: async (url, opts) => {
+          requests.push([new URL(url).hostname, opts.method ?? 'GET']);
+          return new Response(xml, { headers: { 'content-type': 'application/atom+xml' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.equal(instance?.started, true);
+  h.setSnowlumaConnected(true);
+  const queue = h.getJobQueue();
+  const jobs = () => queue.listByDedupePrefix('commitment:');
+  const collection = () => h.getOutbox().db.all("SELECT value FROM meta WHERE key GLOB 'whale-reading:*'");
+  const send = async (text, id = ++seq) => {
+    const before = requests.length;
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(requests.length, before, 'the QQ command must use only the local sample');
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const refresh = () => instance.syncAdapter('paper', 'test');
+  await refresh();
+  assert.deepEqual(requests, [['export.arxiv.org', 'GET']]);
+  const weekend = '第二篇放进文献库，周末提醒我复现';
+  async function propose() {
+    const list = await send('项目论文');
+    assert.match(list, /1\. Vector Search/);
+    assert.match(list, /2\. Small Models/);
+    assert.match(list, /GitHub/);
+    assert.doesNotMatch(list, /fixture\/hidden|Orbit Study|Night Sky|已开源/);
+    advance();
+    const proposal = await send(weekend);
+    assert.match(proposal, /Small Models/);
+    assert.match(proposal, /arxiv\.org\/abs\/2610\.11113/);
+    assert.match(proposal, /2026-11-07 10:00/);
+    const command = proposal.match(/确认复现 [0-9a-f]{12}/)?.[0];
+    assert.ok(command);
+    assert.equal(collection().length, 0);
+    assert.equal(jobs().length, 0);
+    advance();
+    return command;
+  }
+  const first = await propose();
+  const project = h.cfg.simulation.lifeButler.modules.paper;
+  project.keywords = ['orbit'];
+  await send(first);
+  project.keywords = ['vector'];
+  assert.equal(instance.pipeline.paperSelection(), null);
+  await send(first);
+  assert.equal(collection().length, 0);
+  assert.equal(jobs().length, 0);
+  await refresh();
+  const second = await propose();
+  await send('取消复现');
+  await send(second);
+  advance();
+  const confirm = await propose();
+  const id = ++seq;
+  const result = await send(confirm, id);
+  assert.match(result, /已安排提醒/);
+  await send(confirm, id);
+  advance();
+  await send(confirm);
+  assert.equal(collection().length, 1);
+  const row = JSON.parse(collection()[0].value);
+  assert.equal(row.link, 'https://arxiv.org/abs/2610.11113');
+  assert.equal(row.title, 'Small Models');
+  assert.equal(jobs().length, 1);
+  const [job] = jobs();
+  assert.equal(job.runAfter, +new Date(2026, 10, 7, 10, 0));
+  assert.equal(job.payload.commitment.goal, '复现文献 ' + row.id);
+  assert.equal(job.payload.commitment.target_session, 'private:123');
+  t.mock.timers.tick(job.runAfter - Date.now() + 10);
+  const n = h.calls.sent.length;
+  const run = queue.handlers.get('commitment.check');
+  await run(job);
+  await run(job);
+  assert.equal(h.calls.sent.length, n + 1);
+  assert.match(h.calls.sent.at(-1).text, new RegExp('复现文献 ' + row.id));
+  assert.equal(requests.length, 2);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+
+test('project paper bridge: only an approved daily job can link one delivered list to a private collection', async t => {
+  const startTime = Date.parse('2026-11-02T09:30:00+08:00');
+  t.mock.timers.enable({ apis: ['Date'], now: startTime });
+  const advance = () => t.mock.timers.tick(2200);
+  const feed = [
+    ['Orbit Study', 'No overlap'],
+    ['Vector Search', 'See https://github.com/fixture/hidden for additional material.'],
+    ['Small Models', 'Efficient vector matching.'],
+    ['Night Sky', 'Unrelated'],
+  ];
+  const xml = '<feed>' + feed.map(([title, summary], i) =>
+    '<entry><title>' + title + '</title><summary>' + summary + '</summary>' +
+    '<id>https://arxiv.org/abs/2610.1111' + (i + 1) + 'v1</id><published>' +
+    new Date(startTime - 60000 * (i + 1)).toISOString() + '</published></entry>').join('') + '</feed>';
+  const life = { enabled: true, quietHours: { enabled: false }, digest: { timezone: 'Asia/Shanghai' }, modules: { paper: { time: '10:00', frequency: 'daily',
+    enabled: true, source: 'arxiv', topics: ['cs.AI'], count: 5, keywords: ['vector'],
+  } } };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: true }, nightQuiet: { enabled: false } };
+  let instance, started, seq = 5300;
+  const requests = [];
+  const { h } = await fixture(t, {
+    Date,
+    createLifeButler(port, options) {
+      const butler = createLifeButler(port, {
+        ...options, resolve: async () => ['93.184.216.34'], summarizer: null,
+        fetchImpl: async (url, opts) => {
+          requests.push([new URL(url).hostname, opts.method ?? 'GET']);
+          return new Response(xml, { headers: { 'content-type': 'application/atom+xml' } });
+        },
+      });
+      instance = butler;
+      const start = butler.start;
+      butler.start = () => (started = start());
+      return butler;
+    },
+  }, { config: { simulation: { ...simulation, lifeButler: life } } });
+  await h.syncLifeButler();
+  await started;
+  assert.equal(instance?.started, true);
+  h.setSnowlumaConnected(true);
+  const queue = h.getJobQueue();
+  const jobs = () => queue.listByDedupePrefix('commitment:');
+  const collection = () => h.getOutbox().db.all("SELECT value FROM meta WHERE key GLOB 'whale-reading:*'");
+  const send = async (text, id = ++seq) => {
+    const before = requests.length;
+    const event = { user_id: 123, self_id: 999, message_id: id,
+      time: Math.floor(Date.now() / 1000), message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(requests.length, before, 'the QQ command must use only the local sample');
+    assert.equal(h.calls.prompts.length, 0);
+    return h.calls.sent.at(-1)?.text;
+  };
+  const paper = h.cfg.simulation.lifeButler.modules.paper;
+  const at = startTime + 30 * 60000;
+  const run = queue.handlers.get('life.push');
+  const jobFor = n => queue.findByDedupe('life:push:paper:' + (at + n * 86400000));
+  const go = async n => {
+    const job = jobFor(n);
+    assert.ok(job, 'missing daily job ' + n);
+    assert.equal(job.payload.reason, 'schedule');
+    t.mock.timers.tick(job.runAfter - Date.now() + 100);
+    const first = h.getOutbox().db.get("SELECT id FROM jobs WHERE state='pending' AND run_after<=? ORDER BY run_after,id LIMIT 1", Date.now());
+    assert.equal(first?.id, job.id);
+    await queue.runDueOnce();
+    assert.equal(jobFor(n).attempts, 1);
+    assert.equal(requests.length, n + 2, 'one initial sample and one request per scheduled slot');
+  };
+  const propose = async () => {
+    const text = await send('开启每日项目论文');
+    assert.match(text, /10:00（Asia\/Shanghai）/);
+    const command = text.match(/确认每日项目论文 [a-f0-9]{12}/)?.[0];
+    assert.ok(command);
+    advance();
+    return command;
+  };
+  const first = await propose();
+  assert.match(await send('取消每日项目论文申请'), /已取消/);
+  advance();
+  assert.match(await send(first), /没有匹配/);
+  advance();
+  const expired = await propose();
+  t.mock.timers.tick(120000);
+  assert.match(await send(expired), /没有匹配/);
+  advance();
+  const command = await propose();
+  assert.match(await send(command), /已开启每日项目论文/);
+  advance();
+  assert.match(await send('每日项目论文状态'), /已开启/);
+  assert.equal(requests.length, 0);
+  const n = h.calls.sent.length;
+  const initial = queue.findByDedupe('life:push:initial:paper:2026-11-02');
+  assert.ok(initial && initial.runAfter < Date.now());
+  await queue.runDueOnce();
+  assert.deepEqual(requests, [['export.arxiv.org', 'GET']]);
+  assert.equal(h.calls.sent.length, n);
+  await go(0);
+  assert.equal(h.calls.sent.length, n + 1);
+  const list = h.calls.sent.at(-1).text;
+  assert.match(list, /1\. Vector Search/);
+  assert.match(list, /2\. Small Models/);
+  assert.doesNotMatch(list, /待核对|fixture\/hidden|Orbit Study|Night Sky/);
+  const db = h.getOutbox().db;
+  const journal = () => db.all("SELECT value FROM meta WHERE key GLOB 'project-papers:journal:*'");
+  assert.equal(journal().length, 1);
+  assert.ok(JSON.parse(journal()[0].value).value[0].sentAt);
+  assert.doesNotMatch(JSON.stringify(journal()), /Small Models|Vector Search|vector|待核对/);
+  advance();
+  await send('第二篇放进文献库');
+  assert.equal(collection().length, 1);
+  assert.equal(JSON.parse(collection()[0].value).title, 'Small Models');
+  assert.equal(jobs().length, 0);
+  const after = h.calls.sent.length;
+  assert.equal((await run(jobFor(0))).skipped, 'already-recorded');
+  assert.equal(requests.length, 2);
+  assert.equal(h.calls.sent.length, after);
+  await go(1);
+  assert.equal(h.calls.sent.length, after);
+  assert.equal(JSON.parse(journal()[0].value).value.length, 1);
+  advance();
+  paper.keywords = ['orbit'];
+  assert.match(await send('每日项目论文状态'), /已暂停/);
+  paper.keywords = ['vector'];
+  advance();
+  assert.match(await send('每日项目论文状态'), /已暂停/);
+  advance();
+  assert.match(await send('关闭每日项目论文'), /已关闭/);
+  advance();
+  assert.match(await send('每日项目论文状态'), /未开启/);
+  assert.equal(h.calls.prompts.length, 0);
+});
+
+test('owner page bridge: one confirmed private read returns metadata, then the owner may save the article separately', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-04T10:00:00+08:00') });
+  const requests = [];
+  const lookups = [];
+  const sample = '<!doctype html><html><head><meta charset="utf-8">' +
+    '<title>Vector Reading</title><meta name="description" content="Query aggregation for small vectors.">' +
+    '</head><body>Do not include this paragraph.</body></html>';
+  const net = {
+    async resolve(host) { lookups.push(host); return ['93.184.216.34']; },
+    request(options, receive) {
+      requests.push({ method: options.method, path: options.path });
+      const req = new EventEmitter();
+      req.destroy = () => { req.destroyed = true; };
+      req.setTimeout = () => req;
+      req.end = () => queueMicrotask(() => {
+        const response = Readable.from([Buffer.from(sample)]);
+        response.statusCode = 200;
+        response.headers = { 'content-type': 'text/html; charset=utf-8' };
+        receive(response);
+      });
+      return req;
+    },
+  };
+  const simulation = { commitments: { enabled: true }, reminders: { enabled: false }, nightQuiet: { enabled: false } };
+  const { h } = await fixture(t, {
+    Date,
+    readPagePreview: input => readPagePreview(input, net),
+  }, { config: { simulation } });
+  h.setSnowlumaConnected(true);
+  const db = h.getOutbox().db;
+  const library = () => db.all("SELECT value FROM meta WHERE key GLOB 'whale-reading:*'");
+  let seq = 8500;
+  const send = async (text, id = ++seq) => {
+    t.mock.timers.tick(2100);
+    const event = { user_id: 123, self_id: 999, message_id: id, time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text } }] };
+    await h.processInbound('private', 123, event, h.recordInbound('private', 123, event));
+    assert.equal(h.calls.prompts.length, 0, 'web data must stay out of the agent');
+    return h.calls.sent.at(-1)?.text;
+  };
+  const url = 'https://arxiv.org/abs/2610.11113v2';
+  const propose = async () => {
+    const prompt = await send('读网页 ' + url);
+    assert.ok(prompt.includes(url));
+    const command = prompt.match(/确认读网页 [a-f0-9]{12}/)?.[0];
+    assert.ok(command);
+    assert.equal(lookups.length, 0);
+    assert.equal(requests.length, 0);
+    return command;
+  };
+  await send('读网页 ' + url + '?extra=1');
+  const cancelled = await propose();
+  await send('取消读网页');
+  await send(cancelled);
+  const command = await propose();
+  const id = ++seq;
+  const preview = await send(command, id);
+  assert.match(preview, /Vector Reading/);
+  assert.match(preview, /Query aggregation/);
+  assert.ok(preview.includes('稍后读 ' + url));
+  assert.doesNotMatch(preview, /Do not include|<title>/);
+  assert.equal(library().length, 0);
+  assert.ok(!JSON.stringify(db.all('SELECT payload_json FROM outbox')).includes(command.slice(-12)));
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT payload_json FROM outbox')), /Vector Reading|2610\.11113|Query aggregation/);
+  await send(command, id);
+  await send(command);
+  assert.match(await send('稍后读 ' + url), /已收藏/);
+  assert.equal(library().length, 1);
+  assert.equal(JSON.parse(library()[0].value).link, 'https://arxiv.org/abs/2610.11113');
+  assert.deepEqual(lookups, ['arxiv.org']);
+  assert.deepEqual(requests, [{ method: 'GET', path: '/abs/2610.11113v2' }]);
+  assert.equal(h.getJobQueue().listByDedupePrefix('commitment:').length, 0);
+});
+
+// The scope is fixed at boot and checked again at every transport boundary.
+test('owner-private installation denies group, forged sender, owner changes and mixed HTTP routes', () => {
+  let owner = 100001;
+  const make = pin => createPrivateRoute(pin, () => owner);
+  for (const pin of [null, false, 0, '0100001', '100001 ', 100002, [owner], Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => make(pin), /私聊限定/);
+  }
+  const guard = make('100001');
+  const event = { message_type: 'private', user_id: owner, sender: { user_id: String(owner) } };
+  assert.ok(guard.acceptsEvent(event));
+  for (const bad of [null, { ...event, group_id: 123 }, { ...event, message_type: 'group' },
+    { ...event, sender: { user_id: 100002 } }, { ...event, user_id: [owner] }]) {
+    assert.equal(guard.acceptsEvent(bad), false);
+  }
+  guard.requireRoute('private', owner);
+  guard.requireHttp('send_private_msg', { user_id: owner });
+  for (const [action, params] of [['send_group_msg', { group_id: owner }], ['send_msg', { user_id: owner }],
+    ['send_private_msg', { user_id: owner, group_id: 0 }], ['send_private_msg', { user_id: 100002 }]]) {
+    assert.throws(() => guard.requireHttp(action, params), { code: 'PRIVATE_ROUTE_DENIED', permanent: true });
+  }
+  assert.throws(() => guard.requireRoute('group', owner));
+  owner = 100002;
+  for (const id of [100001, owner]) {
+    assert.throws(() => guard.requireRoute('private', id));
+    assert.equal(guard.acceptsKey('private:' + id), false);
+  }
+  assert.equal(guard.acceptsEvent(event), false);
+  assert.equal(make(undefined).acceptsKey('group:123'), true);
+});
+
+test('private delivery can pass blocked backlog without claiming, rewriting or deleting it', async () => {
+  const db = openRouteDb({ file: ':memory:', logger: () => {} });
+  try {
+    let owner = 100001;
+    const scope = createPrivateRoute(owner, () => owner);
+    const sent = [];
+    const box = new RouteOutbox({ db, acceptsKey: scope.acceptsKey, logger: () => {},
+      deliver: async payload => { sent.push(payload.text); return { messageId: 432 }; } });
+    const add = (key, text) => box.enqueue({ key, kind: 'text', payload: { text } });
+    for (let n = 0; n < 35; n++) add('group:123456', 'held-' + n);
+    add('private:100002', 'other');
+    const held = db.all('SELECT * FROM outbox ORDER BY id');
+    const target = add('private:100001', 'owner');
+    owner = 100002;
+    assert.equal(await box.drainOnce(), 'idle');
+    assert.equal(await box._attempt(target.id), 'skipped');
+    owner = 100001;
+    await box.drainOnce();
+    assert.deepEqual(sent, ['owner']);
+    assert.equal(box.get(target.id).state, 'sent');
+    assert.deepEqual(db.all('SELECT * FROM outbox WHERE id < ? ORDER BY id', target.id), held);
+  } finally { db.close(); }
+});
+
+test('private route integration blocks live group and retarget attempts before enqueue', async t => {
+  const { h, requestRoute } = await fixture(t, {}, { config: { ownerQQ: 123, ownerPrivateTarget: '123' } });
+  h.setSnowlumaConnected(true);
+  const group = () => requestRoute('/api/send/group', { groupId: '456', message: 'blocked' });
+  const owner = () => requestRoute('/api/send/private', { userId: '123', message: 'allowed' }, false);
+  assert.equal((await group()).status, 403);
+  h.setMode('closed-agent');
+  assert.equal((await owner()).status, 200);
+  h.cfg.ownerQQ = 456;
+  assert.equal((await owner()).status, 403);
+  assert.equal((await requestRoute('/api/send/private', { userId: '456', message: 'blocked' }, false)).status, 403);
+  const http = h.calls.http.filter(x => x.url.includes('/send_')).map(x => [x.url.split('/').at(-1), x.body.user_id]);
+  assert.deepEqual(http, [['send_private_msg', 123]]);
+  assert.equal(h.calls.sent.length, 0);
 });

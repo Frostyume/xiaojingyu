@@ -530,6 +530,28 @@ function requireStandaloneImage(file) {
   } finally { fs.closeSync(fd); }
 }
 
+// A shared schema version does not mean a previous worker can interpret
+// newer commands or recover their delivery proofs. Count historical rows
+// too, from one read snapshot, without returning their contents.
+export function legacyRollbackRisks(db) {
+  const { commitments, deliveries, protectedEvents, privateRecords } = db.get(`
+    SELECT
+      (SELECT COUNT(*) FROM jobs WHERE type='commitment.check') AS commitments,
+      (SELECT COUNT(*) FROM outbox WHERE kind IN ('commitment','commitment-reply')) AS deliveries,
+      (SELECT COUNT(*) FROM events WHERE CASE
+         WHEN payload_json IS NULL OR payload_json='' THEN 0
+         WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pairedInbox') IS NOT NULL
+         ELSE 1 END) AS protectedEvents,
+      (SELECT COUNT(*) FROM meta WHERE key GLOB 'whale-*' OR key GLOB 'memory-question:*'
+         OR key GLOB 'memory-seq:*') AS privateRecords
+  `);
+  const counts = { commitments, deliveries, protectedEvents, privateRecords };
+  if (!Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('Invalid rollback risk counts');
+  }
+  return counts;
+}
+
 // Offline preflight. The original database path is identity input only.
 // Never open that path, migrate a file, or include individual rows in output.
 export function inspectDailySnapshot(file, sourcePath, reviewShares = null) {
@@ -680,10 +702,22 @@ export function pruneDatabase(db, {
     // retryable job still needs its receipts, even if a delete was ignored.
     // A dead job with an unreadable outcome still needs review. An explicit
     // acknowledgment starts the normal retention period at its updated_at.
+    // Preserve the newest open delegation even after its scheduler has finished.
+    // An unreadable latest entry requires review before deleting its only record.
     out.jobs = db.run("DELETE FROM jobs WHERE created_at < ? AND updated_at < ? AND state IN ('done','dead','cancelled') " +
+      "AND NOT (type='commitment.check' AND id IN (SELECT MAX(id) FROM jobs WHERE type='commitment.check' GROUP BY job_key) " +
+      "AND CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json,'$.commitment.status'),'') " +
+      "NOT IN ('done','cancelled','expired','failed') ELSE 1 END) " +
       "AND NOT (state='dead' AND last_error IS ?) " +
       "AND NOT (type='reminder.due' AND state='cancelled' AND run_after >= ?) AND " + reminderSettled,
       cutoff, cutoff, JobQueue.reviewStopReason, reminderCutoff, reminderCutoff, pendingKeys, pendingKeys).changes;
+    // Proposals may contain private goals. Remove expired requests and age out
+    // consumed receipts using the normal retention period.
+    db.run("DELETE FROM meta WHERE key GLOB 'whale-mail:*' AND CASE WHEN json_valid(value) THEN " +
+      "CAST(json_extract(value,'$.until') AS INTEGER)<=? ELSE 0 END", now);
+    db.run("DELETE FROM meta WHERE key GLOB 'whale-approval:*' AND CASE WHEN json_valid(value) THEN " +
+      "(json_extract(value,'$.status')='pending' AND json_extract(value,'$.expiresAt')<=?) OR " +
+      "(json_extract(value,'$.decidedAt')<? AND COALESCE(json_extract(value,'$.retainUntil'),0)<=?) ELSE 0 END", now, cutoff, now);
     // Memory checkpoints carry only a day/target hash and completion time.
     db.run("DELETE FROM meta WHERE key GLOB 'daily-memory:*' AND value<>'' AND value NOT GLOB '*[^0-9]*' AND CAST(value AS INTEGER)<?", cutoff);
     // Keep the delivery evidence until its originating job can no longer
@@ -730,13 +764,27 @@ export function pruneDatabase(db, {
       )
       DELETE FROM outbox WHERE created_at < ? AND updated_at < ? AND state IN ('sent','dead','cancelled')
         AND id NOT IN (SELECT value FROM json_each(?))
+        -- A local day can exceed the minimum 24-hour retention window.
+        AND NOT (kind='commitment' AND updated_at >= ?)
+        AND NOT (kind='commitment' AND EXISTS (
+          SELECT 1 FROM jobs j WHERE j.type='commitment.check'
+            AND j.dedupe_key=replace(outbox.dedupe_key, ':notify:', ':')
+            AND j.state IN ('pending','running','dead')
+        ))
         AND ${reminderSettled}
         AND (dedupe_key IS NULL OR instr(dedupe_key, '#') = 0 OR ${batchKey} NOT IN (SELECT batch FROM retained))`,
-      cutoff, cutoff, reminderCutoff, retainedBatches, cutoff, cutoff, protectedIds, reminderCutoff, pendingKeys, pendingKeys).changes;
+      cutoff, cutoff, reminderCutoff, retainedBatches, cutoff, cutoff, protectedIds,
+      new Date(now).setHours(0, 0, 0, 0), reminderCutoff, pendingKeys, pendingKeys).changes;
     if (quotaKeys.length) db.run(`DELETE FROM meta WHERE key IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (SELECT 1 FROM outbox WHERE id=CAST(meta.value AS INTEGER))`, JSON.stringify(quotaKeys));
     return removed;
   });
   out.usage = db.run('DELETE FROM usage_ledger WHERE created_at < ?', cutoff).changes;
   return out;
+}
+
+// A separately keyed store for local account grants. Never run the bridge
+// migrations or start the regular backup cycle against this database.
+export function openCredentialDatabase(file, readonly) {
+  return new Db(new DatabaseSync(file, { readOnly: readonly }), { file, readonly });
 }

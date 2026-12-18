@@ -35,7 +35,8 @@ function tempName(file) {
 }
 
 /** 原子写 JSON（2 空格缩进 + 结尾换行，便于 diff）。失败时清掉临时文件再抛。 */
-export function atomicWriteJson(file, obj, { beforeReplace } = {}) {
+export function atomicWriteJson(file, obj, { beforeReplace, prepared } = {}) {
+  if (prepared) return prepared.publish(file, obj, beforeReplace, renameWithRetry);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempName(file);
   try {

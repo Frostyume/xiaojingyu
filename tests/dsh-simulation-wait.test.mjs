@@ -4,6 +4,7 @@
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
+import test from 'node:test';
 import fs from 'node:fs';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from '../channels/dsh/client.js';
 
@@ -66,4 +67,8 @@ async function main() {
   console.log('RESULT=' + (hasWait ? 'WAIT_TOOL_VISIBLE' : 'CHECK_FAILED'));
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+if (process.env.QQ_BRIDGE_TEST_LIVE !== '1') {
+  test.skip('DSH integration requires explicit QQ_BRIDGE_TEST_LIVE=1 and a dedicated test host', () => {});
+} else {
+  main().catch((e) => { console.error(e); process.exit(1); });
+}

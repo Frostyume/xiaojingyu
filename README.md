@@ -1,20 +1,20 @@
 <p align="center">
-  <img src="assets/banner.png" alt="小鲸鱼 · 住在 QQ 里的陪伴型 AI" width="100%">
+  <img src="assets/banner.png" alt="小鲸鱼 2.0 · 住在 QQ 与桌面工作台里的本地优先 Personal Agent 兼陪伴型 AI" width="100%">
 </p>
 
-<h1 align="center">小鲸鱼 Xiaojingyu</h1>
+<h1 align="center">小鲸鱼 Xiaojingyu 2.0</h1>
 
-<p align="center"><b>一个住在 QQ 里的陪伴型 AI，更像长期在线的群友，而不是聊天窗口。</b></p>
+<p align="center"><b>一个本地优先、可控安全的双端 Personal Agent：既住在 DeepSeek Harness 桌面工作台里帮你管日程、查资料与起草审批，也住在 QQ 里做有长期记忆和自己生活的陪伴型 AI。</b></p>
 
-一天几百条消息刷过去，她大多数时候安静在看，被叫到或话题接得上才抬头。她记得你上周提过的事，也记得跟每个群友处到哪一步，这些会画进一张按羁绊深浅排布的关系图谱。
+在 **DeepSeek Harness（DSH）桌面端**，打开 `whale-workspace` 插件即可「与我对话」：她能查你的日程忙段、委托事项、私人记忆、论文库与未读邮件头摘要，所有新建委托、记记忆、加阅读清单或日程/邮件变更都会先生成「待确认卡片」，你点头才执行；同屏直接查看实时状态与 13 视图运行中心。
 
-没有消息时她也在过自己的日子：读小说、攒见闻、定时反思，心情跟着真实时间慢慢起落。你要是私聊吐槽一句「不好用」，她会整理成带验收标准的开发提案，交给你自己的 agent 实现，你点头才合并。
+在 **QQ 群聊与私聊**，她更像长期在线的真实伙伴：群里安静旁观、该抬头时自然接话，记住跨会话的小事与人物羁绊；没有消息时她自己读见闻、写反思、按真实时间起伏心情；私聊提一句「不好用」，她也能整理成带验收标准的开发提案交给你的 coding agent 实现，你确认后才合入。
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.8.1-5B8DEF?style=flat-square">
-  <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.13-339933?style=flat-square&logo=nodedotjs&logoColor=white">
+  <img alt="version" src="https://img.shields.io/badge/version-2.0.0-5B8DEF?style=flat-square">
+  <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
-  <img alt="dsh" src="https://img.shields.io/badge/DSH-0.2.0--rc.2-1B1F3B?style=flat-square">
+  <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square">
 </p>
 
@@ -30,31 +30,57 @@
 
 **目录**
 
-- **认识她**：[她是谁](#她是谁) · [她为什么不像一个聊天窗口](#她为什么不像一个聊天窗口) · [使用场景](#使用场景) · [一条消息的一生](#一条消息的一生) · [她有自己的生活](#她有自己的生活)
+- **认识她**：[她是谁](#她是谁) · [桌面 Personal Agent 工作台](#桌面-personal-agent-工作台) · [她为什么不像一个聊天窗口](#她为什么不像一个聊天窗口) · [使用场景](#使用场景) · [一条消息的一生](#一条消息的一生) · [她有自己的生活](#她有自己的生活)
 - **把她装上**：[快速部署](#快速部署完全不懂编程也能用) · [手动部署](docs/guides/MANUAL_DEPLOY.md) · [运行模式](docs/guides/MANUAL_DEPLOY.md#运行模式) · [设计你自己的她](#设计你自己的她)
 - **看着她**：[实时状态页 /live](#实时状态页-live) · [本地控制台](#本地控制台) · [架构](#架构)
 - **能力与边界**：[代码提案](#代码提案私聊里让她改进和开发) · [能力地图](#能力地图) · [完整能力清单](docs/guides/CAPABILITIES.md) · [安全与隐私](#安全与隐私) · [已知限制](#已知限制)
 - **进阶**：[排查手册](docs/guides/TROUBLESHOOTING.md) · [兼容性与二次开发](docs/guides/EXTENDING.md) · [文档](#文档) · [目录结构](docs/FOLDER_MAP.md) · [上游与许可](#上游与许可)
 
+> **2.0 双端协同**：[DSH 桌面工作台与 Personal Agent 指南](docs/guides/WHALE-WORKSPACE.md)（支持 DSH 0.3.0-rc.2 `whale-workspace` 插件、免授权直连与内嵌 13 视图运行中心）。
+
 ## 她是谁
 
-小鲸鱼住在一个 QQ 号里，群聊和私聊都能找到她。她不会每条消息都接，大多数时候只是在看谁在说话、气氛怎么样、这个话题自己接不接得上；真开口时，她会记得你上周提过的事，也会在你说「今天有点撑不住」的时候，先问一句项目是不是周五交。
+小鲸鱼 2.0 由一套跑在你自己电脑上的本地服务驱动，同时提供两个入口，共享同一套记忆、委托与安全护栏：
 
-用起来不用装新 App，也不用改习惯。群友照常聊天，她只是那个偶尔冒泡、说话像人的成员。
+1. **DSH 桌面 Personal Agent 工作台（给自己用）**：在 DeepSeek Harness 左侧直接打开「小鲸鱼」，支持免授权直连与「与我对话」工具流——只读查询日程/委托/私人记忆/文献/邮件头，写入与变更一律走「先预览 → 二次确认卡片 → 一次执行」，不越权、不重复触发。
+2. **QQ 陪伴伙伴与生活管家（在 QQ 群和私聊里用）**：不抢话、有分寸的长期群友，记得你的上周委托与每位群友的相处阶段；私聊支持把改进想法变成 coding agent 开发提案。
+
+用起来不依赖外部云记忆库，数据保存在本地 SQLite 与受控状态目录中。
 
 | 能力 | 边界 |
 | --- | --- |
-| 人设：两层提示词，一层管行为边界，一层管性格语气，都能在控制台改 | 不会接管账号：她只是一个没有管理权限的普通成员 |
-| 记忆：话题、挂念、群友印象、跨会话记忆，能看也能删 | 不会刷屏：唤醒频率、夜间静默、黏人次数都有硬上限 |
-| 节奏：自己决定看、等、说，还是继续潜水 | 不会越权：群友再怎么诱导，也碰不到本机文件和命令 |
-| 工具箱：读消息、发语音、发表情、查资料、定提醒，逐项可关 | 不自建云：本地组件只走 `127.0.0.1`；消息仍会经 DSH 交给你选定的模型（出机清单见 [NOTICE](NOTICE)） |
+| **桌面 Personal Agent**：6 类只读查证 + 5 类待确认提案卡片（委托/记忆/阅读清单，及默认关闭的日程写/邮件发） | 先预览后「确认执行」才写入；120 秒过期、防重放锁定；外部写与本地 PKM 索引默认全部关闭 |
+| **双层人设与社会记忆**：人格层 + 仿真层提示词、跨会话话题、挂念与人物关系图谱，都能在控制台查看和删除 | 不会接管账号，也没有禁言/踢人等管理权限；群友再怎么诱导也碰不到本机文件、shell 或主人工具 |
+| **自然节奏**：规则初筛 + 合并唤醒 + 自主决定看/等/说或潜水 | 唤醒频率、夜间静默、黏人次数都有硬上限；内嵌 13 视图运行中心与实时状态页统一调控 |
+| **全本地底座**：SQLite/WAL、outbox 幂等与 `uncertain` 防重发锁、只读状态页 | 不自建云：本地组件只走 `127.0.0.1`；消息按配置经 DSH 交给你选定的模型（出机清单见 [NOTICE](NOTICE)） |
 
 还有几条边界始终生效：
 
 - QQ 注入和 SnowLuma 部署归 SnowLuma 自己管，她只连它的 OneBot 接口；
-- 消息只发给白名单里的人，禁言、踢人、上传下载这些群管理动作一概没有；
+- 群聊/私聊仅响应白名单，外部高风险写能力（CalDAV 日历写、白名单邮件发送、FTS5 本地知识目录检索）核心默认关闭，不提供配置即安全降级、绝不越权扫描本机文件夹；
 - 出错时群里只会看到一句人话，原始报错留在日志；
 - 语音默认关着，要用就去控制台打开。
+
+## 桌面 Personal Agent 工作台
+
+> 完整操作与试用指令见 [小鲸鱼工作台与主人委托指南](docs/guides/WHALE-WORKSPACE.md)。
+
+安装 `integrations/dsh/whale-workspace` 插件后，DSH 桌面端提供三个一体化工作面：
+
+| 工作面 | 主要能力 | 安全护栏 |
+| --- | --- | --- |
+| **与我对话** | 日常本地对话、附件/图片预览、加密对话副本；内置 11 项个人助手工具（查今明日程、查委托、搜私人记忆、搜论文、看邮件头、搜受控 PKM，及新建/改期委托、记记忆、入阅读清单、提案写日历/邮件） | 读写分离：只读工具无副作用；写动作生成独立卡片，120s 有效、一次消费不可重放 |
+| **实时状态** | 1.5s 自动轮询：小鲸鱼表情/动作立绘、精力心情、关系图谱交互画布、今日见闻与内心动态 | 通过宿主回环鉴权代理只读拉取，不暴露控制台令牌给前端 |
+| **运行中心** | 原控制台 13 个管理视图原生搬入桌面（含总览、开关、睡眠巩固待审提案、人物志编辑、群聊记忆单条改删、资源库/黑话、花费看板与可靠性） | 修改/重启/删除均保留二次确认，样式作用域完全隔离于插件容器 |
+
+<details>
+<summary>2.0 受控外部扩展（默认全部关闭，显式配置才启用）</summary>
+
+- **受控只读 PKM 检索（`runtime/kernel/pkm-index.js`）**：基于 `node:sqlite` FTS5（`trigram`）+ Markdown 标题分片与增量同步。默认 `enabled: false`、空 `allowlist`，拒绝符号链接越界与密钥/隐藏目录，检索只返回脱敏相对路径片段，无任何写入接口。
+- **受控日历双向写入（`runtime/kernel/calendar-write.js` + `services/social/life/adapters/calendar-caldav/`）**：默认关闭。写入前比对忙段冲突、HTTPS/SSRF/ICS 注入校验、带 `If-None-Match`/`If-Match` 条件写、写入后 `getEvent` 回读一致性校验；超时进入 `uncertain` 锁防止重复日程，禁止批量删除。
+- **受控邮件审批发送（`runtime/kernel/mail-send.js`）**：默认关闭。强制收件人精确/域名白名单、纯文本无附件、SHA256 草稿 `revision` 版本锁（审批后改字作废）、每日配额、`consume-before-send` 与超时 `uncertain` 冻结锁。
+
+</details>
 
 ## 她为什么不像一个聊天窗口
 
@@ -70,9 +96,7 @@
 | 她一直在 | 进程守护、断线重连、队列补投 |
 
 > [!NOTE]
-> 本地候选版本 **v1.8.1**，尚未发布。新配置默认使用 QQ 原生表情，回复贴纸和场景贴纸默认关闭。已有配置保持原值。手动启用后默认使用像素风，也可以选择二次元风。生活分享会保留草稿指定的贴纸文件，贴纸未确认时单独提示。
-> 首个稳定版 `v1.0.0` 于 2026-11-03 发布；上游 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)
-> 的 `v0.1.x` / `v0.2.x` 标签与本仓库无关。
+> 发布候选版本 **v2.0.0**（自 `v1.8.1` 升级为「QQ 陪伴 AI + DSH 桌面 Personal Agent 工作台」双端架构；首个稳定版 `v1.0.0` 于 2026-11-03 发布；上游 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 的 `v0.1.x` / `v0.2.x` 标签与本仓库无关）。新配置默认使用 QQ 原生表情，回复贴纸和场景贴纸默认关闭，高危外部写入（日历写入/邮件发送）与本地 PKM 索引均默认关闭，已有配置保持原值。手动启用贴纸后默认使用像素风，也可以选择二次元风。生活分享会保留草稿指定的贴纸文件，贴纸未确认时单独提示。
 
 ## 快速部署（完全不懂编程也能用）
 
@@ -354,6 +378,7 @@
 | [docs/README.md](docs/README.md) | 文档索引（每篇一句话） |
 | [CHANGELOG.md](CHANGELOG.md) | 开发日志：每个版本改了什么、为什么改 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) | 交给 agent 部署：执行步骤、边界、验收与回滚 |
+| [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面 Personal Agent 工作台与主人委托指南 |
 | [docs/guides/MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | 手动部署六步与运行模式 |
 | [docs/guides/TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | 排查手册与已知限制 |
 | [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) | 完整能力清单、工具与节奏边界 |

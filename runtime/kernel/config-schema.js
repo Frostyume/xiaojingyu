@@ -178,6 +178,7 @@ const FIELD_META = {
   'simulation.media.maxBytes': { label: '单条图片总字节上限', group: '表情与图片', restart: 'bridge' },
   'simulation.media.maxCount': { label: '单条图片张数上限', group: '表情与图片', restart: 'bridge' },
   'simulation.media.maxPixels': { label: '单张图解码像素上限', group: '表情与图片', restart: 'bridge' },
+  'simulation.commitments.enabled': { label: '主人私聊委托', group: '提醒 / 天气 / 订阅', restart: 'bridge', description: '仅接受主人私聊的明确委托，依赖持久化队列与提醒开关' },
   'simulation.reminders.enabled': { label: '提醒', group: '提醒 / 天气 / 订阅', restart: 'none' },
   'simulation.reminders.overdueGraceMs': { label: '过期容忍（ms）', group: '提醒 / 天气 / 订阅', restart: 'none', min: 60000, max: 86400000 },
   'simulation.weather.enabled': { label: '天气', group: '提醒 / 天气 / 订阅', restart: 'none' },

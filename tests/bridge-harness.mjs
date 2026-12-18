@@ -1,3 +1,4 @@
+import * as coreDevProposals from '../runtime/orchestration/dev-proposals.js';
 // Execute the real bridge initialization/functions against temporary files and fake peers.
 // No production config, QQ connection, DSH process, or persistent home is accessed.
 import fs from 'node:fs';
@@ -30,6 +31,9 @@ import * as stateAcl from '../runtime/kernel/state-acl.mjs';
 import * as supervisor from '../runtime/kernel/supervisor.js';
 import * as coreDb from '../runtime/kernel/db.js';
 import * as reminderStorage from '../services/social/reminders.js';
+import * as lifePauseControl from '../runtime/kernel/life-notice-pause.js';
+import * as projectPaperControls from '../runtime/kernel/project-paper-policy.js';
+import * as delegations from '../runtime/kernel/owner-commitments.js';
 import * as coreOutbox from '../runtime/kernel/outbox.js';
 import * as coreJobs from '../runtime/kernel/jobs.js';
 import * as coreInbox from '../runtime/kernel/inbox.js';
@@ -90,6 +94,7 @@ import * as outerWorldNovel from '../services/social/outer-world/sources/novel.j
 import * as outerWorldPolicy from '../services/social/outer-world/policy.js';
 import * as outerWorldRatelimit from '../services/social/outer-world/ratelimit.js';
 import * as outerWorldSubtitle from '../services/social/outer-world/media/subtitle.js';
+import { whaleCore } from '../integrations/dsh/whale-workspace/lib/whale-persona.js';
 import { workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector } from '../channels/dsh/client.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -242,10 +247,11 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     finishBridgeExit,
     saveExitState: () => exitSavers.map(save => save()).every(ok => ok === true),
     recordSessionUsage, refreshLiveUsage,
-    getTestDatabase: () => db, getJobQueue: () => jobQueue, supervisorStatus, supervisorInstance, prepareGuardedRestart, syncReminderJobs, handleReminderJob, processDueReminders,
+    getTestOwnerService: () => ownerCommitments,
+    getTestDatabase: () => db, getJobQueue: () => jobQueue, supervisorStatus, taskSupervisorStatus, supervisorInstance, prepareGuardedRestart, syncReminderJobs, handleReminderJob, processDueReminders,
     runSleepConsolidation, syncSleep: syncCognitionSleepJob,
-    onebotSend, sendFixtureImage: sendImage, getOutbox: () => outbox, retireShareDelivery, shareQuotaReceipts, persistToolRead, captureSendGuard,
-    pending, recordInbound, processInbound, replayInbox, getInbox: () => inbox,
+    onebotSend, sendFixtureImage: sendImage, getOutbox: () => outbox, notifyDevProposalResults, retireShareDelivery, shareQuotaReceipts, persistToolRead, captureSendGuard,
+    pending, recordInbound, processInbound, replayInbox, safeForwardPreview, getInbox: () => inbox,
     getLifeButler: () => lifeButlerInstance,
     getSocialMemory: () => socialMemory,
     syncLifeButler,
@@ -304,7 +310,10 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // uptime 供 /api/live/snapshot 组装展示字段；夹具给一个固定值，断言不依赖真实时钟。
-    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: guarded ? { QQ_BRIDGE_GUARDED: '1' } : {}, uptime: () => 1234, exit: (code) => { throw new Error('unexpected exit ' + code); } },
+    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: {
+      ...(guarded ? { QQ_BRIDGE_GUARDED: '1' } : {}),
+      ...(globals.createDocumentLibrary ? { WHALE_DOCUMENTS_FILE: 'offline-manifest' } : {}),
+    }, uptime: () => 1234, exit: (code) => { throw new Error('unexpected exit ' + code); } },
     // 挂上原始回调：测试需要确定性地触发一次已排队的定时器（不等真实 60s~90min）。
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.__fixtureCallback = fn; timers.add(timer); return timer; },
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
@@ -313,8 +322,11 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     discoverDshLaunchToken: () => '', workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...imageLib, ...corePixelStickers, ...coreSceneStickers, ...coreMoodVoice, ...coreLifeShare, ...stateAcl, ...presetPrompt, ...quietHours, ...roleCard,
-    ...supervisor, ...reminderStorage, ...coreDb, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreConfigStore, ...coreStateFile, ...coreLogger,
+    ...supervisor, ...reminderStorage, ...coreDb, ...lifePauseControl, ...projectPaperControls, ...delegations, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreConfigStore, ...coreStateFile, ...coreLogger,
     ...coreControllerCli,
+    // 离线桥接默认不唤醒任何代理，专门的路由测试可显式注入记录桩。
+    requestWake: () => null,
+    wakeControllerViaCli: () => ({ ok: false, skipped: true, reason: 'offline-fixture' }),
     ...consoleAuth, ...consolePolicy, ...consoleLive,
     coreAtomicWriteJson: coreStateFile.atomicWriteJson,
     coreAtomicWriteText: coreStateFile.atomicWriteText,
@@ -341,7 +353,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     relationshipStageLabel: coreRelationshipModel.stageLabel,
     relationshipAxisWords: coreRelationshipModel.axisWords,
     relationshipBond: coreRelationshipModel.computeBond,
-    ...coreTtsEmotion, ...coreSpeech, ...coreFeatureLoader, ...coreEventBus, ...coreTransport, ...coreBudget, ...coreSignature, ...controlTiers, ...ownerConfig, ...featureSwitches, ...featureControl, ...coreBlacklist, ...coreTimeAwareness,
+    ...coreTtsEmotion, ...coreSpeech, ...coreFeatureLoader, ...coreEventBus, ...coreTransport, ...coreBudget, ...coreSignature, ...controlTiers, ...coreDevProposals, ...ownerConfig, ...featureSwitches, ...featureControl, ...coreBlacklist, ...coreTimeAwareness,
     ...esportsSchedule,
     ...esportsFeed,
     ...broadcastLimits,
@@ -352,6 +364,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...outerWorldPolicy,
     ...outerWorldRatelimit,
     ...outerWorldSubtitle,
+    whaleCore,
     deepMergeConfig: coreHealth.deepMerge,
     // ACL 收紧会 spawn icacls 去改**真实**文件系统；测试不该做这件事（同理见下面的
     // cleanupTemp / processAudioVolume 桩）。桩成成功，让 hardenStateDirAcl 走正常分支。
@@ -383,6 +396,8 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // Status pages probe the subtitle binary even when no video is requested.
     probeSubtitleTool: () => ({ ok: false, reason: 'dependency-missing' }),
     fetchSubtitleTrack: async () => ({ ok: false, reason: 'dependency-missing' }),
+    // Never pass the production network implementation into an offline fixture.
+    readPagePreview: null,
     ...globals,
   });
   // Execute the pure model view in the bridge realm. Its plain-object checks

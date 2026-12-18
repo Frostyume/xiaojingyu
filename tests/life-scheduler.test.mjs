@@ -462,6 +462,30 @@ test('notice window: same-category automatic updates survive restart and close o
   assert.equal(f.windows().length, 1);
 });
 
+test('notice window: local midnight separates fresh updates from a pre-resume batch', async t => {
+  const midnight = new Date(2026, 11, 17).getTime();
+  const released = [];
+  const f = windowFixture(t, { notify: async (text, meta) => {
+    if (meta.issuedAt < midnight) return { ok: false, state: 'blocked' };
+    released.push({ text, at: meta.issuedAt });
+    return { ok: true, state: 'sent' };
+  } });
+  f.setNow(midnight - 2 * MINUTE);
+  await f.publish('yesterday', 'Old item');
+  const original = f.windows()[0];
+  f.setNow(midnight);
+  f.restart();
+  const first = await f.publish('today', 'First fresh item');
+  f.advance(MINUTE);
+  const second = await f.publish('today-again', 'Second fresh item');
+  await f.publish('yesterday', 'A replay');
+  assert.equal(f.windows().length, 2);
+  assert.deepEqual(f.windows().find(row => row.id === original.id), original);
+  f.setNow(midnight + 10 * MINUTE);
+  assert.equal(await f.queue.runDue(), 2);
+  assert.deepEqual(released, [{ text: first.text + '\n\n' + second.text, at: midnight }]);
+});
+
 test('notice window: zero delivers immediately and a short custom window keeps module and deadline boundaries', async t => {
   const f = windowFixture(t, { settings: { coalesceMs: 0 } });
   assert.equal((await f.publish('A')).delivered, true);

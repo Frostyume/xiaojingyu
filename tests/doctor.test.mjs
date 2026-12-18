@@ -7,9 +7,58 @@ import path from 'node:path';
 import net from 'node:net';
 import {
   parseNetstatListens, parseProcessList, isDshProcess, isSnowLumaProcess,
-  listeningPortsOf, probeDshPorts, checkTcp, classifyLogLines, deepMerge,
+  listeningPortsOf, probeDshPorts, inspectDshEndpoint, checkTcp, classifyLogLines, deepMerge,
   freeDiskSpace, tailLines, pidAlive
 } from '../runtime/kernel/health.js';
+
+test('legacy.rollback checks all four record types independently without exposing owner data', async t => {
+  // Run only the storage section. No process discovery, network probes or writes to the project.
+  const source = fs.readFileSync(new URL('../tools/healthcheck.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('  const dbPath = ');
+  const end = source.indexOf('  // ── DSH', start);
+  assert.ok(start >= 0 && end > start);
+  const section = source.slice(start, end).replace(/await import\('[^']+\/db\.js'\)/g, 'storage');
+  assert.doesNotMatch(section, /import\(/);
+  const storage = await import('../runtime/kernel/db.js');
+  const { Inbox } = await import('../runtime/kernel/inbox.js');
+  const { Outbox } = await import('../runtime/kernel/outbox.js');
+  const { JobQueue } = await import('../runtime/kernel/jobs.js');
+  const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-doctor-'));
+  t.after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+  const secret = 'private:174826391', body = 'fixture-private-content';
+  const payload = JSON.stringify({ text: body, pairedInbox: 'fixture-opaque-id' });
+  const fixtures = {
+    commitments: db => db.run("INSERT INTO jobs(type,job_key,payload_json,state,run_after,created_at,updated_at) VALUES('commitment.check',?,?,'pending',1,1,1)", secret, payload),
+    deliveries: db => db.run("INSERT INTO outbox(key,kind,payload_json,state,created_at,updated_at) VALUES(?,'commitment-reply',?,'pending',1,1)", secret, payload),
+    protectedEvents: db => db.run("INSERT INTO events(direction,key,payload_json,created_at,processed_at) VALUES('in',?,?,1,1)", secret, payload),
+    privateRecords: db => db.run("INSERT INTO meta(key,value) VALUES(?,?)", 'whale-preference:fixture-key', body)
+  };
+  for (const scenario of ['empty', ...Object.keys(fixtures), 'damaged', 'missing']) {
+    const file = path.join(ROOT, scenario + '.db');
+    if (scenario === 'damaged') fs.writeFileSync(file, body.repeat(50));
+    else if (scenario !== 'missing') {
+      const db = storage.openDatabase({ file });
+      try { fixtures[scenario]?.(db); } finally { db.close(); }
+    }
+    const checks = [];
+    const deps = { fs, path, ROOT, cfg: { storage: { dbPath: file } }, storage, Inbox, Outbox, JobQueue,
+      SCHEMA_VERSION: storage.SCHEMA_VERSION, fmtBytes: n => String(n),
+      add: (id, status, title, detail, data) => checks.push({ id, status, title, detail, data }) };
+    await new Function(...Object.keys(deps), 'return (async () => {\n' + section + '\n})();')(...Object.values(deps));
+    const rows = checks.filter(row => row.id === 'legacy.rollback');
+    assert.equal(rows.length, 1, scenario);
+    const [result] = rows;
+    assert.doesNotMatch(JSON.stringify(result), /174826391|fixture-|private:/);
+    if (scenario === 'damaged' || scenario === 'missing') {
+      assert.ok(['warn', 'fail'].includes(result.status), scenario);
+      assert.equal(fs.existsSync(file), scenario === 'damaged');
+      continue;
+    }
+    assert.equal(result.status, scenario === 'empty' ? 'ok' : 'warn', scenario);
+    assert.deepEqual(result.data, Object.fromEntries(Object.keys(fixtures).map(k => [k, Number(k === scenario)])));
+    if (scenario === 'empty') assert.doesNotMatch(result.detail, /可直接启动|可安全回滚|允许启动旧版/);
+  }
+});
 
 test('parseNetstatListens: 只取 LISTENING 且解析 pid', () => {
   const text = [
@@ -54,6 +103,65 @@ test('probeDshPorts: 401 + dsh 响应体才算 DSH；超时不误判', async () 
   assert.equal(results.find((r) => r.port === 49983).looksDsh, true);
   assert.equal(results.find((r) => r.port === 5173).looksDsh, false);
   assert.equal(results.find((r) => r.port === 6000).looksDsh, false);
+});
+
+const host = { pid: 102, name: 'DeepSeek Harness.exe' };
+const listener = port => ({ pid: host.pid, addr: '127.0.0.1', port });
+const currentUrl = 'http://127.0.0.1:18080';
+const pairingPage = '<title>Connect to this Host</title>' + ' '.repeat(4900) + '<div id="dsh-device-pairing">PRIVATE</div>';
+const legacyPage = '<title>DeepSeek Harness</title>';
+function endpoint(replies, ports, url = currentUrl, extra = []) {
+  return inspectDshEndpoint(url, [host], [...ports.map(listener), ...extra], {
+    fetchImpl: async (href, init) => {
+      const reply = replies[new URL(href).port];
+      if (!reply) throw Object.assign(new Error(), { cause: { code: 'ECONNREFUSED' } });
+      if (reply === 'timeout') throw new Error('timeout');
+      if (init.credentials !== 'omit' || init.redirect !== 'manual') return new Response('unsafe probe');
+      return new Response(reply[1], { status: reply[0], headers: { 'X-DSH': 'DeepSeek', location: 'https://invalid.test/' } });
+    },
+  });
+}
+
+test('Desktop 0.3 pairing is detected beyond 2 KB without exposing data or claiming auth', async () => {
+  for (const port of [18080, 18081]) {
+    const result = await endpoint({ [port]: [401, pairingPage] }, [port]);
+    assert.deepEqual(result.pairingPorts, [port]);
+    assert.equal(result.state, 'pairing-page');
+    assert.equal(result.auth, 'unverified');
+    assert.equal(result.target, 0);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
+test('DSH port repair requires one identified owner and a definite refusal', async () => {
+  const valid = [200, legacyPage], other = { 18081: valid };
+  assert.equal((await endpoint(other, [18081])).target, 18081);
+  assert.equal((await endpoint({ ...other, 18080: valid }, [18080, 18081])).state, 'matched');
+  assert.equal((await endpoint({ ...other, 18082: valid }, [18081, 18082])).state, 'ambiguous');
+  assert.equal(isDshProcess({ name: 'helper.exe', cmd: 'DeepSeek Harness dsh' }), false);
+  for (const entry of [
+    endpoint(other, []), endpoint(other, [18081, 18080]),
+    endpoint(other, [18081], currentUrl, [{ ...listener(18081), pid: 42 }]),
+    endpoint({ ...other, 18080: 'timeout' }, [18081]),
+    endpoint({ ...other, 18080: valid }, [18081, 18080]),
+    endpoint({ ...other, 18080: [200, 'unrelated'] }, [18081]),
+    endpoint({ ...other, 18082: [401, pairingPage] }, [18081, 18082]),
+    ...['https://127.0.0.1:18080', 'http://example.test', currentUrl + '/custom', currentUrl + '?PRIVATE'].map(url =>
+      endpoint(other, [18081], url)),
+  ]) {
+    const result = await entry;
+    assert.equal(result.target, 0);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
+test('DSH probe rejects arbitrary headers, redirects, oversized prefixes and unowned ports', async () => {
+  for (const reply of [[200, 'DeepSeek dsh'], [302, legacyPage], [401, 'a'.repeat(32768) + pairingPage]]) {
+    const result = await endpoint({ 18080: reply }, [18080]);
+    assert.equal(result.state, 'unverified-listener');
+    assert.deepEqual(result.candidates, []);
+  }
+  assert.equal((await endpoint({ 18080: [200, legacyPage] }, [])).state, 'unverified-listener');
 });
 
 test('checkTcp: 本机监听可连、未监听报错', async () => {

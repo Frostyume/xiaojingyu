@@ -125,6 +125,11 @@ const LOCAL_EXECUTION_TOOLS = [
   'plugin_manager',
   // DSH 0.2.1-rc.2: plugin catalog, session history and interactive terminals.
   'plugin_market',
+  // DSH Desktop 0.3.0-rc.2. Older names remain denied for mixed installations.
+  'enter_worktree', 'exit_worktree', 'user_terminal_list', 'user_terminal_read',
+  'timeline_tree', 'timeline_pull', 'timeline_read', 'timeline_reply', 'timeline_tasks',
+  'cordis_inspect', 'document_render', 'document_convert', 'document_recalculate',
+  'list_host', 'apply_patch', 'schedule_view', 'schedule_edit', 'session_send_message', 'wait_agent',
   'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   //   ④ 无人值守的自我调度

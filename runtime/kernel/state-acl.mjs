@@ -175,6 +175,15 @@ export function hardenDir(dir) {
  */
 // 文件只授予当前 SID、SYSTEM 与管理员组。用数字 SID 回读，不依赖 icacls 显示语言。
 // CreateNew 将受保护的 DACL 与空文件同时创建，写入凭据前先复查。拒绝重解析点。
+const fileAclChecks = [
+  '$check = [IO.File]::GetAccessControl($p)',
+  '$entries = $check.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])',
+  'if (!$check.AreAccessRulesProtected -or $entries.Count -ne $ids.Count) { exit 3 }',
+  'foreach ($id in $ids) {',
+  "  if (!($entries | Where-Object { $_.IdentityReference.Value -eq $id -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' })) { exit 4 }",
+  '}',
+];
+
 const protectScript = [
   "$ErrorActionPreference = 'Stop'",
   'foreach ($p in (ConvertFrom-Json -InputObject $env:BRIDGE_PRIVATE_FILES)) {',
@@ -193,14 +202,81 @@ const protectScript = [
   '  if ((Get-Item -Force -LiteralPath $p).Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }',
   "  if ($env:BRIDGE_PRIVATE_ACTION -eq 'protect') { [IO.File]::SetAccessControl($p,$acl) }",
   '}',
-  '$check = [IO.File]::GetAccessControl($p)',
-  '$entries = $check.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])',
-  'if (!$check.AreAccessRulesProtected -or $entries.Count -ne $ids.Count) { exit 3 }',
-  'foreach ($id in $ids) {',
-  "  if (!($entries | Where-Object { $_.IdentityReference.Value -eq $id -and $_.AccessControlType -eq 'Allow' -and $_.FileSystemRights -eq 'FullControl' })) { exit 4 }",
-  '}',
+  ...fileAclChecks,
   '}'
 ].join('\n');
+
+// One Windows process checks the local manifest and all document attributes.
+// No caller input is interpolated into PowerShell. Nothing opens a document.
+// The checked digest is compared again by the reader alongside file identity.
+const documentQuery = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+$q = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+function Test-DocumentPath([string]$file, [bool]$missing) {
+  try {
+    if ($file -notmatch '^[A-Za-z]:\\' -or $file.Substring(3) -match '[:/]' -or
+        [IO.Path]::GetFullPath($file) -cne $file) { return $false }
+    $dir = [IO.Path]::GetPathRoot($file)
+    if ([IO.DriveInfo]::new($dir).DriveType -ne [IO.DriveType]::Fixed) { return $false }
+    foreach ($part in $file.Substring(3).Split('\')) {
+      if (!$part -or $part.StartsWith('.') -or $part -match '[. ]$') { return $false }
+      $dir = [IO.Path]::Combine($dir, $part)
+      if ($missing -and $dir -eq $file -and ![IO.File]::Exists($dir)) { break }
+      if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]'Hidden,System,Offline,ReparsePoint') { return $false }
+    }
+    return $true
+  } catch { return $false }
+}
+function Get-DocumentDigest([byte[]]$bytes) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+if (!$q.manifest) {
+  foreach ($file in $q.files) { [int](Test-DocumentPath $file $q.allowMissing) }
+  exit 0
+}
+$p = $q.manifest
+if (!(Test-DocumentPath $p $false)) { exit 2 }
+$file = Get-Item -Force -LiteralPath $p
+if ($file.PSIsContainer -or $file.LinkType -or $file.Length -gt 131072) { exit 2 }
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$ids = @($sid, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
+${fileAclChecks.join('\n')}
+$stream = [IO.File]::OpenRead($p)
+try {
+  if ($stream.Length -gt 131072) { exit 2 }
+  $bytes = New-Object byte[] $stream.Length
+  if ($stream.Read($bytes, 0, $bytes.Length) -ne $bytes.Length) { exit 2 }
+} finally { $stream.Dispose() }
+$outer = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes))
+if ((Get-DocumentDigest ([Text.Encoding]::UTF8.GetBytes($q.site + $outer.payload))) -cne $outer.checksum) { exit 5 }
+$data = ConvertFrom-Json -InputObject $outer.payload
+if ($data.version -ne 1 -or $data.owner -cne $q.owner -or $data.grants.Count -gt 32) { exit 5 }
+Get-DocumentDigest $bytes
+foreach ($grant in $data.grants) {
+  $path = $grant.file
+  if ($grant.at -gt $q.at -or $grant.until -le $q.at -or $grant.until -ne ($grant.at + 86400000) -or
+      $path -notmatch '\.(txt|md|pdf|docx|xlsx|pptx)$' -or
+      $path.StartsWith($q.root, [StringComparison]::OrdinalIgnoreCase) -or
+      $path.StartsWith($q.state, [StringComparison]::OrdinalIgnoreCase)) { '0' }
+  else { [int](Test-DocumentPath $path $false) }
+}
+`;
+
+export function windowsDocumentCheck(query, run = spawnSync) {
+  const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = run(cmd, ['-NoProfile', '-NonInteractive', '-Command', documentQuery], {
+    windowsHide: true, timeout: 6500, input: JSON.stringify(query), encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) throw new Error('文档属性核对未通过');
+  const lines = result.stdout.trim().split(/\r?\n/);
+  const hash = query.manifest ? lines.shift() : null;
+  if ((query.manifest ? !/^[a-f0-9]{64}$/.test(hash) : lines.length !== query.files.length) ||
+      lines.length > 32 || lines.some(line => !/^[01]$/.test(line))) throw new Error('文档属性核对未通过');
+  return { hash, allowed: lines.map(line => line === '1') };
+}
 
 function windowsPrivate(file, action) {
   const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -246,6 +322,18 @@ export function writePrivateFile(file, bytes) {
   } else {
     fs.closeSync(fs.openSync(file, 'wx', 0o600));
   }
+  fillNewPrivateFile(file, bytes);
+}
+
+// 同一个 PowerShell 进程逐一 CreateNew 并回读两个文件的 SID，两个都通过后才写入内容。
+export function writePrivatePair(backup, original, tmp, next) {
+  if (process.platform !== 'win32' || path.resolve(backup) === path.resolve(tmp) ||
+      !windowsPrivate([backup, tmp], 'create')) throw new Error('无法创建受保护备份和暂存文件');
+  fillNewPrivateFile(backup, original);
+  fillNewPrivateFile(tmp, next);
+}
+
+function fillNewPrivateFile(file, bytes) {
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.nlink !== 1 || info.size !== 0) throw new Error('文件已被替换');

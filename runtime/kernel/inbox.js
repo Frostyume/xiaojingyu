@@ -70,6 +70,37 @@ const sequenceKey = (key, seq, event) => key + ':seq:' + seq + ':' + senderOf(ev
 const safeSeq = value => value != null && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 const duplicate = row => ({ id: Number(row.id), duplicate: true, processed: row.processed_at != null });
 
+// A memory question never gets an events row. Keep its opaque receipt and
+// ordinary inbox writes in the same SQLite serialization domain instead.
+const markerHash = value => crypto.createHash('sha256').update(value).digest('hex');
+const questionMarker = (key, id) => 'memory-question:' + markerHash(key + '/' + id);
+const sequenceMarker = (key, seq, event) => 'memory-seq:' + markerHash(sequenceKey(key, seq, event));
+
+export function claimMemoryQuestion(db, key, event, messageId, at) {
+  const { gatewaySeq } = inboundMessageRefs(event);
+  const primary = key + ':msg:' + messageId;
+  const fallback = gatewaySeq ? sequenceKey(key, gatewaySeq, event) : primary;
+  return db.transaction(() => {
+    // Never supersede an ordinary message, including one awaiting recovery.
+    if (db.get("SELECT 1 FROM events WHERE direction='in' AND key=? AND dedupe_key IN (?,?) LIMIT 1",
+      key, primary, fallback)) return false;
+    // Legacy sequence-only rows also used :msg:. Do not confuse another
+    // genuine message with a sequence that merely has the same number.
+    if (gatewaySeq && db.get("SELECT 1 FROM events WHERE direction='in' AND key=? AND dedupe_key=? " +
+      "AND (message_id IS NULL OR message_id IN ('','0')) LIMIT 1", key, key + ':msg:' + gatewaySeq)) return false;
+    db.run("DELETE FROM meta WHERE (key GLOB 'memory-question:*' OR key GLOB 'memory-seq:*') AND CAST(value AS INTEGER) <= ?", at);
+    const id = questionMarker(key, messageId), until = String(at + 15 * 60000);
+    if (db.run('INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING', id, until).changes !== 1) return false;
+    if (gatewaySeq) {
+      const alias = sequenceMarker(key, gatewaySeq, event);
+      db.run('INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', alias, until);
+      if (db.get('SELECT value FROM meta WHERE key=?', alias)?.value !== until) throw Error('入站序号未保存');
+    }
+    if (db.get('SELECT value FROM meta WHERE key=?', id)?.value !== until) throw Error('入站编号未保存');
+    return true;
+  });
+}
+
 export class Inbox {
   constructor({ db, now = () => Date.now(), logger = () => {} } = {}) {
     if (!db) throw new Error('Inbox 需要 db');
@@ -92,6 +123,13 @@ export class Inbox {
 
   recordGateway(args, { messageId, gatewaySeq }) {
     const { key, payload, dedupeKey } = args;
+    if (key.startsWith('private:')) {
+      // Only fall back to the sequence if this delivery lost its real QQ id.
+      const marker = messageId ? questionMarker(key, messageId) : sequenceMarker(key, gatewaySeq, payload);
+      if (Number(this.db.get('SELECT value FROM meta WHERE key=?', marker)?.value) > this.now()) {
+        return { blocked: true, duplicate: true, processed: true };
+      }
+    }
     const byKey = name => this.db.get("SELECT id,message_id,processed_at,payload_json FROM events WHERE direction='in' AND key=? AND dedupe_key=?", key, name);
     const rekey = (row, name, id) => {
       const result = this.db.run('UPDATE events SET dedupe_key=?,message_id=? WHERE id=?', name, id, row.id);

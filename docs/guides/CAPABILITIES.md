@@ -31,6 +31,26 @@
 - **发送边界**：所有发送命中白名单；敏感路径、令牌、Cookie 等会被审计层拦截；
   QQ / SnowLuma / DSH 的内部错误只进日志，不进群。
 
+## 桌面工作台（Personal Agent · `whale-workspace`）
+
+2.0 在 DSH 左侧新增原生工作空间插件 **小鲸鱼（`whale-workspace`）**，覆盖「与我对话」「今日概览」「任务中心」「实时状态」「运行中心（13 视图）」与「系统设置」，免授权直连或按需口令授权：
+
+- **6 项只读上下文查询工具**（可在桌面对话由模型按需调用，不向外发消息）：
+  - `query_agenda`：查询指定日期范围的日程事件、即将到期约定与空余时间块；
+  - `query_commitments`：查询待办约定、截止时间与状态；
+  - `search_memory`：检索主人加密记忆库与群聊长期记忆摘要；
+  - `search_papers`：检索近期论文追踪列表与阅读进度；
+  - `list_mail_headers`：列出授权邮件账户的近期邮件头（不擅自拉取正文与附件）；
+  - `search_pkm`：通过 SQLite FTS5 只读检索本地笔记 / 知识库索引（`pkm.enabled` 默认关闭，只读不写原文）。
+- **5 项二次确认写提案工具**（一律先生成草稿卡片，等待主人点击确认或二次批准后才落盘/发送，不经模型静默执行）：
+  - `propose_reminder`：创建/修改定时提醒提案，确认后写入调度并受夜间静默规则约束；
+  - `propose_calendar_event`：创建 CalDAV 日历事件提案（`calendar.writeEnabled` 默认关闭，开启并确认后写入远端日历）；
+  - `propose_mail_draft`：起草邮件草稿提案（`mail.sendEnabled` 默认关闭，收件人仅允许 `allow.ownerQQ` / `mail.send.allowedRecipients` 白名单内对象，显式确认后发送）；
+  - `propose_note_append`：生成本地笔记/摘要追加提案，确认后写入；
+  - `propose_memory_write`：生成长期记忆写入/修订提案，确认后落库。
+
+> 💡 DSH 插件详情见 [WHALE-WORKSPACE.md](WHALE-WORKSPACE.md)；控制台「可靠性与配置」与 [FOLDER_MAP.md](../FOLDER_MAP.md) 可查看全部开关与模块分布。
+
 ## 完整能力清单
 
 ### 聊天与在场
@@ -75,7 +95,7 @@
 | 能力 | 她能做什么 | 默认 / 边界 |
 | --- | --- | --- |
 | **实时状态页** | `/live` 单页 SSE 刷新：像素小鲸鱼、羁绊、心情 / 精力曲线、兴趣成长、内心生活、动向、会话、健康、token、记忆、资源库 | 只读，适合挂副屏 |
-| **本地控制台** | 13 个任务页：模式、会话审批、人格、工具开关、黑话、资源库、花费、安全、运维、可靠性、工具参考 | 令牌鉴权，默认只听 `127.0.0.1` |
+| **本地控制台** | 13 个任务页：模式、会话审批、人格、工具开关、黑话、资源库、花费、安全、运维、可靠性、工具参考；2.0 起同步嵌入 DSH `whale-workspace`「运行中心」 | 令牌鉴权，默认只听 `127.0.0.1` |
 | **可靠内核** | SQLite/WAL；outbox 幂等与重放、inbox 去重、任务队列；DSH 掉线时按会话排队，恢复后补投 | 队列有上限，进程退出会丢内存队列 |
 | **成本看板** | 按 DeepSeek 官方峰谷价目折算，按群 / 好友 / 轮次下钻，缓存命中拆分，24 小时到 30 天走势 | 以实际用量为准 |
 | **DSH 适配** | `~/.dsh` 持久密钥离线铸造 Cookie；slash RPC + `/api/remote.mux`；preset bundle patch；三个受限 MCP server；`install-dsh.mjs` 一键安装 | 按 0.2.0-rc.2 适配 |

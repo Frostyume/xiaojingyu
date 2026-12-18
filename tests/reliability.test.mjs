@@ -1,3 +1,4 @@
+import { createPrivateRoute } from '../runtime/kernel/transport.js';
 // Offline integration regressions. No project entry point, external requests or real state.
 import test from 'node:test';
 import { mergePrivateTurns } from '../runtime/kernel/session-map.js';
@@ -12,6 +13,9 @@ import { join } from 'node:path';
 import { createTokenLedger, usageOfEvent } from '../services/social/token-ledger.js';
 import { openDatabase, pruneDatabase } from '../runtime/kernel/db.js';
 import { dueReminders } from '../services/social/reminders.js';
+import { guardDelegationDelivery, memoryQuestionInput, memoryDraftInput, memoryAccessCommand, preferenceJournalInput } from '../runtime/kernel/owner-commitments.js';
+import { lifeNoticeGate } from '../runtime/kernel/life-notice-pause.js';
+import { projectPaperNotice } from '../runtime/kernel/project-paper-policy.js';
 import { Outbox } from '../runtime/kernel/outbox.js';
 import { JobQueue } from '../runtime/kernel/jobs.js';
 import { Inbox, inboundDedupeKey, inboundMessageRefs } from '../runtime/kernel/inbox.js';
@@ -809,10 +813,13 @@ test('job settlement: a refused claim cannot dispatch and a refused cleanup cann
 function inboundWorkerSource() {
   return section('function inboundSenderBlocked(', '\n  }') + '\n  }\n'
     + 'const exitSavers = []; const inboundWriteBacklog = new Map();\n'
+    + section('function conflictingOwnerRoute(', 'function recordInbound(')
     + section('function recordInbound(', 'bot.onPrivateMessage(');
 }
 const inboundDependencies = {
-  holdsExitLock: () => true, inboundMessageRefs,
+  privateRoute: createPrivateRoute(undefined, () => '1'),
+  activeSessionId: () => undefined, // These workers start with an empty session map.
+  holdsExitLock: () => true, inboundMessageRefs, memoryQuestionInput, memoryDraftInput, memoryAccessCommand, preferenceJournalInput,
   blacklistCfg: () => ({ enabled: true }),
   blacklistStore: { isBlocked: () => false }
 };
@@ -861,6 +868,8 @@ function delivery(t, sendText, connected = true, save = () => true) {
   const store = { reminders: [reminder] };
   const sessions = { [key]: 'active' };
   const env = {
+    privateRoute: inboundDependencies.privateRoute,
+    guardDelegationDelivery, ownerCommitments: null, projectPaperNotice, lifeNoticeGate,
     crypto, cfg, Outbox, db, replyCheckpoints: null, innerLife: null, storageCfg: () => cfg, STORAGE: cfg, snowlumaHealth, inboundModeReady: true, transport: { sendText },
     modeAllowed: () => true, currentMode: priv ? 'reserved2' : 'simulation',
     reminderStore: store, reminderStoreWritable: true, dueReminders,
@@ -879,7 +888,7 @@ function delivery(t, sendText, connected = true, save = () => true) {
     saveSocialV2State: save, saveSimulationState: save, getSimulationState: () => state, getSocialV2State: () => state
   };
   const send = priv ? 'sendMessagesV2' : 'sendMessages';
-  const names = ['trackOutbound', 'requireMessageReceipt', 'processDueReminders', 'captureSendGuard', 'sendToQQ', 'handleReminderJob', 'auditAndSend', 'checkReminderDelivery', 'reminderIdOf',
+  const names = ['ownsMapping', 'activeSessionId', 'trackOutbound', 'requireMessageReceipt', 'processDueReminders', 'captureSendGuard', 'sendToQQ', 'handleReminderJob', 'auditAndSend', 'checkReminderDelivery', 'reminderIdOf',
     'replyDigest', 'commitReadUpdate', 'toolReadProof', 'resumeToolRead', 'releaseTextSlots', 'restoreReplyText', 'resumeForegroundHistory', 'reconcileDelayedReply', send, ...(priv ? ['readThroughSeqV2','acknowledgeMessagesV2','noteModelMessagesV2']
       : ['computeReadThroughSeq','acknowledgeMessages','noteModelMessages'])];
   const api = new Function(...Object.keys(env), 'let outbox, pendingOutbound = new Map(), reminderSweepActive = false, sendChain = Promise.resolve();\n' +
@@ -2190,21 +2199,27 @@ test('restart safety: command line rejects a failed private save and distinguish
   const invoke = new Function('dir', 'delay', 'requestRestart', 'supervisorView', 'console', 'process', 'targetBuild',
     'return (async () => {\n' + code + '\n})();');
   const build = { entryHash: '0123456789abcdef', version: 'fixture' };
-  for (const stage of ['refused', 'replaced', 'unverified', 'legacy', 'timeout', 'source', 'package', 'unknown']) {
+  for (const stage of ['refused', 'busy', 'replaced', 'unverified', 'legacy', 'timeout', 'source', 'package', 'unknown']) {
     const out = [], warnings = [], errors = [], result = {};
     let polls = 0;
     const next = () => {
       if (++polls === 1 || stage === 'timeout') return { restart: { id: 'other', state: 'replaced' } };
-      const state = stage === 'refused' ? stage : 'replaced';
+      const state = stage === 'refused' || stage === 'busy' ? 'refused' : 'replaced';
       return { entryHash: stage === 'source' ? 'fedcba9876543210' : stage === 'unknown' ? null : build.entryHash,
         version: stage === 'package' ? 'other' : build.version,
-        restart: { id: 'ticket', state, reason: 'private' },
+        restart: { id: 'ticket', state, reason: stage === 'busy' ? 'busy' : 'private' },
         privateStateUnverified: stage === 'legacy' ? null : stage === 'unverified' };
     };
     await invoke('fixture', async () => {}, () => 'ticket', next, {
       log: s => out.push(s), warn: s => warnings.push(s), error: s => errors.push(s)
     }, result, stage === 'unknown' ? { ...build, entryHash: null } : build);
-    if (stage === 'refused' || stage === 'timeout') {
+    if (stage === 'busy') {
+      assert.equal(result.exitCode, 1);
+      assert.equal(polls, 2);
+      assert.equal(out.length, 0);
+      assert.match(errors[0], /拒绝重启.*可靠性与配置.*队列和任务.*若有过期隔离.*不会自动补投/);
+      assert.doesNotMatch(errors[0], /\d+ 条|稍后重试|仍在执行/);
+    } else if (stage === 'refused' || stage === 'timeout') {
       assert.equal(result.exitCode, 1);
       assert.match(errors[0], stage === 'refused' ? /静默记录.*拒绝重启/ : /未确认/);
       assert.equal(out.length, 0);
@@ -2462,13 +2477,14 @@ test('receipt lookup and cancellation are bound to the original session and comp
 function sendToolFrames(state, save = () => true, outbox = null) {
   const deliveryTurn = { calls: new Map(), names: new Map(), sent: false, latest: true };
   const env = {
+    privateRoute: inboundDependencies.privateRoute,
     key, crypto, outbox, deliveryTurn,
     appendToolLog: noop, sanitizeToolArgs: v => v, log: noop, liveReplyLatencies: [],
     getSocialV2State: () => state, getSimulationState: () => state,
     saveSocialV2State: save, saveSimulationState: save, state: { sessions: { [key]: 'active' } },
     sessionPolicy: () => 'current', isSessionAllowedInCurrentMode: () => true
   };
-  const names = ['captureSendGuard', 'toolReadProof', 'persistToolRead', 'commitReadUpdate', ...(priv ? ['readThroughSeqV2', 'noteModelMessagesV2', 'acknowledgeMessagesV2']
+  const names = ['ownsMapping', 'activeSessionId', 'captureSendGuard', 'toolReadProof', 'persistToolRead', 'commitReadUpdate', ...(priv ? ['readThroughSeqV2', 'noteModelMessagesV2', 'acknowledgeMessagesV2']
     : ['computeReadThroughSeq', 'noteModelMessages', 'acknowledgeMessages'])];
   const handle = new Function(...Object.keys(env), 'let liveLastReplyLatency;\n' +
     section('const SEND_TOOL_RE =', '// 分句规则提示', bridge) +
@@ -2755,13 +2771,13 @@ test('a no-op receipt update never confirms delivery', async t => {
   assert.equal(sends, 1);
 });
 
-function inboxWorker(t, handler, existing) {
+function inboxWorker(t, handler, existing, privateRoute = inboundDependencies.privateRoute) {
   let time = Date.now();
   const inbox = existing ?? new Inbox({ db: dbFor(t), now: () => time });
   const cfg = { inboxReplayMaxAgeMs: 2000 };
   const state = { conversations: new Map() };
   const timers = [];
-  const env = { ...inboundDependencies, inbox, cfg, STORAGE: cfg, storageCfg: () => cfg, inboundModeReady: true,
+  const env = { ...inboundDependencies, privateRoute, inbox, cfg, STORAGE: cfg, storageCfg: () => cfg, inboundModeReady: true,
     crypto, state: { sessions: {} }, sessionPolicy: () => 'fixture', isSessionAllowedInCurrentMode: () => true, log: noop, socialV2: state, simulation: state,
     convKey: (kind, id) => kind + ':' + id, inboundDedupeKey, handleIncoming: handler,
     setTimeout: fn => { timers.push(fn); return { unref: noop }; } };
@@ -2973,7 +2989,10 @@ test('inbox retry remains scheduled if the first timer fires while draining a sl
   h.record({ message_id: 1 });
   h.record({ message_id: 2 });
   const sweep = h.replay();
-  await started;
+  // If the worker rejects both rows before dispatch, fail with a useful
+  // error instead of awaiting an event that can never arrive.
+  const entered = await Promise.race([started.then(() => true), sweep.then(() => false)]);
+  assert.equal(entered, true, 'replay returned before reaching the second handler');
   await h.timers.shift()();
   release();
   await sweep;
@@ -3330,4 +3349,28 @@ test('operator voice: console distinguishes uncertain, rejected, validated and s
   response = { status: 200, body: { ok: true, dryRun: true } };
   await send();
   assert.match(fields.voiceMsg.textContent, /校验通过/);
+});
+
+test('inbox reconnect respects the pinned owner without consuming unrelated queued rows', async t => {
+  let principal = '1';
+  const calls = [];
+  const route = createPrivateRoute('1', () => principal);
+  const worker = inboxWorker(t, async (kind, id, event) => {
+    calls.push([kind, String(id), event.message_id]);
+  }, undefined, route);
+  const event = { message_id: 71, message_type: 'private', user_id: 1, sender: { user_id: 1 }, raw_message: 'sample' };
+  worker.record(event);
+  principal = '2';
+  await worker.replay();
+  assert.deepEqual(calls, []);
+  assert.equal(worker.inbox.stats().unprocessed, 1);
+  principal = '1';
+  await worker.replay();
+  await worker.replay();
+  assert.deepEqual(calls, [['private', '1', 71]]);
+  assert.equal(worker.inbox.stats().unprocessed, 0);
+  worker.record({ ...event, message_id: 72, message_type: 'group', group_id: 4 });
+  await worker.replay();
+  assert.equal(worker.inbox.stats().unprocessed, 1);
+  assert.equal(calls.length, 1);
 });

@@ -22,7 +22,7 @@ try {
       throw new Error('任务结果仅存于内存，已拒绝重启。请保持原实例运行，恢复 SQLite 写入并核对任务结果。');
     }
     if (next.restart.state === 'refused') throw new Error(next.restart.reason === 'busy'
-      ? '消息投递或任务仍在执行，已拒绝重启，请稍后重试'
+      ? '桥接忙碌，已拒绝重启。请在控制台“可靠性与配置”核对队列和任务，再决定是否重试。若有过期隔离请求，请核对原会话，这些请求不会自动补投。'
       : '原实例拒绝退出，请核查会话存储与目录权限');
     if (next.restart.state === 'replaced') {
       console.log('已确认受守护实例更换及控制台绑定。QQ、DSH、存储与备份需独立验收。');

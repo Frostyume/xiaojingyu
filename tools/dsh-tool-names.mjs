@@ -17,6 +17,7 @@
 //      （dsh-tool-subagent 的 subagent / subagent_fork 就是这样声明的）
 //   ③ YAML patch 里的 `toolName: X` 行（任意层级 *.patch.yml，含 presets/ 子目录）
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { dshModulesDir } from './dsh-modules.mjs';
 
@@ -33,6 +34,70 @@ export function dshPluginDirs() {
   const home = process.env.DSH_HOME
     || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, '.dsh') : null);
   return [home ? path.join(home, 'plugins') : null].filter((p) => p && fs.existsSync(p));
+}
+
+// Desktop stores most declarations inside app.asar. Read only the bundled JS,
+// types and patches. Do not extract files, follow links, or load package code.
+function scanDesktopCatalog(pkgRoot, packages, add) {
+  const unpacked = path.resolve(pkgRoot, '../../..');
+  if (path.basename(unpacked) !== 'app.asar.unpacked' ||
+      path.resolve(pkgRoot) !== path.join(unpacked, 'dsh', 'node_modules', '@deepseek-ai')) return null;
+  const archive = path.join(path.dirname(unpacked), 'app.asar');
+  if (!fs.existsSync(archive)) return null;
+  const fd = fs.openSync(archive, 'r');
+  try {
+    const length = fs.fstatSync(fd).size;
+    let remaining = 256 * 1024 * 1024;
+    function read(start, size) {
+      if (!Number.isSafeInteger(size) || size < 0 || size > 32 * 1024 * 1024 ||
+          !Number.isSafeInteger(start) || start < 0 || start + size > length || (remaining -= size) < 0) {
+        throw new Error('DSH Desktop archive exceeds bounds');
+      }
+      const buf = Buffer.alloc(size);
+      if (fs.readSync(fd, buf, 0, size, start) !== size) throw new Error('Incomplete DSH Desktop archive');
+      return buf;
+    }
+    const header = read(0, 16);
+    const payload = 8 + header.readUInt32LE(4);
+    const size = header.readUInt32LE(12);
+    if (header.readUInt32LE(0) !== 4 || payload !== header.readUInt32LE(8) + 12 ||
+        payload < size + 16 || payload > size + 19 || payload > length) throw new Error('Invalid DSH Desktop archive');
+    const root = JSON.parse(read(16, size).toString('utf8'));
+    const scope = root.files?.dsh?.files?.node_modules?.files?.['@deepseek-ai']?.files;
+    if (!scope) throw new Error('Missing DSH Desktop catalog');
+    let version = null;
+    function visit(files, pkg, depth) {
+      for (const [key, entry] of Object.entries(files)) {
+        if (key === 'node_modules' || key === '.git' || entry.link || entry.unpacked) continue;
+        if (entry.files) {
+          if (depth < 5) visit(entry.files, pkg, depth + 1);
+          continue;
+        }
+        const manifest = depth === 0 && pkg === 'dsh-web-app' && key === 'package.json';
+        if (!manifest && !/\.(?:js|mjs|cjs|d\.ts|patch\.ya?ml)$/.test(key)) continue;
+        if (!/^\d+$/.test(entry.offset)) throw new Error('Invalid DSH Desktop offset');
+        const buffer = read(payload + Number(entry.offset), entry.size);
+        if (entry.integrity?.algorithm === 'SHA256' &&
+            createHash('sha256').update(buffer).digest('hex') !== entry.integrity.hash) {
+          throw new Error('DSH Desktop catalog checksum mismatch');
+        }
+        const text = buffer.toString('utf8');
+        if (manifest) {
+          const meta = JSON.parse(text);
+          if (meta.name === '@deepseek-ai/dsh-web-app') version = meta.version ?? null;
+        } else if (/\.patch\.ya?ml$/.test(key)) extractFromPatch(text, pkg, add);
+        else extractFromSource(text, pkg, add);
+      }
+    }
+    for (const [pkg, entry] of Object.entries(scope)) {
+      if (!/^dsh-/.test(pkg) || !entry.files || entry.link) continue;
+      packages.push(pkg);
+      visit(entry.files, pkg, 0);
+    }
+    return version;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function walkFiles(dir, out = [], depth = 0, maxDepth = 5) {
@@ -86,6 +151,7 @@ export function collectDshToolNames({ packagesDir, pluginDirs } = {}) {
 
   const roots = [];
   const pkgRoot = packagesDir ?? dshPackagesDir();
+  let version = scanDesktopCatalog(pkgRoot, packages, add);
   if (fs.existsSync(pkgRoot)) roots.push({ dir: pkgRoot, filter: /^dsh-/ });
   for (const dir of pluginDirs ?? dshPluginDirs()) {
     // 用户的插件目录里全是插件包（含 .bak-* 备份，也一起扫：备份里的旧名字
@@ -109,12 +175,11 @@ export function collectDshToolNames({ packagesDir, pluginDirs } = {}) {
       }
     }
   }
-  let version = null;
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'dsh-web-app', 'package.json'), 'utf8'));
-    if (manifest.name === '@deepseek-ai/dsh-web-app') version = manifest.version ?? null;
+    if (manifest.name === '@deepseek-ai/dsh-web-app') version ??= manifest.version ?? null;
   } catch { /* A partial or unversioned catalog gets strict checks. */ }
-  return { names, packages, version };
+  return { names, packages: [...new Set(packages)], version };
 }
 
 /** 便利包装：只要名字集合。 */
@@ -129,18 +194,31 @@ export function dshToolNameSet(options) {
  * 这是**发现用**的启发式（宁可多报，人工再判），不是安全边界本身；
  * 边界是守卫的 restrict 名单 + 执行期白名单。
  */
-export const DANGER_TOOL_RE = /(pwsh|bash|shell|exec|spawn|process|terminal|pty|read|write|edit|file|fs_|glob|grep|patch|str_replace|subagent|agent_|teammate|workflow|ralph|job|skill|present|goal|plan|todo|memory|snapshot|rollback|incident|plugin|cordis|dsh_|dev_|import|install|reload|inject|stage|config|workspace|session|export|office|slash|command|schedule|voice|speech|team|mcp_resource)/;
+export const DANGER_TOOL_RE = /(pwsh|bash|shell|exec|spawn|process|terminal|pty|read|write|edit|file|fs_|glob|grep|patch|str_replace|subagent|agent_|teammate|workflow|ralph|job|skill|present|goal|plan|todo|memory|snapshot|rollback|incident|plugin|cordis|dsh_|dev_|import|install|reload|inject|stage|config|workspace|session|export|office|slash|command|schedule|voice|speech|team|mcp_resource|worktree|timeline_|document_|list_host|wait_agent)/;
 
 /** 明确无害、允许出现在仿真会话 schema 里的模型侧工具。 */
 export const SAFE_MODEL_TOOLS = new Set(['ask_user_question', 'todo_write']);
 
 // Keep both generations denied at runtime. Only classify an absent name as
 // version-specific for a known catalog. Unknown versions and typos fail closed.
+const desktopNames = [
+  // DSH Desktop 0.3.0-rc.2. Older names remain denied for mixed installations.
+  'enter_worktree', 'exit_worktree', 'user_terminal_list', 'user_terminal_read',
+  'timeline_tree', 'timeline_pull', 'timeline_read', 'timeline_reply', 'timeline_tasks',
+  'cordis_inspect', 'document_render', 'document_convert', 'document_recalculate',
+  'list_host', 'apply_patch', 'schedule_view', 'schedule_edit', 'session_send_message', 'wait_agent',
+];
 const optionalByVersion = new Map([
+  ['0.3.0-rc.2', new Set([
+    'cordis_inspect_list', 'cordis_inspect_query', 'dsh_snapshot', 'dsh_rollback', 'incident_resolved',
+    'subagent_codex', 'subagent_claude_code', 'spawn_teammate', 'schedule_update', 'schedule_delete',
+  ])],
   ['0.2.1-rc.2', new Set([
+    ...desktopNames,
     'dsh_snapshot', 'dsh_rollback', 'incident_resolved', 'subagent_codex', 'subagent_claude_code',
   ])],
   ['0.2.0-rc.2', new Set([
+    ...desktopNames,
     'plugin_market',
     'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
     'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',

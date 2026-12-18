@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDatabase, pruneDatabase, SCHEMA_VERSION, dailyBackup, verifySnapshot, inspectDailySnapshot, pruneBackups } from '../runtime/kernel/db.js';
+import { openDatabase, pruneDatabase, SCHEMA_VERSION, dailyBackup, verifySnapshot, inspectDailySnapshot, pruneBackups, legacyRollbackRisks } from '../runtime/kernel/db.js';
 import { Outbox, DirectReplyLog } from '../runtime/kernel/outbox.js';
 import { JobQueue } from '../runtime/kernel/jobs.js';
 import { Inbox, inboundDedupeKey } from '../runtime/kernel/inbox.js';
@@ -28,6 +28,43 @@ const reserve = file => fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
 function tmpDir(label) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `qqb-${label}-`));
 }
+
+test('db: legacy rollback risk counts use one read, include history and reveal no payloads', t => {
+  const db = openDatabase({ file: ':memory:' });
+  t.after(() => db.close());
+  assert.deepEqual(legacyRollbackRisks(db), { commitments: 0, deliveries: 0, protectedEvents: 0, privateRecords: 0 });
+  for (const [type, state] of [['commitment.check', 'pending'], ['commitment.check', 'done'], ['other', 'done']]) {
+    db.run('INSERT INTO jobs(type,state,run_after,created_at,updated_at) VALUES(?,?,1,1,1)', type, state);
+  }
+  for (const [kind, state] of [['commitment', 'sent'], ['commitment-reply', 'pending'],
+    ['commitment-reply', 'dead'], ['commitment-extra', 'sent']]) {
+    db.run("INSERT INTO outbox(key,kind,payload_json,state,created_at,updated_at) VALUES('test',?,'{}',?,1,1)", kind, state);
+  }
+  for (const payload of ['{"pairedInbox":"sealed"}', '{"pairedInbox":null}', '{"pairedInbox":false}',
+    '{"broken":', '', 'null', '{"text":"pairedInbox"}', '{"nested":{"pairedInbox":1}}']) {
+    db.run("INSERT INTO events(direction,key,payload_json,created_at,processed_at) VALUES('in','test',?,1,1)", payload);
+  }
+  for (const key of ['whale-approval:x', 'whale-mail:y', 'whale-x', 'memory-question:a', 'memory-seq:b',
+    'memory-sequence:b', 'other-whale-x', 'Whale-x']) {
+    db.run("INSERT INTO meta(key,value) VALUES(?,'1')", key);
+  }
+  db.exec('PRAGMA query_only=ON');
+  let reads = 0;
+  const counts = legacyRollbackRisks({ get(sql) {
+    reads++;
+    assert.match(sql, /^\s*SELECT\b/i);
+    return db.get(sql);
+  } });
+  assert.equal(reads, 1);
+  assert.deepEqual(counts, { commitments: 2, deliveries: 3, protectedEvents: 4, privateRecords: 5 });
+});
+
+test('db: legacy rollback risk checks fail closed on missing tables or unavailable counts', t => {
+  const db = openDatabase({ file: ':memory:', migrate: false });
+  t.after(() => db.close());
+  assert.throws(() => legacyRollbackRisks(db), /no such table/);
+  assert.throws(() => legacyRollbackRisks({ get: () => ({}) }));
+});
 
 test('db: 迁移建表、幂等、WAL、事务回滚', () => {
   const dir = tmpDir('db');
@@ -748,6 +785,30 @@ test('snapshots: quick_check and MAX(version) cannot prove a restorable applicat
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('runtime build tracks the bridge workspace dependencies and rejects a linked ancestor', () => {
+  const root = tmpDir('runtime-workspace');
+  const entry = path.join(root, 'app.js');
+  const workspace = path.join(root, 'integrations/dsh', 'whale-workspace');
+  const lib = path.join(workspace, 'lib');
+  try {
+    fs.writeFileSync(entry, 'export {}');
+    fs.mkdirSync(lib, { recursive: true });
+    for (const name of ['whale-persona.js', 'task-link.js']) {
+      const file = path.join(lib, name);
+      fs.writeFileSync(file, 'export const value = 1;');
+      const before = runtimeBuild(root, entry).entryHash;
+      fs.writeFileSync(file, 'export const value = 2;');
+      const after = runtimeBuild(root, entry).entryHash;
+      assert.ok(before && after);
+      assert.notEqual(before, after);
+    }
+    const moved = path.join(root, 'other');
+    fs.renameSync(workspace, moved);
+    fs.symlinkSync(moved, workspace, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(runtimeBuild(root, entry).entryHash, null);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('runtime build distinguishes module-only changes, independent of local state and documentation', () => {

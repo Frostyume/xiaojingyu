@@ -171,7 +171,9 @@ export function createSupervisorPoll({ dir, guarded, status, prepareRestart, shu
         const health = status();
         const signature = JSON.stringify(health);
         if (now - lastWrite >= 10000 || now < lastWrite || signature !== lastStatus) {
-          publish('runtime-health.json', { ...health, ...identity });
+          // Polling the local mailbox can take time. Stamp the finished sample
+          // after collecting it. A restart still uses the poll's original time.
+          publish('runtime-health.json', { ...health, ...identity, at: Date.now() });
           lastWrite = now;
           lastStatus = signature;
         }

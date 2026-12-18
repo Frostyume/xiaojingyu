@@ -23,6 +23,7 @@ import { createRetention } from './kernel/retention.js';
 import { createActions } from './kernel/actions.js';
 import { createApprovals } from './kernel/approvals.js';
 import { createScheduler } from './kernel/scheduler.js';
+import { createBuildReader } from './adapters/github/builds.js';
 import { buildBrief, buildPromptSection, BRIEF_MAX_TOKENS } from './kernel/brief.js';
 import { buildCalendarMorning, buildRssDigest, buildWeeklyReview } from './kernel/modules.js';
 
@@ -56,6 +57,7 @@ function createDisabledButler(config, port) {
     unwatch() { return disabledResult(); },
     promptSection() { return { text: '', tokens: 0, disabled: true, reason: DISABLED_REASON }; },
     async syncAdapter() { return { ok: false, disabled: true, reason: DISABLED_REASON }; },
+    async readBuildEvidence() { return { state: 'denied' }; },
     async previewModule() { return { ok: false, disabled: true, reason: DISABLED_REASON }; },
     moduleStatus() {
       return Object.fromEntries(LIFE_MODULE_IDS.map((id) => [id, { enabled: false }]));
@@ -103,6 +105,12 @@ export function createLifeButler(port, options = {}) {
   let started = false;
   let disposed = false;
   let watches = null;
+  const readBuildEvidence = createBuildReader({
+    config, now: () => clock.now(), resolve: options.resolve, fetchImpl: options.fetchImpl ?? globalThis.fetch,
+    activeSource: () => started && !disposed && moduleEnabled(config, 'github')
+      ? adapters.find(adapter => adapter.id === 'github' && adapter.enabled === true)?.config
+      : null
+  });
 
   async function init() {
     if (initPromise) return initPromise;
@@ -168,6 +176,7 @@ export function createLifeButler(port, options = {}) {
     disposed = true;
     started = false;
     if (scheduler) scheduler.stop();
+    else pipeline.paperSelection(null);
   }
 
   async function handleJob(job) {
@@ -368,6 +377,7 @@ export function createLifeButler(port, options = {}) {
     listWatches,
     promptSection,
     syncAdapter,
+    readBuildEvidence,
     previewModule,
     moduleStatus,
     actions,
@@ -377,6 +387,7 @@ export function createLifeButler(port, options = {}) {
     pipeline,
     get scheduler() { return scheduler; },
     get adapters() { return adapters; },
+    ownerKey: String(options.ownerKey ?? ''),
     get invalidAdapters() { return invalid; },
     get started() { return started; },
     enabledAdapters

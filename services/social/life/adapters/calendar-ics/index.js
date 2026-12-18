@@ -3,6 +3,7 @@
 // 全天事件（VALUE=DATE 或 8 位日期）标 allDay；按 lookaheadDays 截取未来窗口。
 // 畸形日历抛错（由熔断记录），单个缺字段的事件跳过；合法的空日历返回 []。
 
+import { busyWindow } from './busy-window.js';
 import { zonedParts } from '../../kernel/time.js';
 import { sanitizeTitle } from '../../kernel/redact.js';
 
@@ -130,17 +131,17 @@ export default {
   id: 'calendar-ics',
   maxBytes: 256 * 1024,
   allowedHosts,
-  async sync({ config, http, now }) {
+  async sync({ config, http, now, recordCalendar }) {
     const url = String(config?.url ?? '').trim();
     if (!url) throw new Error('未配置 ICS 地址（simulation.lifeButler.adapters.calendar-ics.url）');
     const response = await http.fetch(url, { headers: { accept: 'text/calendar, text/plain;q=0.5' } });
+    const options = { timeZone: config?.timezone || 'Asia/Shanghai', nowMs: now(), lookaheadDays: config?.lookaheadDays };
+    const items = parseIcs(response.body, options);
+    recordCalendar?.(busyWindow(unfold(response.body), options));
     return {
-      items: parseIcs(response.body, {
-        timeZone: config?.timezone || 'Asia/Shanghai',
-        nowMs: now(),
-        lookaheadDays: config?.lookaheadDays
-      }),
-      cursor: response.url
+      items,
+      // Full-feed reads need no cursor. Subscription URLs can be private.
+      cursor: null
     };
   }
 };

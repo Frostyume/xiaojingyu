@@ -10,7 +10,9 @@ import { createLifeButler } from '../services/social/life/index.js';
 import { normalizeLifeConfig } from '../services/social/life/config.js';
 import { validateManifest, MANIFEST_KEYS, defaultAdaptersDir } from '../services/social/life/kernel/registry.js';
 import { createFetchGuard, LifeAuthError, LifeHttpError, LifeOversizeError } from '../services/social/life/kernel/fetch-guard.js';
-import { parseIcs } from '../services/social/life/adapters/calendar-ics/index.js';
+import { createPipeline } from '../services/social/life/kernel/pipeline.js';
+import calendarAdapter, { parseIcs } from '../services/social/life/adapters/calendar-ics/index.js';
+import { busyWindow } from '../services/social/life/adapters/calendar-ics/busy-window.js';
 import { parseRss } from '../services/social/life/adapters/rss/index.js';
 import {
   parseRepoMeta, parseRepoIssues, parseRepoPulls, parseReleases, buildRepoDelta
@@ -72,11 +74,12 @@ test('schema 已包含 life 表，且版本号同步', () => {
   assert.deepEqual(tables, ['life_health', 'life_items', 'life_sync_state', 'life_watch']);
 });
 
-test('五个 manifest 合法；未知字段/写能力被拒绝', () => {
+test('五个只读 manifest 合法，calendar-caldav 受 P0 写能力守卫拦截；未知字段/写能力被拒绝', () => {
   const names = fs.readdirSync(defaultAdaptersDir(), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-  assert.deepEqual(names, ['arxiv', 'calendar-ics', 'github', 'paper', 'rss']);
-  for (const dir of names) {
+  const readOnlyNames = ['arxiv', 'calendar-ics', 'github', 'paper', 'rss'];
+  assert.deepEqual(names, ['arxiv', 'calendar-caldav', 'calendar-ics', 'github', 'paper', 'rss']);
+  for (const dir of readOnlyNames) {
     const manifest = JSON.parse(fs.readFileSync(path.join(ADAPTERS, dir, 'manifest.json'), 'utf8'));
     const ok = validateManifest(manifest, { dirName: dir });
     assert.equal(ok.ok, true, `${dir}: ${ok.errors.join('; ')}`);
@@ -92,6 +95,173 @@ test('五个 manifest 合法；未知字段/写能力被拒绝', () => {
     const badRisk = { ...manifest, risk: { default: 'L0', max: 'L2' } };
     assert.equal(validateManifest(badRisk, { dirName: dir }).ok, false);
   }
+  const caldavManifest = JSON.parse(fs.readFileSync(path.join(ADAPTERS, 'calendar-caldav', 'manifest.json'), 'utf8'));
+  const caldavCheck = validateManifest(caldavManifest, { dirName: 'calendar-caldav' });
+  assert.equal(caldavCheck.ok, false);
+  assert.ok(caldavCheck.errors.some((e) => e.includes('write:') || e.includes('actions') || e.includes('L0')));
+});
+
+const calendarSample = (...events) => ['BEGIN:VCALENDAR', 'VERSION:2.0',
+  ...events.flatMap(event => ['BEGIN:VEVENT', ...event, 'END:VEVENT']), 'END:VCALENDAR'].join('\n');
+const slotSnapshot = (feed, options = {}) => busyWindow(feed, {
+  timeZone: 'Asia/Shanghai', nowMs: NOW, lookaheadDays: 2, ...options,
+});
+
+test('calendar coverage: independent of titles, includes overnight, floating, all-day, TZID and cancelled events', () => {
+  const result = slotSnapshot(calendarSample(
+    ['DTSTART:20261101T123000', 'DURATION:PT30M'],
+    ['DTSTART;TZID=America/New_York:20261101T093000', 'DTEND;TZID=America/New_York:20261101T101500'],
+    ['DTSTART:20261031T220000Z', 'DTEND:20261101T023000Z', 'SUMMARY:PRIVATE'],
+    ['DTSTART;VALUE=DATE:20261102'],
+    ['DTSTART:20261102T123000', 'STATUS:CANCELLED'],
+  ));
+  assert.deepEqual(result.coverage, { from: NOW - DAY, until: NOW + 2 * DAY });
+  assert.deepEqual(result.intervals, [
+    { start: Date.UTC(2026, 10, 1, 4, 30), end: Date.UTC(2026, 10, 1, 5) },
+    { start: Date.UTC(2026, 10, 1, 14, 30), end: Date.UTC(2026, 10, 1, 15, 15) },
+    { start: Date.UTC(2026, 9, 31, 22), end: Date.UTC(2026, 10, 1, 2, 30) },
+    { start: Date.UTC(2026, 10, 1, 16), end: Date.UTC(2026, 10, 2, 16) },
+  ]);
+  assert.deepEqual(slotSnapshot(calendarSample()).intervals, []);
+  assert.equal(slotSnapshot(calendarSample(), { lookaheadDays: 1 }).coverage.until, NOW + DAY);
+});
+
+test('calendar coverage: bound recurrence expansion, preserve weekday, COUNT, UNTIL and exclusions', () => {
+  const result = slotSnapshot(calendarSample(
+    ['DTSTART:20240101T093000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE'],
+    ['DTSTART:20261031T100000Z', 'DURATION:PT45M', 'RRULE:FREQ=DAILY;COUNT=3', 'EXDATE:20261101T100000Z'],
+    ['DTSTART:20261001T070000Z', 'DURATION:PT30M', 'RRULE:FREQ=DAILY;UNTIL=20261101T070000Z'],
+    ['DTSTART:20260902T130000Z', 'DURATION:PT30M', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3'],
+  ));
+  assert.deepEqual(result.intervals.map(i => new Date(i.start).toISOString().slice(0, 16)), [
+    '2026-11-02T01:30', '2026-10-31T10:00', '2026-11-02T10:00', '2026-10-31T07:00', '2026-11-01T07:00',
+  ]);
+});
+
+test('calendar coverage: unsupported, oversized or ambiguous data cannot suggest an empty day', () => {
+  const start = 'DTSTART:20261101T110000', good = [start, 'DURATION:PT1H'];
+  for (const extra of [
+    [start], ['DTSTART:20261131T120000', 'DURATION:PT1H'], ['DTSTART:20261101T999900', 'DURATION:PT1H'],
+    ['DTSTART;TZID=America/New_York:20261101T013000', 'DURATION:PT1H'],
+    ['DTSTART;TZID=Unsupported/X:20261101T120000', 'DURATION:PT1H'],
+    [start, 'DTEND:20261101T110000'], [start, start, 'DURATION:PT1H'],
+    [...good, 'RRULE:FREQ=MONTHLY'], [...good, 'RDATE:20261102T140000'],
+    [...good, 'RRULE:FREQ=DAILY;COUNT=0'], [...good, 'RRULE:FREQ=DAILY;INTERVAL=0'],
+  ]) assert.equal(slotSnapshot(calendarSample(good, extra)), null);
+  for (const text of ['', 'BEGIN:VCALENDAR', calendarSample(good).replace('END:VEVENT', ''),
+    calendarSample(...Array(201).fill(good)), calendarSample(...Array(401).fill(['STATUS:CANCELLED']))]) {
+    assert.equal(slotSnapshot(text), null);
+  }
+});
+
+test('calendar coverage: never misplace custom-zone events or ignore shifted occurrences', () => {
+  const zone = ['BEGIN:VTIMEZONE', 'TZID:Asia/Shanghai', 'BEGIN:STANDARD', 'DTSTART:19700101T000000',
+    'TZOFFSETFROM:+0900', 'TZOFFSETTO:+0900', 'END:STANDARD', 'END:VTIMEZONE'];
+  const calendar = calendarSample(['DTSTART;TZID=Asia/Shanghai:20261101T100000', 'DURATION:PT1H']);
+  const feed = calendar.replace('END:VCALENDAR', [...zone, 'END:VCALENDAR'].join('\n'));
+  assert.equal(slotSnapshot(feed).intervals[0].start, Date.UTC(2026, 10, 1, 1));
+  assert.equal(slotSnapshot(feed.replace('TZOFFSETFROM:+0900', 'TZOFFSETFROM:+0800')), null);
+  const shift = calendarSample(['UID:one', 'DTSTART:20261031T010000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=4'],
+    ['UID:one', 'RECURRENCE-ID;RANGE=THISANDFUTURE:20261101T010000Z', 'DTSTART:20261101T050000Z', 'DURATION:PT1H']);
+  assert.equal(slotSnapshot(shift), null);
+});
+
+test('calendar coverage: standalone enabled pipeline initializes its own storage', async t => {
+  const db = makeDb();
+  t.after(() => db.close());
+  const clock = { now: () => NOW };
+  const url = 'https://cal.example.com/standalone.ics';
+  const settings = { enabled: true, url, lookaheadDays: 2, timezone: 'Asia/Shanghai' };
+  const config = { enabled: true, adapters: { 'calendar-ics': settings } };
+  const empty = () => db.all("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'life_*'");
+  assert.deepEqual(empty(), []);
+  createPipeline({ db, config: { enabled: false }, clock });
+  assert.deepEqual(empty(), []);
+  const pipeline = createPipeline({ db, config, clock });
+  const body = calendarSample(['UID:standalone', 'SUMMARY:sample meeting',
+    'DTSTART:20261101T110000', 'DTEND:20261101T114500']);
+  const adapter = { id: 'calendar-ics', enabled: true, config: settings, impl: calendarAdapter,
+    guard: { fetch: async source => { assert.equal(source, url); return { body }; } } };
+  await pipeline.syncAdapter(adapter);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM life_items').n, 1);
+  assert.equal(pipeline.calendarBusy(url).intervals.length, 1);
+  const second = createPipeline({ db, config, clock });
+  await second.syncAdapter(adapter);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM life_items').n, 1);
+});
+
+test('calendar coverage: publish only after successful sync, reject late, replaced and incomplete sources', async t => {
+  const db = makeDb();
+  t.after(() => db.close());
+  const url = 'https://cal.example.com/calendar.ics';
+  let feed = calendarSample(['DTSTART:20261101T110000', 'DTEND:20261101T114500', 'DESCRIPTION:hidden']);
+  let now = NOW;
+  const config = normalizeLifeConfig({ enabled: true, adapters: { 'calendar-ics': { enabled: true, url, lookaheadDays: 1 } } });
+  const port = makePort({ db, config });
+  port.clock = { now: () => now };
+  const life = createLifeButler(port, {
+    clock: port.clock, resolve: async () => ['93.184.216.34'],
+    fetchImpl: async () => textResponse(feed, 'text/calendar'),
+  });
+  await life.init();
+  const calendar = life.adapters.find(a => a.id === 'calendar-ics');
+  const sync = options => life.pipeline.syncAdapter(calendar, { reason: 'test', ...options });
+  const current = () => life.pipeline.calendarBusy(url);
+  let commit;
+  const staged = () => sync({ stageCalendar: fn => { commit = fn; } });
+  const summary = await staged();
+  assert.equal(summary.fetched, 0, 'no title to persist');
+  assert.equal(current(), null);
+  commit();
+  const first = current();
+  assert.equal(first.intervals.length, 1);
+  assert.equal(first.coverage.until, NOW + DAY);
+  assert.doesNotMatch(JSON.stringify(first), /hidden|example\.com/);
+  first.coverage.until = 0;
+  first.intervals[0].start = 0;
+  assert.equal(current().coverage.until, NOW + DAY);
+  assert.ok(current().intervals[0].start);
+  await sync({ preview: true });
+  assert.equal(current().revision, first.revision);
+  assert.equal(life.pipeline.calendarBusy(url, { adapter: { ...calendar.config, timezone: 'UTC' } }), null);
+  assert.equal(current(), null);
+  await staged();
+  assert.equal(current(), null);
+  const late = commit;
+  life.pipeline.revokeCalendar();
+  late();
+  assert.equal(current(), null, 'a revoked in-flight attempt cannot publish when access returns');
+  await staged();
+  const superseded = commit;
+  await sync();
+  const second = current().revision;
+  superseded();
+  assert.equal(current().revision, second);
+  await staged();
+  now += DAY;
+  commit();
+  assert.equal(current(), null);
+  now = NOW;
+  await staged();
+  calendar.config.url = url + '?changed';
+  commit();
+  assert.equal(current(), null);
+  calendar.config.url = url;
+  feed = calendarSample(['DTSTART:20261101T110000', 'DURATION:PT1H', 'RRULE:FREQ=MONTHLY', 'SUMMARY:test']);
+  await sync();
+  assert.equal(current().coverage, undefined);
+  feed = calendarSample();
+  await sync();
+  assert.deepEqual(current().intervals, []);
+  assert.ok(current().coverage);
+  now += DAY;
+  assert.equal(current(), null);
+  now = NOW;
+  assert.equal(current(), null);
+  await sync();
+  feed = 'invalid';
+  await assert.rejects(sync());
+  assert.equal(current(), null);
 });
 
 test('ICS 解析：取消事件标 dismissed，畸形内容抛错', () => {
@@ -212,6 +382,20 @@ test('同步落库去重：GitHub 首次只建基线，之后只写变化；来�
 
   const first = await butler.pipeline.syncAdapter(calendar, { reason: 'test' });
   assert.equal(first.inserted, 3);
+  assert.equal(first.cursor, null);
+  const busy = butler.pipeline.calendarBusy(calendar.config.url);
+  assert.equal(busy.intervals.length, 2);
+  assert.deepEqual(Object.keys(busy.intervals[0]).sort(), ['end', 'start']);
+  assert.equal(butler.pipeline.calendarBusy('other-source'), null);
+  const previousUrl = 'https://calendar.invalid/example.ics?field=private';
+  db.run("UPDATE life_sync_state SET cursor=? WHERE adapter='calendar-ics'", previousUrl);
+  assert.equal(butler.health.snapshot('calendar-ics').cursor, null);
+  const preview = { ...calendar, impl: { sync: async () => ({ items: [] }) } };
+  await butler.pipeline.syncAdapter(preview, { preview: true });
+  assert.equal(butler.pipeline.calendarBusy(calendar.config.url).revision, busy.revision);
+  butler.health.recordSuccess('calendar-ics', { cursor: previousUrl });
+  assert.equal(db.get("SELECT cursor FROM life_sync_state WHERE adapter='calendar-ics'").cursor, null);
+
   const second = await butler.pipeline.syncAdapter(calendar, { reason: 'test' });
   assert.equal(second.inserted, 0);
   assert.equal(second.skipped, 3);

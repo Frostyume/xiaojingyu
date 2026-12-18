@@ -1,0 +1,26 @@
+{
+  "id": "calendar-caldav",
+  "name": "CalDAV 日历写入",
+  "version": "0.1.0",
+  "sourceType": "B",
+  "description": "受控 CalDAV 单事件写入适配器（默认关闭；仅 HTTPS 公网端点；ETag 条件写入、冲突映射与不确定态锁定）",
+  "auth": { "type": "token-secret", "scopes": ["calendar:write"], "secretRef": "life/calendar-caldav/credentials" },
+  "capabilities": ["write:calendar"],
+  "schedule": { "sync": "0 4 * * *", "jitterSec": 0, "catchUp": "none", "timeoutMs": 15000 },
+  "actions": [
+    { "id": "createEvent", "risk": "L2" },
+    { "id": "updateEvent", "risk": "L2" },
+    { "id": "cancelEvent", "risk": "L2" }
+  ],
+  "risk": { "default": "L2", "max": "L2" },
+  "rateLimit": { "perMinute": 6, "perDay": 20 },
+  "retention": { "rawDays": 0, "itemDays": 365 },
+  "health": { "authErrorStops": true, "failuresToOpen": 3, "openMs": 1800000 },
+  "configSchema": {
+    "enabled": { "type": "boolean", "required": false, "label": "启用日历写入", "default": false },
+    "url": { "type": "secret", "required": true, "label": "CalDAV 日历集合 HTTPS 地址" },
+    "allowedHosts": { "type": "array", "required": false, "label": "额外允许的域名" },
+    "dailyLimit": { "type": "number", "required": false, "label": "每日写入上限", "default": 20, "min": 1, "max": 100 },
+    "timeoutMs": { "type": "number", "required": false, "label": "请求超时毫秒", "default": 15000, "min": 1000, "max": 60000 }
+  }
+}

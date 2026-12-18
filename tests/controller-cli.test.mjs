@@ -363,3 +363,29 @@ test('阻塞期间到点的延迟唤醒直接作废', () => {
   assert.equal(calls.length, 1, '阻塞期间延迟唤醒不能再 fork');
   assert.match(fs.readFileSync(path.join(dir, 'cli.log'), 'utf8'), /deferred-skip reason=blocked:quota/);
 });
+
+test('复核事件不可继承执行提示，立即与延迟接单都适用', () => {
+  const { base, dir } = sandbox({ allowExecute: true });
+  const calls = [], { timers, scheduled } = fakeTimers();
+  const options = { dir, spawnImpl: fakeSpawn(calls), timers, env: {}, taskId: 'review_only' };
+  try {
+    wakeControllerViaCli({ ...options, now: 1000, reason: 'result:tested' });
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(calls[0].args.at(-1), /主人已允许本回合执行/);
+    assert.match(calls[0].args.at(-1), /result:tested/);
+    assert.match(calls[0].args.at(-1), /只复核本次唤醒指定的任务/);
+    wakeControllerViaCli({ ...options, now: 2000, reason: 'result:failed' });
+    assert.equal(scheduled.length, 1);
+    scheduled[0].fn();
+    assert.equal(calls.length, 2);
+    assert.doesNotMatch(calls[1].args.at(-1), /主人已允许本回合执行/);
+    assert.match(calls[1].args.at(-1), /result:failed:deferred/);
+    assert.match(calls[1].args.at(-1), /只复核本次唤醒指定的任务/);
+    wakeControllerViaCli({ ...options, now: Date.now() + 90000, reason: 'dispatch', force: true });
+    assert.equal(calls.length, 3);
+    assert.match(calls[2].args.at(-1), /主人已允许本回合执行/);
+  } finally {
+    clearDeferredWake(dir);
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

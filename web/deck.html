@@ -5209,13 +5209,13 @@ button.active,.primary {
       <h2>桥接控制</h2>
       <div class="row">
         <button id="restartBtn" class="danger">重启桥接</button>
-        <span class="meta" id="restartMsg"></span>
+        <span class="meta" id="restartMsg" role="status"></span>
       </div>
       <div class="row" style="margin-top:10px">
         <button id="clearWsBtn" class="danger">清空 QQ 聊天工作区</button>
         <span class="meta" id="clearWsMsg"></span>
       </div>
-      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档聊天会话并清空活动日志，保留内心生活和黑话学习工作区。</div>
+      <div class="meta">守护窗口会尝试重新启动桥接，服务是否恢复请看核验结果。清空工作区会归档聊天会话并清空活动日志，保留内心生活和黑话学习工作区。</div>
     </section>
 <section id="section-reliability" data-page="reliability" class="card span-all">
       <h2>存储与队列</h2>
@@ -5789,14 +5789,17 @@ button.active,.primary {
   }
 })();
 
-async function api(path, method, body, _retried = 0, signal = undefined) {
+async function api(path, method, body, _retried = 0, signal = undefined, restartCheck = false) {
   const headers = body ? {'content-type':'application/json'} : {};
   const token = localStorage.getItem('consoleToken');
   if (token) headers['x-console-token'] = token;
   const voice = path === '/api/voice/send' && method === 'POST';
   const sending = voice && body?.dryRun !== true;
+  const restart = path === '/api/restart' && method === 'POST';
   const res = await fetch(path, { method: method || 'GET', headers, signal,
+    ...(restart || restartCheck ? { redirect: 'error', cache: 'no-store' } : {}),
     ...(voice ? { redirect: 'manual' } : {}), body: body ? JSON.stringify(body) : undefined });
+  if (restartCheck && !res.ok) return { restartAccessLost: res.status === 401 || res.status === 403 };
   if (voice && (res.redirected || res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)
       || res.status === 408 || res.status >= 500)) {
     return { ok: false, deliveryPending: sending, error: '未收到有效的桥接响应' };
@@ -5810,6 +5813,7 @@ async function api(path, method, body, _retried = 0, signal = undefined) {
     if (t) {
       localStorage.setItem('consoleToken', t.trim());
       if (sending) return { ok: false, error: '已更新令牌，语音请求未通过认证。请先核对聊天记录。' };
+      if (restart) return { ok: false, error: '已更新令牌，未自动重发重启请求。请先核对当前实例。' };
       return api(path, method, body, _retried + 1, signal);
     }
     localStorage.removeItem('consoleToken');
@@ -6951,9 +6955,22 @@ async function refreshReliability() {
       meta.textContent += ' · 本次运行 DSH 拒收且不重试 ' + Number(prompts.rejected) + ' 条（含本次入站拒收）';
       meta.className = 'meta err';
     }
-    if (prompts.queued || prompts.uncertain) {
-      meta.textContent += ' · DSH 内存待补投 ' + (prompts.queued ?? 0) + ' 条，本次运行提交待核对 ' + (prompts.uncertain ?? 0) + ' 条';
-      if (prompts.uncertain) meta.className = 'meta err';
+    const promptCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const queued = promptCount(prompts.queued);
+    const held = promptCount(prompts.backlog?.held);
+    const flushing = promptCount(prompts.flushing);
+    if (r.prompts && (queued !== 0 || held !== 0 || flushing !== 0)) {
+      // Only the queued snapshot contains the held subset. A detached batch includes its untouched tail.
+      const waiting = queued !== null && held !== null && held <= queued ? queued - held : null;
+      const amount = count => count === null ? '未知' : count + ' 条';
+      meta.textContent += ' · DSH 内存队列 ' + amount(queued) + '，窗口内待核验 ' + amount(waiting)
+        + '，过期隔离待核对 ' + amount(held) + '（含时钟异常，不自动补投）'
+        + ' · 处理中 ' + amount(flushing) + '（含批次尾部，不能视为已发送）';
+      if (held) meta.className = 'meta err';
+    }
+    if (promptCount(prompts.uncertain)) {
+      meta.textContent += ' · 本次运行提交待核对 ' + prompts.uncertain + ' 条';
+      meta.className = 'meta err';
     }
     const pendingIn = Number(ib.unprocessed || 0) + Number(ib.buffered || 0);
     const inboxHint = '待落盘 ' + (ib.buffered ?? 0) + ' / 待核对 ' + (ib.uncertain ?? 0)
@@ -9228,8 +9245,8 @@ document.getElementById('tsSend').addEventListener('click', async () => {
   document.getElementById('tsMsg2').className = r.ok ? 'meta ok' : 'meta err';
 });
 async function requestConsoleRestart() {
-  if (!confirm('确定重启桥接？')) return;
   const button = document.getElementById('restartBtn');
+  if (button.disabled || !confirm('确定重启桥接？')) return;
   const output = document.getElementById('restartMsg');
   const show = (message, style = '') => {
     output.textContent = message;
@@ -9242,12 +9259,25 @@ async function requestConsoleRestart() {
     if (!r.id) { show(r.message || '未取得可核验的重启回执'); return; }
     show('请求已提交，等待保存状态及替换实例…');
     const until = Date.now() + 60000;
-    while (Date.now() < until) {
-      await new Promise(resolve => setTimeout(resolve, 1500));
+    let checkingRun, waitingFor;
+    for (let poll = 0; poll < 40 && Date.now() < until; poll++) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(1500, until - Date.now())));
+      const remaining = until - Date.now();
+      if (remaining <= 0) break;
       let status;
-      try { status = await api('/api/status', 'GET', undefined, 0, AbortSignal.timeout(3000)); }
+      try { status = await api('/api/status', 'GET', undefined, 0, AbortSignal.timeout(Math.min(3000, remaining)), true); }
       catch { continue; } // temporary disconnect during a restart
+      if (Date.now() >= until) break;
+      if (status?.restartAccessLost) {
+        show('控制台授权已失效，无法继续核验。请重新登录并核对实例，勿重复重启。', 'err');
+        return;
+      }
       const view = status?.supervisor;
+      if (checkingRun && ((view?.runId && view.runId !== checkingRun) ||
+          (view?.restart && (view.restart.id !== r.id || view.restart.state !== 'replaced')))) {
+        show('实例或重启回执再次变化，已停止本次核验。请核对当前实例，勿重复重启。', 'err');
+        return;
+      }
       if (view?.restart?.id !== r.id) continue;
       if (view.restart.state === 'refused') {
         if (view.restart.reason === 'private') {
@@ -9262,9 +9292,24 @@ async function requestConsoleRestart() {
           show('任务结果仅存于内存，已拒绝重启。请保留原实例，恢复 SQLite 写入后核对任务结果。', 'err');
           return;
         }
-        show(view.restart.reason === 'busy'
-          ? '消息投递或任务仍在执行，已拒绝重启。请等待处理完成后重试。'
-          : '原实例拒绝退出，请检查会话文件与存储权限。', 'err');
+        if (view.restart.reason === 'busy') {
+          // These counters were sampled after the refusal, not recorded in its receipt.
+          const count = n => Number.isSafeInteger(n) && n >= 0;
+          const { queued, flushing } = view;
+          const held = view.backlog?.held;
+          const details = [];
+          if (count(queued) && queued > 0) {
+            if (count(held) && held <= queued) {
+              details.push('窗口内待核验 ' + (queued - held) + ' 条');
+              if (held) details.push('过期隔离待核对 ' + held + ' 条（含时钟异常，不自动补投）');
+            } else details.push('内存队列 ' + queued + ' 条（分类未核验）');
+          }
+          if (count(flushing) && flushing > 0) details.push('处理中 ' + flushing + ' 条（含批次尾部，未确认送达）');
+          show('桥接忙碌，已拒绝重启。' + (details.length ? '当前 DSH 离线请求中，' + details.join('，') + '。' : '') +
+            '请在“可靠性与配置”核对队列和任务，再决定是否重试。', 'err');
+          return;
+        }
+        show('原实例拒绝退出，请检查会话文件与存储权限。', 'err');
         return;
       }
       if (view.restart.state === 'replaced') {
@@ -9291,12 +9336,22 @@ async function requestConsoleRestart() {
             status.privateSessions !== view.privateSessions) && '静默记录',
           status.replyCheckpointConflicts !== 0 && '回复进度'
         ].filter(Boolean);
+        // Startup can bind the console before QQ and DSH finish connecting.
+        // Follow only the confirmed replacement, within the original deadline.
+        if (services.length && services.every(name => name === 'QQ' || name === 'DSH')) {
+          checkingRun = view.runId;
+          const waiting = services.join('、');
+          if (waiting !== waitingFor) show('新实例已绑定控制台，正在核验 ' + waiting + ' 是否就绪…');
+          waitingFor = waiting;
+          continue;
+        }
         show(services.length ? '新实例已绑定控制台，仍需核查 ' + services.join('、') :
           '新实例与目标版本一致，QQ 接收自检和 DSH 就绪检查通过。', services.length ? '' : 'ok');
         return;
       }
     }
-    show('未能确认新实例就绪，请核查守护窗口。', 'err');
+    show(checkingRun ? '新实例已绑定控制台，就绪核验超时。请核查 ' + waitingFor + '，勿重复重启。' :
+      '未能确认实例已替换，请核查守护窗口，勿重复重启。', 'err');
   } catch { show('未取得重启回执，请先核查实例状态。', 'err'); }
   finally { button.disabled = false; }
 }

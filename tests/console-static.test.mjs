@@ -46,6 +46,115 @@ const big = scripts.sort((a, b) => b.length - a.length)[0];
 try { new Function(big); ok(true, '主 script 语法可解析', `${big.length} 字符`); }
 catch (e) { ok(false, '主 script 语法', e.message); }
 
+console.log('## 控制台离线请求分类');
+const reliability = html.match(/async function refreshReliability\(\) \{[\s\S]*?\r?\n\}/)?.[0];
+const render = new Function('document', 'api', 'esc', reliability + '\nreturn refreshReliability');
+async function promptMeta(prompts) {
+  const nodes = {};
+  const document = { getElementById: id => nodes[id] ??= {} };
+  const report = { ok: true, storage: { ready: true }, prompts };
+  await render(document, async url => url === '/api/reliability' ? report : { entries: [] }, String)();
+  return nodes.relMeta;
+}
+const mixed = await promptMeta({ queued: 7, backlog: { held: 5 }, flushing: 3, uncertain: 1 });
+ok(/内存队列 7 条.*窗口内待核验 2 条.*过期隔离待核对 5 条.*不自动补投.*处理中 3 条.*含批次尾部.*不能视为已发送/.test(mixed.textContent)
+  && mixed.textContent.includes('提交待核对 1 条') && mixed.className === 'meta err', '隔离、窗口内待核验、处理批次及提交待核对分开显示');
+const heldOnly = await promptMeta({ queued: 33, backlog: { held: 33 }, flushing: 0, uncertain: 0 });
+ok(/窗口内待核验 0 条.*过期隔离待核对 33 条/.test(heldOnly.textContent)
+  && !heldOnly.textContent.includes('内存待补投') && heldOnly.className === 'meta err', '全部隔离时不承诺补投');
+const batch = await promptMeta({ queued: 0, backlog: { held: 0 }, flushing: 4 });
+ok(batch.textContent.includes('处理中 4 条') && batch.className === 'meta ok', '队列已取空仍显示处理中的批次');
+const old = await promptMeta({ queued: 2 });
+ok(/内存队列 2 条.*窗口内待核验 未知.*过期隔离待核对 未知.*处理中 未知/.test(old.textContent)
+  && !old.textContent.includes('0 条'), '缺失字段不推断零值或可补投量');
+const invalid = await promptMeta({ queued: 1, backlog: { held: 2 }, flushing: '4' });
+ok(/窗口内待核验 未知.*处理中 未知/.test(invalid.textContent), '不一致或错误类型的计数不伪造负数或零');
+
+console.log('## 重启被拒后的队列核对');
+const restartBody = html.match(/async function requestConsoleRestart\(\) \{[\s\S]*?\r?\n\}/)?.[0];
+const restartAction = new Function('document', 'api', 'confirm', 'setTimeout', restartBody + '\nreturn requestConsoleRestart');
+async function busyNotice(sample) {
+  const nodes = {};
+  const document = { getElementById: id => nodes[id] ??= {} };
+  const calls = [];
+  const api = async url => {
+    calls.push(url);
+    if (url === '/api/restart') return { ok: true, id: 'mine' };
+    const other = calls.length === 2;
+    return { supervisor: { ...(other ? { queued: 999, backlog: { held: 999 } } : sample),
+      restart: { id: other ? 'other' : 'mine', state: 'refused', reason: 'busy' } } };
+  };
+  await restartAction(document, api, () => true, fn => fn())();
+  const notice = nodes.restartMsg.textContent;
+  ok(calls.join() === '/api/restart,/api/status,/api/status' && nodes.restartBtn.disabled === false &&
+    nodes.restartMsg.className === 'meta err' && !/999|PRIVATE/.test(notice), '仅核对本次拒绝回执，恢复手动操作，不自动重启或显示私密字段');
+  return notice;
+}
+const busyMixed = await busyNotice({ queued: 7, backlog: { held: 5, owner: 'PRIVATE' }, flushing: 3 });
+ok(/拒绝重启.*当前.*窗口内待核验 2 条.*过期隔离待核对 5 条.*不自动补投.*处理中 3 条.*未确认送达.*可靠性与配置/.test(busyMixed),
+  '显示当前队列分类与处理批次，指明核对入口');
+const busyHeld = await busyNotice({ queued: 1, backlog: { held: 1 }, flushing: 0 });
+ok(/窗口内待核验 0 条.*过期隔离待核对 1 条/.test(busyHeld) && !/稍后重试|等待处理完成/.test(busyHeld),
+  '仅隔离项不引导盲等');
+const busyBatch = await busyNotice({ queued: 0, backlog: { held: 0 }, flushing: 4 });
+ok(/处理中 4 条.*批次尾部/.test(busyBatch), '内存队列已取空仍能看到处理中的批次');
+const busyInvalid = await busyNotice({ queued: 2, backlog: { held: 5 }, flushing: 'PRIVATE' });
+ok(/内存队列 2 条.*分类未核验/.test(busyInvalid) && !/窗口内|过期隔离|处理中/.test(busyInvalid), '无效分类仅保留能核对的总量');
+const busyLegacy = await busyNotice({});
+ok(/拒绝重启.*可靠性与配置.*任务.*重试/.test(busyLegacy) && !/\d+ 条/.test(busyLegacy), '旧回执没有数量时只给核对方向');
+
+console.log('## 重启后的新实例就绪核验');
+const apiBody = html.match(/async function api\(path, method[\s\S]*?\r?\n\}/)?.[0];
+const withRestart = new Function('document', 'fetch', 'localStorage', 'prompt', 'confirm', 'setTimeout', 'Date',
+  apiBody + '\n' + restartBody + '\nreturn requestConsoleRestart');
+async function restartSequence(...stages) {
+  let now = 1000000;
+  const build = { version: 'fixture', entryHash: '0123456789abcdef' };
+  const request = { ok: true, id: 'ticket', previousRunId: '0'.repeat(16), targetBuild: build };
+  const history = [], calls = [], button = {}, label = { set textContent(text) { history.push(text); } };
+  const document = { getElementById: id => id === 'restartBtn' ? button : label };
+  const fetch = async (url, options) => {
+    calls.push({ url, ...options });
+    if (url === '/api/restart') return stages[0] === 'denied' ? { ok: false, status: 401 } : { ok: true, json: () => request };
+    const stage = stages.shift() ?? 'starting';
+    if (stage === 'lost') return { ok: false, status: 401 };
+    if (stage === 'disconnected') throw Error('temporary');
+    if (stage === 'late') now += 60000;
+    const supervisor = { ...build, at: now, runId: (stage === 'changed' ? '2' : '1').repeat(16),
+      restart: { id: stage === 'different' ? 'other' : request.id, state: 'replaced' },
+      console: true, guarded: true, consolePort: 8181, storage: true, stateWritable: true,
+      backupError: false, volatileJobResult: false, privateStateUnverified: false, privateSessions: 0,
+      qq: stage !== 'qq', receive: stage === 'qq' ? 'disconnected' : 'ok', dsh: stage !== 'starting' };
+    if (stage === 'build') supervisor.entryHash = 'f'.repeat(16);
+    return { ok: true, json: () => ({ supervisor, privateStateUnverified: false, privateSessions: 0,
+      replyCheckpointConflicts: 0, dshReady: supervisor.dsh, snowluma: { connected: supervisor.qq, good: true, lastPacketAgoMs: 0 } }) };
+  };
+  const run = withRestart(document, fetch, { getItem() {}, setItem() {} }, () => 'mock', () => true,
+    (fn, ms) => { now += ms; fn(); }, { now: () => now });
+  await Promise.all([run(), run()]);
+  if (button.disabled !== false || calls[0]?.url !== '/api/restart' || calls[0].method !== 'POST' ||
+      calls.slice(1).some(c => c.url !== '/api/status' || c.method !== 'GET' || c.body !== undefined) ||
+      calls.some(c => c.redirect !== 'error' || c.cache !== 'no-store')) throw Error('重启必须只提交一次，后续仅原控制台状态查询');
+  return { history, text: history.at(-1), ok: label.className === 'meta ok', polls: calls.length - 1, elapsed: now - 1000000 };
+}
+const boot = await restartSequence('starting', 'disconnected', 'qq', 'ready');
+ok(boot.ok && boot.polls === 4 && /正在核验 DSH.*正在核验 QQ.*检查通过/.test(boot.history.join(' ')),
+  '控制台先启动，原新实例上游稍后就绪才报成功');
+const stalled = await restartSequence('starting');
+ok(!stalled.ok && stalled.elapsed === 60000 && /已绑定控制台.*超时.*DSH/.test(stalled.text), '没有延长原重启截止时间');
+const late = await restartSequence('starting', 'late');
+ok(!late.ok && late.polls === 2 && late.text.includes('超时'), '迟到的正常响应不能覆盖超时');
+for (const stage of ['changed', 'different']) {
+  const replaced = await restartSequence('starting', stage, 'ready');
+  ok(!replaced.ok && replaced.polls === 2 && /再次变化.*停止/.test(replaced.text), '另一实例或另一重启回执不继承核验');
+}
+const drift = await restartSequence('build', 'ready');
+ok(!drift.ok && drift.polls === 1 && drift.text.includes('运行版本'), '指纹不符时不等待服务启动');
+const denied = await restartSequence('denied');
+ok(!denied.ok && !denied.polls && denied.text.includes('未自动重发'), '更新令牌不会重发重启');
+const lost = await restartSequence('starting', 'lost');
+ok(!lost.ok && lost.polls === 2 && lost.text.includes('授权已失效'), '授权失效立即停止核验');
+
 console.log('## 语音图形界面的音量控件');
 if (!hasVoiceTool()) {
   // 这一整段查的是独立工具自己的页面（voice.html），仓库里没有它。

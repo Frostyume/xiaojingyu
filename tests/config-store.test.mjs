@@ -233,3 +233,61 @@ test('both port repair entry points preserve unrelated edits and refuse a supers
     assert.deepEqual(f.read(), newer);
   }
 });
+
+test('Windows 配置备份和暂存文件共同准备，保存前后分别核实权限和内容', { skip: process.platform !== 'win32' }, async t => {
+  const { areFilesHardened } = await import('../runtime/kernel/state-acl.mjs');
+  const { file, dir } = sandbox({ old: 1 });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let prepared = false;
+  const staged = () => fs.readdirSync(dir).filter(n => n.endsWith('.tmp'));
+  const writer = createConfigWriter({ configFile: file, write(target, obj, options) {
+    const tmp = staged();
+    assert.equal(tmp.length, 1);
+    assert.equal(backups(dir, 'workspace').length, 1);
+    const [snap, candidate] = [backups(dir, 'workspace')[0], tmp[0]].map(n => path.join(dir, n));
+    assert.equal(areFilesHardened([snap, candidate]), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(snap)), { old: 1 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(candidate)), { old: 1, new: 2 });
+    prepared = true;
+    atomicWriteJson(target, obj, options);
+  } });
+  const result = writer.update(obj => ({ ...obj, new: 2 }), 'workspace');
+  assert.equal(prepared, true);
+  assert.equal(result.changed, true);
+  assert.equal(areFilesHardened([file, result.backup]), true);
+  assert.deepEqual(staged(), []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { old: 1, new: 2 });
+});
+
+test('Windows 暂存被调换、保存重试中被改动或失去授权时不能替换配置', { skip: process.platform !== 'win32' }, t => {
+  for (const mode of ['staged','retry','denied']) {
+    const { file, dir } = sandbox({ original: true });
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const original = fs.renameSync;
+    let intercepted = false, tmp;
+    const writer = createConfigWriter({ configFile: file, write(target, obj, options) {
+      const name = fs.readdirSync(dir).find(n => n.endsWith('.tmp'));
+      assert.ok(name);
+      tmp = path.join(dir, name);
+      if (mode === 'denied') {
+        intercepted = true;
+        throw new Error('已撤权');
+      }
+      if (mode === 'staged') { intercepted = true; fs.writeFileSync(tmp, '{"changed":true}'); }
+      if (mode === 'retry') fs.renameSync = (from, to) => {
+        if (to === file && !intercepted) {
+          intercepted = true;
+          fs.writeFileSync(tmp, '{"changed":true}');
+          throw Object.assign(new Error('fixture busy'), { code: 'EBUSY' });
+        }
+        return original(from, to);
+      };
+      try { atomicWriteJson(target, obj, options); } finally { fs.renameSync = original; }
+    } });
+    assert.throws(() => writer.write({ unsafe: 2 }, { danger: true }), /暂存|已撤权/);
+    assert.equal(intercepted, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { original: true });
+    if (mode === 'denied') assert.equal(fs.existsSync(tmp), false);
+    else assert.deepEqual(JSON.parse(fs.readFileSync(tmp)), { changed: true });
+  }
+});

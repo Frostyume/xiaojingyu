@@ -4,7 +4,8 @@
 // dsh-ensure、setup-dsh），早期各自 copyFileSync 一份带时间戳的备份却不清理，
 // 结果单是 .bak-dsh-* 就攒了几十份。这里把「备份 + 只保留最近 N 份」收成一处。
 import fs from 'node:fs';
-import { writePrivateFile, isCredentialName } from './state-acl.mjs';
+import { randomBytes } from 'node:crypto';
+import { writePrivateFile, writePrivatePair, isCredentialName } from './state-acl.mjs';
 import path from 'node:path';
 
 /** 每个 tag 保留的份数（按 tag 分桶，互不挤占）。 */
@@ -75,6 +76,38 @@ export function validConfigBackups(file, tag, through = null) {
   return candidates(file, tag, through).map(entry => entry.name);
 }
 
+// Only this module can pair a recovery point with a prepared replacement.
+// The public handle never exposes the path or accepts a caller-supplied one.
+const pending = new WeakMap();
+
+export function prepareConfigWrite(file, next) {
+  if (process.platform !== 'win32' || !isCredentialName(path.basename(file))) return null;
+  const record = {
+    file, bytes: Buffer.from(JSON.stringify(next, null, 2) + '\n'),
+    tmp: file + '.' + process.pid + '.' + randomBytes(12).toString('hex') + '.tmp',
+    saved: null,
+  };
+  const handle = Object.freeze({
+    publish(target, value, beforeReplace, rename) {
+      if (!pending.has(handle) || target !== file || !record.saved ||
+          !record.bytes.equals(Buffer.from(JSON.stringify(value, null, 2) + '\n'))) {
+        throw new Error('配置暂存与申请内容不一致');
+      }
+      rename(record.tmp, file, 4, () => {
+        beforeReplace?.();
+        if (!configSnapshotCurrent(record.tmp, record.saved)) throw new Error('配置暂存已变化，未替换原文件');
+      });
+      pending.delete(handle);
+    },
+    discard() {
+      if (!pending.delete(handle) || !record.saved || !configSnapshotCurrent(record.tmp, record.saved)) return;
+      try { fs.unlinkSync(record.tmp); } catch { /* preserve protected file for local reconciliation */ }
+    },
+  });
+  pending.set(handle, record);
+  return handle;
+}
+
 export function configBackupPath(file, tag = 'cfg', now = new Date()) {
   const stamp = backupStamp(now);
   const base = `${file}.bak-${tag}-${stamp}`;
@@ -90,12 +123,19 @@ export function configBackupPath(file, tag = 'cfg', now = new Date()) {
  * 复制一份快照并轮转。返回快照路径；源文件不存在或复制或校验失败时返回 null（已有配置必须拒绝覆盖）。
  * `now` 只给测试用（固定时钟），生产永远走真实时间。
  */
-export function backupConfigFile(file, { tag = 'cfg', keep = CONFIG_BACKUP_KEEP, now = new Date() } = {}) {
+export function backupConfigFile(file, { tag = 'cfg', keep = CONFIG_BACKUP_KEEP, now = new Date(), prepared } = {}) {
   try {
     if (!/^[a-z0-9_-]+$/i.test(tag)) return null;
     const dest = configBackupPath(file, tag, now);
     const source = readConfigSnapshot(file);
-    if (isCredentialName(path.basename(file))) writePrivateFile(dest, source.bytes);
+    if (prepared) {
+      const pair = pending.get(prepared);
+      if (!pair || pair.file !== file || pair.saved) return null;
+      writePrivatePair(dest, source.bytes, pair.tmp, pair.bytes);
+      const staged = readConfigSnapshot(pair.tmp);
+      if (!pair.bytes.equals(staged.bytes)) return null;
+      pair.saved = staged;
+    } else if (isCredentialName(path.basename(file))) writePrivateFile(dest, source.bytes);
     else fs.writeFileSync(dest, source.bytes, { flag: 'wx', mode: 0o600 });
     const saved = readConfigSnapshot(dest);
     if (!source.bytes.equals(saved.bytes) || !configSnapshotCurrent(file, source)) return null;

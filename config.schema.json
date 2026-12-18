@@ -2802,6 +2802,17 @@
             }
           }
         },
+        "commitments": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "title": "主人私聊委托",
+              "type": "boolean",
+              "default": false,
+              "description": "仅接受主人私聊的明确委托，依赖持久化队列与提醒开关"
+            }
+          }
+        },
         "relationships": {
           "type": "object",
           "properties": {
@@ -8664,6 +8675,14 @@
       "group": "控制面分层",
       "type": "boolean",
       "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.commitments.enabled",
+      "label": "主人私聊委托",
+      "group": "提醒 / 天气 / 订阅",
+      "type": "boolean",
+      "restart": "bridge",
       "advanced": false
     },
     {

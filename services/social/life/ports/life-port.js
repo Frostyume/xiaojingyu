@@ -14,6 +14,8 @@
  * Only ok:true acknowledges delivery. Only ok:false with state 'not-sent' permits a new attempt.
  * Pending outbox entries and uncertain transfers must never be submitted again by the scheduler.
  * @property {() => string} [noticeRecipient] Opaque identity for delayed owner-only content.
+ * @property {() => {mode:'standard'|'project'|'blocked', grant?:string, since?:number}} [paperRoute] Synchronous. A switch back to standard includes its activation time.
+ * @property {(request: {revision:string, grant:string, noticeId:string, slot:string, scheduledAt:number}) => Promise<{ok:boolean,state:string}>} [projectPapers] One opportunity per scheduled local day. No retries or ordinary fallback.
  * @property {object} scheduler           { enqueue(input), register(type, handler) | registerHandler(type, handler), cancel(dedupeKey) }
  * @property {{ fetch: Function }} http   受限抓取（仅 HTTPS + 白名单）；也可直接传函数
  * @property {object} [memory]            remember/search/forget（P0 未使用）

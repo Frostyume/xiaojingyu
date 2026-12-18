@@ -10,7 +10,7 @@
 //   - 已有配置写前快照失败时拒绝覆盖；首次创建允许没有快照。
 //   - 写入前校验目标必须是普通对象，避免把整份 config 覆盖成 null/数组。
 import path from 'node:path';
-import { backupConfigFile, validConfigBackups, readConfigSnapshot, configSnapshotCurrent } from './config-backup.js';
+import { backupConfigFile, prepareConfigWrite, validConfigBackups, readConfigSnapshot, configSnapshotCurrent } from './config-backup.js';
 
 function utcDay(date = new Date()) {
   return date.toISOString().slice(0, 10);
@@ -37,34 +37,38 @@ export function createConfigWriter({ configFile, write, now = () => new Date() }
     catch { throw new Error('配置备份失败，源配置文件不可读、无效或已变化'); }
   }
 
-  function publish(next, { tag = 'console', danger = false } = {}, before = readCurrent()) {
+  function publish(next, { tag = 'console', danger = false, check } = {}, before = readCurrent()) {
     if (!next || typeof next !== 'object' || Array.isArray(next) || typeof next.then === 'function') {
       throw new Error('配置写入被拒绝：目标不是普通对象');
     }
     const at = now();
     const day = utcDay(at);
     const reuse = before && !danger && existingBackup(tag, day, at);
-    const backup = reuse || (before && backupConfigFile(configFile, { tag, now: at }));
-    if ((danger || before) && !backup) throw new Error('配置备份失败，已拒绝写入');
-    let saved;
-    if (backup) {
-      try { saved = readConfigSnapshot(backup); }
-      catch { throw new Error('配置备份失败，恢复点不可用'); }
-      if (!reuse && !saved.bytes.equals(before.bytes)) throw new Error('源配置文件与新备份不一致');
-    }
-    // Preparing the ACL-protected temporary file can take longer than the
-    // original read. Repeat the check immediately before each rename attempt.
-    function beforeReplace() {
-      if (backup && !configSnapshotCurrent(backup, saved)) {
-        throw new Error('配置备份在保存期间已变化，请重新确认恢复点');
+    const prepared = before && !reuse ? prepareConfigWrite(configFile, next) : null;
+    try {
+      const backup = reuse || (before && backupConfigFile(configFile, { tag, now: at, prepared }));
+      if ((danger || before) && !backup) throw new Error('配置备份失败，已拒绝写入');
+      let saved;
+      if (backup) {
+        try { saved = readConfigSnapshot(backup); }
+        catch { throw new Error('配置备份失败，恢复点不可用'); }
+        if (!reuse && !saved.bytes.equals(before.bytes)) throw new Error('源配置文件与新备份不一致');
       }
-      if (!configSnapshotCurrent(configFile, before)) {
-        throw new Error('源配置文件在备份期间已变化，请重新读取后再保存');
+      // Preparing the ACL-protected temporary file can take longer than the
+      // original read. Repeat the check immediately before each rename attempt.
+      function beforeReplace() {
+        check?.();
+        if (backup && !configSnapshotCurrent(backup, saved)) {
+          throw new Error('配置备份在保存期间已变化，请重新确认恢复点');
+        }
+        if (!configSnapshotCurrent(configFile, before)) {
+          throw new Error('源配置文件在备份期间已变化，请重新读取后再保存');
+        }
       }
-    }
-    beforeReplace();
-    write(configFile, next, { beforeReplace });
-    return { ok: true, tag, backedUp: !!backup && !reuse, backup };
+      beforeReplace();
+      write(configFile, next, { beforeReplace, prepared });
+      return { ok: true, tag, backedUp: !!backup && !reuse, backup };
+    } finally { prepared?.discard(); }
   }
 
   function writeConfig(next, options) {
@@ -74,12 +78,12 @@ export function createConfigWriter({ configFile, write, now = () => new Date() }
 
   // Diagnostic probes may have awaited several external checks. Apply only
   // the requested repair to the latest verified input, never the probe copy.
-  function update(transform, tag) {
+  function update(transform, tag, check) {
     const before = readCurrent();
     if (!before) throw new Error('源配置文件缺失，无法执行修复');
     const next = transform(JSON.parse(before.bytes.toString('utf8').replace(/^\uFEFF/, '')));
     if (next === null) return { changed: false };
-    const { backup } = publish(next, { tag, danger: true }, before);
+    const { backup } = publish(next, { tag, danger: true, check }, before);
     return { changed: true, backup };
   }
 

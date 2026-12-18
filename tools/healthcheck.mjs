@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   parseNetstatListens, parseProcessList, isDshProcess, isSnowLumaProcess,
-  listeningPortsOf, probeDshPorts, checkTcp, parseUrlSafe, tailLines,
+  inspectDshEndpoint, checkTcp, parseUrlSafe, tailLines,
   classifyLogLines, deepMerge, freeDiskSpace, pidAlive
 } from '../runtime/kernel/health.js';
 import { validateConfigObject, migrateConfigObject, CONFIG_VERSION } from '../runtime/kernel/config-schema.js';
@@ -139,53 +139,61 @@ async function main() {
   const dbPath = path.resolve(ROOT, cfg.storage?.dbPath ?? 'state/db/bridge.db');
   if (fs.existsSync(dbPath)) {
     try {
-      const { openDatabase } = await import('../runtime/kernel/db.js');
+      const { openDatabase, legacyRollbackRisks } = await import('../runtime/kernel/db.js');
       const db = openDatabase({ file: dbPath, readonly: true, logger: () => {} });
-      const outboxRows = db.all('SELECT state, COUNT(*) AS n FROM outbox GROUP BY state');
-      const byState = Object.fromEntries(outboxRows.map((r) => [r.state, Number(r.n)]));
-      const jobsRows = db.all('SELECT state, COUNT(*) AS n FROM jobs GROUP BY state');
-      const jobs = Object.fromEntries(jobsRows.map((r) => [r.state, Number(r.n)]));
-      const inbox = new Inbox({ db }).stats();
-      const localUpdates = Outbox.localUpdateStats(db);
-      const { pendingSettlements, invalidSettlements, stoppedSettlements } = JobQueue.settlementStats(db);
-      const version = Number(db.get('SELECT MAX(version) AS v FROM schema_migrations')?.v ?? 0);
-      db.close();
-      const stat = fs.statSync(dbPath);
-      add('db.open', version > 0 ? 'ok' : 'fail', 'SQLite', `v${version}，${fmtBytes(stat.size)}`);
-      add('db.migrations', version === SCHEMA_VERSION ? 'ok' : 'warn', 'SQLite 迁移', `已应用 v${version}（期望 v${SCHEMA_VERSION}）`);
-      add('outbox', (byState.uncertain || byState.dead) ? 'warn' : 'ok', '出站队列',
-        `pending=${byState.pending ?? 0} sent=${byState.sent ?? 0} uncertain=${byState.uncertain ?? 0} dead=${byState.dead ?? 0}`,
-        { byState, ...localUpdates });
-      if (localUpdates.unconfirmedDirectReplies) {
-        add('reply.delivery', 'warn', '文字直发', '待核对=' + localUpdates.unconfirmedDirectReplies + '，请先核对 QQ 记录，勿直接重发');
-      }
-      if (localUpdates.unconfirmedLifeNotices) {
-        add('life.delivery', 'warn', '生活通知直发', '待核对=' + localUpdates.unconfirmedLifeNotices + '，请先核对 QQ 记录，勿直接重发');
-      }
-      if (localUpdates.unconfirmedDirectReminders) {
-        add('reminder.delivery', 'warn', '提醒直发', '待核对=' + localUpdates.unconfirmedDirectReminders + '，请先核对 QQ 记录，勿直接重发');
-      }
-      const syncPaused = cfg.storage?.outboxEnabled === false;
-      const waiting = localUpdates.pendingHistoryUpdates + localUpdates.pendingReadUpdates;
-      add('outbox.local', syncPaused && waiting ? 'warn' : 'ok', '会话同步',
-        '前台记录待同步=' + localUpdates.pendingHistoryUpdates + ' 已读及补发回执待同步=' + localUpdates.pendingReadUpdates
-          + (syncPaused && waiting ? ' 出站队列已停用，自动同步暂停' : ''), localUpdates);
-      if (invalidSettlements || stoppedSettlements) {
-        add('jobs.settlement-invalid', 'fail', '任务结果记录异常',
-          '运行中=' + invalidSettlements + '，已停止=' + stoppedSettlements + '。请核对实际执行结果，勿直接重试。');
-      }
-      if (pendingSettlements) {
-        add('jobs.settlement', 'warn', '任务结果待补写', '待补写=' + pendingSettlements +
-          (cfg.storage?.jobsEnabled === false ? ' 任务队列已停用，自动补写暂停' : ' 请检查本地存储，勿重复执行任务'));
-      }
-      add('jobs', (jobs.dead ?? 0) > 0 || pendingSettlements || invalidSettlements || stoppedSettlements ? 'warn' : 'ok', '任务队列',
-        `pending=${jobs.pending ?? 0} running=${jobs.running ?? 0} dead=${jobs.dead ?? 0}`, { byState: jobs });
-      add('inbox', (inbox.unprocessed > 50 || inbox.uncertain || inbox.expired || inbox.rejected) ? 'warn' : 'ok', '入站队列',
-        '未处理=' + inbox.unprocessed + ' 待核对=' + inbox.uncertain + ' 已过期=' + inbox.expired + ' 已拒收=' + (inbox.rejected ?? 0), { inbox });
+      try {
+        const rollback = legacyRollbackRisks(db);
+        const outboxRows = db.all('SELECT state, COUNT(*) AS n FROM outbox GROUP BY state');
+        const byState = Object.fromEntries(outboxRows.map((r) => [r.state, Number(r.n)]));
+        const jobsRows = db.all('SELECT state, COUNT(*) AS n FROM jobs GROUP BY state');
+        const jobs = Object.fromEntries(jobsRows.map((r) => [r.state, Number(r.n)]));
+        const inbox = new Inbox({ db }).stats();
+        const localUpdates = Outbox.localUpdateStats(db);
+        const { pendingSettlements, invalidSettlements, stoppedSettlements } = JobQueue.settlementStats(db);
+        const version = Number(db.get('SELECT MAX(version) AS v FROM schema_migrations')?.v ?? 0);
+        const stat = fs.statSync(dbPath);
+        add('db.open', version > 0 ? 'ok' : 'fail', 'SQLite', `v${version}，${fmtBytes(stat.size)}`);
+        add('db.migrations', version === SCHEMA_VERSION ? 'ok' : 'warn', 'SQLite 迁移', `已应用 v${version}（期望 v${SCHEMA_VERSION}）`);
+        add('outbox', (byState.uncertain || byState.dead) ? 'warn' : 'ok', '出站队列',
+          `pending=${byState.pending ?? 0} sent=${byState.sent ?? 0} uncertain=${byState.uncertain ?? 0} dead=${byState.dead ?? 0}`,
+          { byState, ...localUpdates });
+        if (localUpdates.unconfirmedDirectReplies) {
+          add('reply.delivery', 'warn', '文字直发', '待核对=' + localUpdates.unconfirmedDirectReplies + '，请先核对 QQ 记录，勿直接重发');
+        }
+        if (localUpdates.unconfirmedLifeNotices) {
+          add('life.delivery', 'warn', '生活通知直发', '待核对=' + localUpdates.unconfirmedLifeNotices + '，请先核对 QQ 记录，勿直接重发');
+        }
+        if (localUpdates.unconfirmedDirectReminders) {
+          add('reminder.delivery', 'warn', '提醒直发', '待核对=' + localUpdates.unconfirmedDirectReminders + '，请先核对 QQ 记录，勿直接重发');
+        }
+        const syncPaused = cfg.storage?.outboxEnabled === false;
+        const waiting = localUpdates.pendingHistoryUpdates + localUpdates.pendingReadUpdates;
+        add('outbox.local', syncPaused && waiting ? 'warn' : 'ok', '会话同步',
+          '前台记录待同步=' + localUpdates.pendingHistoryUpdates + ' 已读及补发回执待同步=' + localUpdates.pendingReadUpdates
+            + (syncPaused && waiting ? ' 出站队列已停用，自动同步暂停' : ''), localUpdates);
+        if (invalidSettlements || stoppedSettlements) {
+          add('jobs.settlement-invalid', 'fail', '任务结果记录异常',
+            '运行中=' + invalidSettlements + '，已停止=' + stoppedSettlements + '。请核对实际执行结果，勿直接重试。');
+        }
+        if (pendingSettlements) {
+          add('jobs.settlement', 'warn', '任务结果待补写', '待补写=' + pendingSettlements +
+            (cfg.storage?.jobsEnabled === false ? ' 任务队列已停用，自动补写暂停' : ' 请检查本地存储，勿重复执行任务'));
+        }
+        add('jobs', (jobs.dead ?? 0) > 0 || pendingSettlements || invalidSettlements || stoppedSettlements ? 'warn' : 'ok', '任务队列',
+          `pending=${jobs.pending ?? 0} running=${jobs.running ?? 0} dead=${jobs.dead ?? 0}`, { byState: jobs });
+        add('inbox', (inbox.unprocessed > 50 || inbox.uncertain || inbox.expired || inbox.rejected) ? 'warn' : 'ok', '入站队列',
+          '未处理=' + inbox.unprocessed + ' 待核对=' + inbox.uncertain + ' 已过期=' + inbox.expired + ' 已拒收=' + (inbox.rejected ?? 0), { inbox });
+        const review = Object.values(rollback).some(n => n > 0);
+        add('legacy.rollback', review ? 'warn' : 'ok', '旧版回退检查',
+          review ? '含旧版无法可靠处理的记录（含历史）。保留当前库，使用配套恢复点离线核对，禁止直接降级。'
+            : '未发现四类已知记录。仍需核验恢复点、在途业务和发送权限。', rollback);
+      } finally { db.close(); }
     } catch (error) {
+      add('legacy.rollback', 'warn', '旧版回退检查', '数据检查未完成，请保持旧版离线。');
       add('db.open', 'fail', 'SQLite', `打不开：${error?.message ?? error}`);
     }
   } else {
+    add('legacy.rollback', 'warn', '旧版回退检查', '未找到数据库，无法判断兼容性。');
     add('db.open', 'ok', 'SQLite', `尚未创建（首次启动会自动建库：${path.relative(ROOT, dbPath)}）`);
   }
 
@@ -198,35 +206,21 @@ async function main() {
   const procs = parseProcessList(procJson);
   const dshProcs = procs.filter(isDshProcess);
   const snowProcs = procs.filter(isSnowLumaProcess);
-  const dshProcessPorts = listeningPortsOf(dshProcs, listens);
 
   const dshUrl = parseDshUrlBase(cfg.dsh?.baseUrl);
   add('dsh.config', dshUrl ? 'ok' : 'fail', 'DSH 配置', dshUrl ? `baseUrl 端口 ${dshUrl.port}` : 'dsh.baseUrl 非法');
   add('dsh.process', dshProcs.length ? 'ok' : 'warn', 'DSH 进程', dshProcs.length ? `${dshProcs.length} 个相关进程` : '未检测到（DSH 可能没启动）');
 
-  let discoveredDsh = [];
-  if (dshProcessPorts.length) {
-    const probes = await probeDshPorts(dshProcessPorts.filter((p) => !dshUrl || p !== Number(dshUrl.port)));
-    discoveredDsh = probes.filter((p) => p.looksDsh).map((p) => p.port);
-  }
-  if (dshUrl) {
-    const port = Number(dshUrl.port);
-    const probe = await probeDshPorts([port]);
-    const reachable = probe[0]?.status > 0;
-    add('dsh.http', reachable ? 'ok' : 'fail', 'DSH HTTP', reachable
-      ? `${dshUrl.host} 端口 ${port} 可达（HTTP ${probe[0].status}）`
-      : `${dshUrl.host} 端口 ${port} 不可达；DSH 重启后端口会变`);
-    if (!reachable && discoveredDsh.length) {
-      add('dsh.port', 'warn', 'DSH 端口变化', `配置端口 ${port} 不通；当前像 DSH 的端口：${discoveredDsh.join(', ')}（--fix-dsh-port 可自动更新）`, { discovered: discoveredDsh });
-    } else if (discoveredDsh.length) {
-      add('dsh.port', 'warn', 'DSH 端口', `还发现其它像 DSH 的端口：${discoveredDsh.join(', ')}（多实例？）`, { discovered: discoveredDsh });
-    } else {
-      add('dsh.port', 'ok', 'DSH 端口', '与配置一致');
-    }
-  }
+  const endpoint = await inspectDshEndpoint(cfg.dsh?.baseUrl, dshProcs, listens);
+  add('dsh.http', endpoint.state === 'matched' ? 'ok' : endpoint.reachable ? 'warn' : 'fail',
+    'DSH HTTP', endpoint.note, { state: endpoint.state, status: endpoint.status, auth: endpoint.auth });
+  add('dsh.port', endpoint.state === 'matched' ? 'ok' : 'warn', 'DSH 端口',
+    endpoint.candidates.length ? '已识别端口 ' + endpoint.candidates.join(', ') : '未识别本机实例',
+    { discovered: endpoint.candidates, pairingPorts: endpoint.pairingPorts });
+  const discoveredDsh = endpoint.target ? [endpoint.target] : [];
 
   if (FIX_DSH_PORT) {
-    const target = discoveredDsh[0];
+    const target = discoveredDsh.length === 1 ? discoveredDsh[0] : 0;
     if (!target) {
       add('dsh.fix', 'fail', '修正 DSH 端口', '没有发现可用的 DSH 端口，未修改 config.json');
     } else {

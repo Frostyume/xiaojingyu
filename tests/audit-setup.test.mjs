@@ -34,7 +34,7 @@ function fixture(name, patch = '') {
     dsh: { profile: { bundles: ['existing'] } },
   }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-  Object.assign(env, { PATH: path.dirname(process.execPath), DSH_HOME: home, HOME: home, USERPROFILE: home, QQ_BRIDGE_SKIP_DSH_INSTALL: '1' });
+  Object.assign(env, { PATH: path.dirname(process.execPath), DSH_HOME: home, HOME: home, USERPROFILE: home, QQ_BRIDGE_SKIP_DSH_INSTALL: '1', QQ_BRIDGE_INSTALL_WORKSPACE: '0' });
   const run = (profile = 'web', extraEnv = {}) => spawnSync(process.execPath, [path.join(repo, 'tools/install-dsh.mjs'), profile], {
     env: { ...env, ...extraEnv }, cwd: repo, encoding: 'utf8', timeout: 15000,
   });
@@ -47,6 +47,26 @@ function test(name, fn) {
 }
 
 try {
+  test('workspace opt-in registers the local bundle once and preserves existing entries', () => {
+    const f = fixture('workspace-opt-in', '[]\n');
+    for (let i = 0; i < 2; i++) {
+      const result = f.run('web', { QQ_BRIDGE_INSTALL_WORKSPACE: '1' });
+      assert.equal(result.status, 0, result.stderr);
+    }
+    const dir = path.join(f.home, 'profiles/web');
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json')));
+    assert.equal(pkg.dsh.profile.bundles.filter(name => name === 'whale-workspace').length, 1);
+    assert.ok(pkg.dsh.profile.bundles.includes('existing'));
+    assert.match(pkg.dependencies['whale-workspace'], /^link:/);
+    const bundle = path.join(dir, 'node_modules/whale-workspace');
+    assert.equal(fs.realpathSync(bundle), fs.realpathSync(path.join(f.repo, 'integrations/dsh/whale-workspace')));
+    const meta = JSON.parse(fs.readFileSync(path.join(bundle, 'package.json')));
+    assert.equal(meta.dsh.client.platform, 'web');
+    for (const file of [meta.main, meta.exports['./client'], meta.dsh.bundle.patch]) {
+      assert.ok(fs.statSync(path.join(bundle, file)).isFile());
+    }
+  });
+
   test('shared inserts, quoted IDs, flow YAML and unrelated nested arrays survive repeat setup', () => {
     const source = `# user patch\n- insert:\n    - id: mcp-snowluma\n      name: old\n    - id: custom\n      name: custom-plugin\n      config:\n        empty:\n          []\n        nested:\n          - id: mcp-snowluma-host\n            value: keep\n- insert:\n    - id: 'mcp-snowluma-host' # previous setup\n      name: old\n- {insert: [{id: mcp-web-search-safe, name: old}]}\n`;
     const f = fixture('structured', source);

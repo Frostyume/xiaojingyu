@@ -67,7 +67,7 @@ export function createHealth({ db, clock, logger = () => {}, audit = null }) {
     const at = now();
     ensure(adapterId);
     db.run(
-      `UPDATE life_sync_state SET cursor = COALESCE(?, cursor), last_success = ?, last_error = NULL,
+      `UPDATE life_sync_state SET cursor = CASE WHEN adapter='calendar-ics' THEN NULL ELSE COALESCE(?, cursor) END, last_success = ?, last_error = NULL,
          consecutive_failures = 0, open_until = NULL, next_allowed_at = NULL, state = 'ok',
          latency_ms = ?, items_last = ?, updated_at = ?
        WHERE adapter = ?`,
@@ -140,7 +140,7 @@ export function createHealth({ db, clock, logger = () => {}, audit = null }) {
       nextAllowedAt: sync.next_allowed_at ?? null,
       latencyMs: sync.latency_ms ?? health.latency_ms ?? null,
       itemsLast: sync.items_last ?? health.items_last ?? null,
-      cursor: sync.cursor ?? null,
+      cursor: adapterId === 'calendar-ics' ? null : sync.cursor ?? null,
       quota: parseJson(health.quota_json, null)
     };
   }

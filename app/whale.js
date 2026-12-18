@@ -1,3 +1,4 @@
+import { whaleCore } from '../integrations/dsh/whale-workspace/lib/whale-persona.js';
 // QQ ↔ DeepSeek Harness 桥接主程序。
 //
 // 链路：
@@ -75,8 +76,14 @@ import { createRateLimiter } from '../services/social/outer-world/ratelimit.js';
 import { probeSubtitleTool, fetchSubtitleTrack } from '../services/social/outer-world/media/subtitle.js';
 import { attachSupervisor, queueFeedback, claimInstance, requestRestart, supervisorView, runtimeBuild, receiveStatus } from '../runtime/kernel/supervisor.js';
 import { openDatabase, pruneDatabase, dailyBackup, snapshotFileStamp } from '../runtime/kernel/db.js';
-import { ReplyCheckpoints, DirectReplyLog, Outbox } from '../runtime/kernel/outbox.js';
+import { ReplyCheckpoints, DirectReplyLog, Outbox, deadEntry } from '../runtime/kernel/outbox.js';
 import { JobQueue } from '../runtime/kernel/jobs.js';
+import { readPagePreview } from '../runtime/kernel/page-preview.js';
+import { lifeNoticeGate } from '../runtime/kernel/life-notice-pause.js';
+import { createProjectPaperPolicy, projectPaperNotice } from '../runtime/kernel/project-paper-policy.js';
+import { createPublicRepositoryReader } from '../services/social/life/adapters/github/public-repository.js';
+import { bindOwnerCommitments, guardDelegationDelivery, memoryQuestionInput, memoryDraftInput, memoryAccessCommand, privateProposalInput, privateMailInput, dialogCommand, repositoryCommand, preferenceChoiceInput, preferenceJournalInput, scheduleCommand, slotRequest, goalStepCommand, tomorrowRequest, todayBriefQuery, dayAgendaQuery, notificationQuery, companionQuery, paperDetailCommand } from '../runtime/kernel/owner-commitments.js';
+import { createDocumentLibrary } from '../runtime/kernel/document-library.js';
 import { Inbox, inboundDedupeKey, inboundMessageRefs } from '../runtime/kernel/inbox.js';
 import { buildConfigSchema, validateConfigPatch, validateConfigObject, migrateConfigObject, applyConfigPatch, CONFIG_VERSION } from '../runtime/kernel/config-schema.js';
 import { createJsonlLogger } from '../runtime/kernel/logger.js';
@@ -116,7 +123,7 @@ import { createSnowLumaAsr } from '../runtime/persona/speech.js';
 import { generateSignature, normalizeSignatureState, appendSignatureHistory, randomSignatureIntervalMs, isSignatureAdjustCommand, isDuplicateSignatureInstruction, cleanSignatureText, sanitizeSignatureText, isSignatureTextAllowed, signatureRecentCues } from '../runtime/persona/signature.js';
 import { beijingParts, timeOfDayLabel } from '../runtime/kernel/time-awareness.js';
 import { loadFeatures } from '../runtime/kernel/feature-loader.js';
-import { createTransport } from '../runtime/kernel/transport.js';
+import { createTransport, createPrivateRoute } from '../runtime/kernel/transport.js';
 import { BudgetStore, shanghaiDayKey } from '../runtime/kernel/budget.js';
 import { listOwnerCapabilities } from '../runtime/control/owner-capabilities.js';
 import { normalizeOwnerFeature, validateOwnerFeature, nextOwnerFeatureRuns, renderOwnerFeaturePreview } from '../runtime/control/owner-features.js';
@@ -125,7 +132,7 @@ import { listOwnerConfig, readOwnerConfig, validateOwnerConfig, ownerConfigPatch
 import { createBlacklist, parseBlacklistCommand, BLACKLIST_DEFAULTS, shouldCountBlacklistStrike, looksLikeBlacklistTalk, resolveBlacklistTarget } from '../runtime/control/blacklist.js';
 import { FEATURE_MODULES, normalizeFeatureConfig, featureEnabled, featureSnapshot, featureForShareModule, shareEngineEnabled, shareModuleIdForFeature, SHARE_MODULE_FEATURES } from '../runtime/control/feature-switches.js';
 import { FEATURE_BOARDS, FEATURE_CARDS, cardFor, cardDefaultKeys, cardEnabled, cardSwitchKey, cardSwitchValue, evaluateDependencies, featureEnablePatch, advancedFieldsFor, configValueFor, valueAtPath } from '../runtime/control/feature-control.js';
-import { listProposals, proposalSummary, readResult, writeResult, mergeProposal, rejectProposal, notificationFor } from '../runtime/orchestration/dev-proposals.js';
+import { validProposalId, allowProposalDelivery, deliverProposalNotice, queueProposalReview, proposalMergeRevision, listProposals, proposalSummary, readResult, writeResult, mergeProposal, recordProposalRejection, proposalRejectionRevision, notificationFor } from '../runtime/orchestration/dev-proposals.js';
 import { queueCodeProposal, stageCodeProposal } from '../runtime/orchestration/code-proposal.js';
 import { enqueueTask, updateTask, queueSnapshot, readTask } from '../runtime/orchestration/orchestrator-queue.js';
 import { requestWake } from '../runtime/orchestration/orchestrator-wake.js';
@@ -160,9 +167,7 @@ import {
   createPendingAction,
   pendingActionUsable,
   findPendingByCode,
-  prunePendingActions,
-  pendingActionsLoad,
-  pendingActionsSave
+  createOwnerActionJournal
 } from '../runtime/control/control-tiers.js';
 import { handleLiveRequest } from '../console/live.js';
 
@@ -607,6 +612,11 @@ function presetSourceYaml(name) {
 }
 
 function dshHomeDir() {
+  if (process.env.WHALE_MANAGED_WEB === '1') {
+    const home = process.env.WHALE_WEB_HOME;
+    if (!home || !path.isAbsolute(home)) throw new Error('独立 DSH Web 目录未配置');
+    return home;
+  }
   return process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 }
 
@@ -1033,6 +1043,7 @@ function loadConfig() {
     agentPreset: file.agentPreset ?? 'qq-chat-legacy',
     workspaceTitle: file.workspaceTitle ?? 'QQ 聊天',
     ownerQQ: normalizeOwnerQQ(file.ownerQQ),
+    ownerPrivateTarget: file.ownerPrivateTarget,
     allow: {
       private: normalizeIdList(file.allow?.private ?? file.allow?.privates ?? []),
       groups: normalizeIdList(file.allow?.groups ?? file.allow?.group ?? [])
@@ -1701,8 +1712,15 @@ function loadConfig() {
   // 所以这里发现的 token 只是兜底，主路径是客户端用 ~/.dsh 里持久化的签名密钥
   // 离线铸造会话 Cookie（见 dsh-client 的 mintBrowserSessionCookie）。
   // authTokenExplicit 记录「token 是用户填的还是这里猜的」，客户端据此排优先级。
-  cfg.dsh.authTokenExplicit = Boolean(cfg.dsh.authToken);
-  if (!cfg.dsh.authToken) cfg.dsh.authToken = discoverDshLaunchToken();
+  if (process.env.WHALE_MANAGED_WEB === '1') {
+    cfg.dsh.baseUrl = 'http://127.0.0.1:58444';
+    cfg.dsh.authToken = '';
+    cfg.dsh.authTokenExplicit = false;
+    cfg.dsh.allowRemote = false;
+  } else {
+    cfg.dsh.authTokenExplicit = Boolean(cfg.dsh.authToken);
+    if (!cfg.dsh.authToken) cfg.dsh.authToken = discoverDshLaunchToken();
+  }
 
   // 思考强度可能被手工改成非法值（config.json 是用户可编辑的）。DeepSeek 适配器对非法值
   // 会硬拒绝，若直接透传会让每个会话的 selectModel 每次都失败；这里统一规范化并告警。
@@ -1804,6 +1822,7 @@ let sleepConsolidating = false;
 let lastSleepRunAt = 0;
 // 生活管家实例与配置同步链（main 内创建；关闭时只清理不建表）。
 let lifeButlerInstance = null;
+const lifeInstanceKey = crypto.randomBytes(32);
 let lifeButlerSignature = '';
 let lifeSyncChain = Promise.resolve();
 // 社会记忆（默认关闭）：实例只在开启时创建；addressing 的 shadow 线程只存内存。
@@ -2168,6 +2187,7 @@ async function main() {
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   hardenStateDirAcl({ required: true });
   const cfg = loadConfig();
+  const privateRoute = createPrivateRoute(cfg.ownerPrivateTarget, () => cfg.ownerQQ);
   const supervisorInstance = crypto.randomUUID();
   const { version, entryHash } = runtimeBuild(ROOT, fileURLToPath(import.meta.url));
   acquireLock();
@@ -2200,6 +2220,8 @@ async function main() {
   let db = null;
   let inbox = null;
   let outbox = null;
+  let ownerCommitments = null;
+  let projectPaperPolicy = null;
   let storageReady = false;
   const storageErrors = reminderStoreWritable ? [] : ['reminder-ledger-unreadable'];
 
@@ -3707,27 +3729,34 @@ async function main() {
     const dir = path.join(STATE_DIR, 'dev-proposals');
     const orchDir = path.join(STATE_DIR, 'orchestrator');
     for (const item of listProposals(dir)) {
-      const result = item.result;
-      const text = notificationFor(result);
-      if (!text) continue;
-      // 通知失败最多重试一次：30 秒一轮的无限重试会把网关超时放大成消息风暴。
-      const attempts = Number(result.notifyAttempts) || 0;
-      if (attempts >= 2) continue;
+      const { result } = item;
       try {
-        await sendToQQ(ownerKey, text);
-        writeResult(dir, item.id, { ...result, notified: true, notifiedAt: Date.now(), notifyAttempts: attempts + 1 });
-        try {
-          requestWake(orchDir, { taskId: item.id, reason: `result:${result.status}` });
-        } catch {}
+        const delivered = await deliverProposalNotice({
+          dir, ownerKey, item, outbox, sendDirect: sendToQQ,
+          textFor() {
+            const mergeConfirm = null;
+            const text = notificationFor({ ...result, id: item.id }, { id: item.id, label: item.proposal?.feature?.label, mergeConfirm });
+            return { text: text && redactKnownTokensOnly(text), expiresAt: mergeConfirm?.expiresAt };
+          },
+        });
+        if ((!delivered && result?.notice?.review !== 'pending') || ownerKey !== 'private:' + cfg.ownerQQ) continue;
+        const queued = queueProposalReview({
+          dir, id: item.id, status: result.status, ownerKey, outbox,
+          enqueue(reviewKey) {
+            return requestWake(orchDir, { taskId: item.id, reason: `result:${result.status}`, target: 'coordinator', reviewKey });
+          },
+        });
+        if (!queued) continue;
         try {
           const woke = wakeControllerViaCli({ dir: orchDir, reason: `result:${result.status}`, taskId: item.id });
-          if (woke.ok) log(`[orchestrator] 复核 CLI 已启动，接单待确认（pid ${woke.pid || '?'}）`);
-          else if (woke.blocked) log(`[orchestrator] 结果回执已排队：主控唤醒被 ${woke.blocked.outcome} 阻塞`);
-        } catch {}
-      } catch (error) {
-        const next = attempts + 1;
-        try { writeResult(dir, item.id, { ...result, notifyAttempts: next, notifyError: String(error?.message ?? error) }); } catch {}
-        log(`[devProposal] ${item.id} 结果通知失败（第 ${next}/2 次）：${error?.message ?? error}`);
+          if (woke.ok) log('[orchestrator] 已发起复核，等待主控确认接单');
+          else if (woke.blocked) log('[orchestrator] 主控暂不可用，结果保留在复核队列');
+          else log('[orchestrator] 结果已入箱，主控尚未确认接单');
+        } catch {
+          log('[orchestrator] 结果已入箱，未能请求主控复核，请核对接单状态');
+        }
+      } catch {
+        log('[devProposal] ' + item.id + ' 提案或回执已变化，请核对最新状态');
       }
     }
   }
@@ -4431,6 +4460,7 @@ async function main() {
 
   // 配置热更新后重排所有受模块总开关影响的定时任务；关闭时排程会自行清空。
   function resyncFeatureSchedules(changed) {
+    projectPaperPolicy?.route();
     const keys = (Array.isArray(changed) ? changed : []).map(String);
     const touches = (prefix) => keys.some((key) => key === prefix || key.startsWith(`${prefix}.`));
     if (touches('simulation.enabled') || touches('simulation.proactive') || touches('simulation.groupProfiles')) {
@@ -7415,7 +7445,9 @@ async function main() {
   }
 
   // DSH 侧
+  const managedWeb = process.env.WHALE_MANAGED_WEB === '1';
   const api = new NodeApiClient(cfg.dsh.baseUrl, undefined, {
+    managedWeb,
     token: cfg.dsh.authToken,
     // true=用户在 config.json 里显式填的；false=从日志猜的。猜来的不优先于离线铸造。
     tokenExplicit: cfg.dsh.authTokenExplicit === true,
@@ -7424,21 +7456,27 @@ async function main() {
     // 默认只允许把 launch token 交给回环地址；远程 DSH 需要显式 opt-in（见 dsh-client.ensureAuth）。
     allowRemote: cfg.dsh.allowRemote === true
   });
-  // DSH 的模型目录 RPC：0.1.5 是 `session/modelCatalog`。**不能走基类门面**
-  // `api.sessions.modelCatalog` —— 桥接钉住的 `@deepseek-ai/dsh-host-apiproxy@0.1.1-rc.2`
-  // 的 sessions 门面里根本没有这个方法（只有 `models` → 已下线的 `session/models`），
-  // 调用会抛 “api.sessions.modelCatalog is not a function”，让思考强度档位静默退回内置清单。
-  // 这里直接用桥接自己覆写的 callUnary（它本来就是为「不依赖旧版客户端域方法」而存在的），
-  // 并保留一次 `session/models` 回落以兼容更老的 DSH。
-  const modelCatalogErrorLogged = new Set();
+  // DSH 0.3 puts this read in the settings controller. The pinned legacy
+  // session facade does not expose it. Only retry a missing method, never
+  // retry authorization failures, throttling or unavailable services.
+  let modelCatalogErrorLogged = false;
   async function fetchModelCatalog() {
-    try {
-      return await api.callUnary('session.modelCatalog', {});
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      if (!/not.?found|unknown|unsupported|404|invalid server-response/i.test(message)) throw error;
-      return api.callUnary('session.models', {});
+    const methods = ['models.catalog', 'session.modelCatalog', 'session.models'];
+    const missing = code => /^(?:-32601|404|(?:[\w-]+\/)?(?:method|endpoint|rpc|route)[-_/.](?:not[-_]?found|unknown|unsupported)|(?:unknown|unsupported)[-_/.](?:method|endpoint|rpc)|not[-_]?found)$/i.test(String(code ?? ''));
+    for (const method of methods) {
+      try {
+        const response = await api.callUnary(method, {});
+        if (response?.result?.ok === false && missing(response.result.error?.code)) continue;
+        return response;
+      } catch (error) {
+        const message = String(error?.message ?? '');
+        if (!missing(error?.code) && error?.status !== 404 &&
+            !/^(?:HTTP 404\b|(?:unknown|unsupported) (?:method|endpoint)\b|(?:method|endpoint) not found\b)/i.test(message) &&
+            message !== 'transport failure for /api/' + method.replace('.', '/') + ': HTTP 404' &&
+            message !== 'invalid server-response for ' + method.replace('.', '/')) throw error;
+      }
     }
+    throw new Error('DSH 未提供兼容的模型目录');
   }
   const collectors = new Map(); // sessionId -> turn collector
   const toolTurns = new Map(); // sessionId -> turn -> delivery state, scoped to open turns
@@ -7465,9 +7503,47 @@ async function main() {
   const markReadCalledKeys = new Set();
   const wakeConfigMissCount = new Map();
   const reverse = new Map(); // sessionId -> conv key
-  for (const [key, sessionId] of Object.entries(state.sessions)) reverse.set(sessionId, key);
-  // 新版 DSH 事件流需要显式 follow；启动时为已持久化的 QQ 会话补上。
-  for (const sessionId of Object.values(state.sessions)) api.events.follow(sessionId);
+  // A fixed private route may open a different DSH. Persisted IDs are history,
+  // not proof of ownership in this Web process, even if the policy matches.
+  const historicalSessions = privateRoute.enabled ? new Set(Object.values(state.sessions)) : null;
+  let privateSession = null;
+  if (!privateRoute.enabled) {
+    for (const [key, sessionId] of Object.entries(state.sessions)) reverse.set(sessionId, key);
+    for (const sessionId of Object.values(state.sessions)) api.events.follow(sessionId);
+  }
+  function sessionLifetime() {
+    return api.childLifetime?.() ?? (managedWeb ? null : api);
+  }
+  function livePrivateOwner(key, lifetime) {
+    return !!lifetime && lifetime === sessionLifetime() && !lifetime.aborted && isSessionAllowedInCurrentMode(key);
+  }
+  function ownsMapping(key, id) {
+    return !privateRoute.enabled || (!!privateSession && privateSession.key === key && privateSession.id === id
+      && livePrivateOwner(key, privateSession.lifetime));
+  }
+  function activeSessionId(key) {
+    const id = state.sessions[key];
+    return ownsMapping(key, id) ? id : undefined;
+  }
+  function bindPrivateSession(key, id, lifetime) {
+    // A stream reconnect retains this signal. Only a child exit revokes it.
+    privateSession?.release();
+    const release = () => {
+      if (privateSession?.release !== release) return;
+      privateSession = null;
+      lifetime.removeEventListener?.('abort', release);
+      reverse.delete(id);
+      api.events.forget?.(id);
+      const request = pending.get(key);
+      if (request?.sessionId === id) {
+        clearTimeout(request.timer);
+        pending.delete(key);
+      }
+    };
+    privateSession = { key, id, lifetime, release, parked: new Map() };
+    historicalSessions.add(id);
+    lifetime.addEventListener?.('abort', release, { once: true });
+  }
   const sessionPromises = new Map(); // key -> create promise（防并发重复创建）
   const promptQueues = new Map(); // key -> { queue: [], running: false }：每个 QQ 会话串行投递 DSH prompt，保证 turn 顺序
 
@@ -7686,6 +7762,7 @@ async function main() {
   // DSH 可用性探活 + 重启容错队列：
   // DSH 重启期间收到的 QQ 消息先入队（不丢），DSH 恢复后按序补投。
   let dshReady = false;
+  let managedPeer = null;
   let inboundModeReady = false;
   let dshCheckStarted = false;
   let snowlumaWatchStarted = false; // SnowLuma 上游健康探测只启动一次（见 startSnowlumaWatch）
@@ -7700,7 +7777,7 @@ async function main() {
   let dshPresetIds = [];        // 当前 DSH 可用的 preset id 列表（agentPresets/list）
   let dshDefaultPreset = '';    // DSH settings `agent-presets.default`，取不到时用列表里的 isDefault
   const queued = new Map(); // key -> { promptText }[]
-  const queuedHintAt = new Map(); // key -> timestamp（冷却提示）
+  const queuedHintAt = new Map(); // key -> { at, full }（拒绝不能复用成功提示）
   const QUEUE_MAX = 50;
   const QUEUE_HINT_COOLDOWN_MS = 30_000;
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
@@ -7710,6 +7787,88 @@ async function main() {
   // A reset can detach a queue or a creation promise while DSH is still
   // answering. Keep tracking the actual work until its last await settles.
   const activePromptWork = new Set();
+  // A disconnected flush restores its untouched tail ahead of arrivals.
+  // Reserve the current item too until its actual outcome is known.
+  const detachedPromptCount = new WeakMap();
+  function promptReplayMs() {
+    const limit = Number(STORAGE.inboxReplayMaxAgeMs);
+    return Number.isSafeInteger(limit) && limit > 0 ? Math.max(1000, limit) : 120000;
+  }
+
+  // The replay window can shrink but never grow after admission. A clock
+  // reversal cannot make a batch eligible again after it was held for review.
+  function queueOfflinePrompt(key, item, timing) {
+    const items = queued.get(key) ?? [];
+    items.push({ ...item, policy: promptPolicy(key), queuedAt: timing?.queuedAt ?? Date.now(), windowMs: timing?.windowMs ?? promptReplayMs(),
+      ownerPrivate: key === ownerChatKey() });
+    queued.set(key, items);
+  }
+
+  // A supervisor tick may observe expiry before the first flush. Remember
+  // that decision across wall-clock changes without releasing the wake lease
+  // or mutating the queue while diagnostic code is iterating over it.
+  const expiredPrompts = new WeakSet();
+  function pastReplayWindow(item, at = Date.now()) {
+    if (item.held || expiredPrompts.has(item)) return true;
+    if (Number.isSafeInteger(item.queuedAt) && Number.isSafeInteger(item.windowMs) &&
+        at >= item.queuedAt && at - item.queuedAt <= Math.min(item.windowMs, promptReplayMs())) return false;
+    expiredPrompts.add(item);
+    return true;
+  }
+
+  // Retain the original item and the restart fence. Never requeue this as a
+  // new request or replay it ahead of a fresh turn, even on a later reconnect.
+  function holdOfflinePrompt(key, item) {
+    const items = queued.get(key) ?? [];
+    items.push(item);
+    queued.set(key, items);
+    if (item.held) return;
+    item.held = true;
+    restoreUnsentWake(key, item.wakeAttempt);
+    log('DSH 离线请求已超过重放窗口或时钟异常，原请求保留待核对，未自动提交');
+  }
+
+  function promptBacklog() {
+    const at = Date.now();
+    const backlog = { ownerPrivate: 0, otherPrivate: 0, group: 0, other: 0, wakes: 0, held: 0 };
+    let count = 0, flushing = 0;
+    for (const [key, rows] of queued) {
+      count += rows.length;
+      for (const row of rows) {
+        if (row.ownerPrivate) backlog.ownerPrivate++;
+        else if (key.startsWith('private:')) backlog.otherPrivate++;
+        else if (key.startsWith('group:')) backlog.group++;
+        else backlog.other++;
+        if (row.wakeReason) backlog.wakes++;
+        if (pastReplayWindow(row, at)) backlog.held++;
+      }
+    }
+    if (flushingQueue) {
+      for (const rows of flushingQueue.values()) flushing += detachedPromptCount.get(rows) ?? rows.length;
+    }
+    return { queued: count, flushing, backlog, promptWorkBusy: promptWorkBusy() };
+  }
+
+  function automaticCheck(reason) {
+    return ['timeout', 'replyCheck', 'clingyFollowUp', 'proactiveCheck'].includes(reason);
+  }
+
+  function promptQueueFull(key) {
+    const detached = flushingQueue?.get(key);
+    const held = detached ? detachedPromptCount.get(detached) ?? detached.length : 0;
+    return held + (queued.get(key)?.length ?? 0) >= QUEUE_MAX;
+  }
+  function rejectFullPrompt() {
+    log('DSH 离线队列已满，本条未入队，保留原队列');
+    return { ok: false, queued: false, rejected: true, retryable: false, code: 'PROMPT_QUEUE_FULL',
+      error: '消息队列已满，这条没有排队，请在服务恢复后重新发送。' };
+  }
+  // Only a new, periodic opportunity may yield to existing work. No
+  // accepted prompt, retry, wake lease or pending user entry is removed.
+  function deferProactiveCheck(key) {
+    return !dshReady || queued.has(key) || flushingQueue?.has(key) ||
+      [...activePromptWork].some(work => work.key === key);
+  }
   function promptPolicy(key) {
     return JSON.stringify([sessionPolicy(key), cfg.ownerQQ ?? null]);
   }
@@ -7729,6 +7888,19 @@ async function main() {
   // live owner, session fingerprint or catalogue seen by queue workers.
   let configuredOwner = cfg.ownerQQ, dshOwner = null;
   let dshPolicyIssue = 'starting';
+  let dshIssue = 'unknown';
+
+  // Diagnostics are independent of the policy gate. Do not infer an HTTP
+  // status from arbitrary RPC messages or publish a response body.
+  function dshRequestIssue(error, fallback) {
+    const status = error?.status ?? error?.statusCode;
+    if (status === 401 || status === 403) return 'auth';
+    const code = error?.cause?.code ?? error?.code;
+    if (code === 'ECONNREFUSED') return 'refused';
+    if (status === 408 || status === 504 || error?.name === 'TimeoutError' ||
+        ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code)) return 'timeout';
+    return fallback;
+  }
 
   function readLocalMode() {
     let text;
@@ -7789,10 +7961,11 @@ async function main() {
   async function refreshMode(change) {
     let settings, policy, catalog;
     try { settings = unwrap(await api.settings.describe({}), 'settings.describe'); }
-    catch { return { issue: 'unreachable' }; }
+    catch (error) { return { issue: 'unreachable', diagnostic: dshRequestIssue(error, 'settings') }; }
     try { policy = readModePolicy(settings, change ?? readLocalMode()); } catch {}
     if (!policy) return { issue: 'mode' };
-    try { catalog = await refreshPresetList(); } catch {}
+    try { catalog = await refreshPresetList(); }
+    catch (error) { return { issue: 'presets', diagnostic: dshRequestIssue(error, 'presets') }; }
     if (!catalog) return { issue: 'presets' };
     return { policy, catalog };
   }
@@ -7846,6 +8019,7 @@ async function main() {
 
   /** 判断一个会话 key 是否仍被当前模式/白名单允许（供唤醒调度与 HTTP 路由共用）。 */
   function isSessionAllowedInCurrentMode(key) {
+    if (!privateRoute.acceptsKey(key)) return false;
     const m = /^(group|private):(\d+)$/.exec(key);
     if (!m) return false;
     return modeAllowed(key, m[1], Number(m[2]), cfg, currentMode);
@@ -7875,8 +8049,8 @@ async function main() {
   }
 
   function isCurrentSession(key, sessionId) {
-    return isSessionAllowedInCurrentMode(key) && state.sessions[key] === sessionId
-      && state.sessionPolicies[key] === sessionPolicy(key);
+    return isSessionAllowedInCurrentMode(key) && ownsMapping(key, sessionId)
+      && state.sessions[key] === sessionId && state.sessionPolicies[key] === sessionPolicy(key);
   }
 
   /**
@@ -7886,6 +8060,9 @@ async function main() {
    * 「DSH 还在烧 token、桥接已经收不到也发不出」的静默黑洞。
    */
   function stopRetiredSessionWork(sessionId, key = '') {
+    if (!ownsMapping(key, sessionId)) return Promise.resolve({ stopped: false, archived: false });
+    const lifetime = privateSession?.lifetime;
+    privateSession?.release();
     // Clearing the upstream queue and archiving the session have separate receipts.
     // Keep both inside the restart fence, including fire-and-forget retirements.
     return trackOutbound((async () => {
@@ -7895,6 +8072,7 @@ async function main() {
         stopped = true;
       } catch (error) { log('停止旧会话未确认，请在 DSH 检查旧任务', key); }
       try {
+        if (privateRoute.enabled && !livePrivateOwner(key, lifetime)) return { stopped, archived };
         const response = await withTimeout(api.workspace.archiveSession({ sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession');
         const receipt = unwrap(response, 'archiveSession');
         archived = Array.isArray(receipt?.archivedSessionIds) && receipt.archivedSessionIds.includes(sessionId);
@@ -8032,6 +8210,7 @@ async function main() {
   }
 
   function retireSession(key) {
+    if (!ownsMapping(key, state.sessions[key])) return;
     const sessionId = disposeConversation(key, { scope: 'mapping' });
     if (!sessionId) return;
     stopRetiredSessionWork(sessionId, key);
@@ -8077,7 +8256,7 @@ async function main() {
     if (!rotateAt || !st || reason === 'bootstrap') return false;
     const contextTokens = Number(st.lastContextTokens) || 0;
     if (contextTokens < rotateAt) return false;
-    if (!state.sessions[key]) return false;
+    if (!activeSessionId(key)) return false;
     const lastRotation = Number(st.lastRotationAt) || 0;
     if (Date.now() - lastRotation < 10 * 60 * 1000) return false;
     if (isConversationBusy(key, st)) return false;
@@ -8106,7 +8285,7 @@ async function main() {
     // 一次网络抖动换来全体失忆，代价完全不成比例。清单为空时宁可不判定，等下一轮。
     if (dshPresetIds.length === 0) return;
     for (const [key, sessionId] of Object.entries(state.sessions)) {
-      if (!isCurrentSession(key, sessionId)) retireSession(key);
+      if (ownsMapping(key, sessionId) && !isCurrentSession(key, sessionId)) retireSession(key);
     }
   }
 
@@ -8127,9 +8306,24 @@ async function main() {
         let sent = 0;
         let failed = 0;
         let retryPending = false;
+        const checkSuccessor = async (item, index) => {
+          // The predecessor has already left this batch, even if the successor awaits DSH.
+          detachedPromptCount.set(items, items.length - index - 1);
+          // No turn/end will arrive for a held or skipped wake. A failure
+          // of its successor must never retry the original request.
+          if (!item.retryEntry || items.at(-1) !== item || queued.get(key)?.some(row => !row.held)) return;
+          try { await resumeOwnerAfterRead(key, item); }
+          catch { log('主人后续唤醒未能确认，请核对最新未读消息'); }
+        };
         for (let i = 0; i < items.length; i++) {
           if (!flushingQueue.has(key)) break;
+          detachedPromptCount.set(items, items.length - i);
           const item = items[i];
+          if (pastReplayWindow(item)) {
+            holdOfflinePrompt(key, item);
+            if (item.retryEntry) await checkSuccessor(item, i);
+            continue;
+          }
           try {
             const [kind, idStr] = key.split(':');
             const id = Number(idStr);
@@ -8138,10 +8332,14 @@ async function main() {
               log(`补投跳过未授权会话 ${key}（当前模式 ${currentMode}）`);
               continue;
             }
-            const result = await deliverPrompt(key, item.promptText, { fromQueue: true, farewell: item.farewell, silent: item.silent, media: item.media ?? [], broadcast: item.broadcast, wakeAttempt: item.wakeAttempt, wakeReason: item.wakeReason });
+            const result = await deliverPrompt(key, item.promptText, { fromQueue: true, queuedItem: item, farewell: item.farewell, silent: item.silent, media: item.media ?? [], broadcast: item.broadcast, wakeAttempt: item.wakeAttempt, wakeReason: item.wakeReason });
             if (!flushingQueue.has(key)) break;
             if (result.deferred) { restoreTail(i); break; }
-            if (result.skipped) continue;
+            if (result.held || result.skipped) {
+              if (result.held) holdOfflinePrompt(key, item);
+              if (item.retryEntry) await checkSuccessor(item, i);
+              continue;
+            }
             if (!result.ok) {
               log(`补投失败 ${key}: ${result.error || '未知错误'}`);
               failed += 1;
@@ -8177,6 +8375,7 @@ async function main() {
             break;
           }
         }
+        detachedPromptCount.set(items, 0);
         log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条`);
         if (retryPending && queued.has(key)) {
           const retries = (queueRetries.get(key) ?? 0) + 1;
@@ -8206,8 +8405,13 @@ async function main() {
   let modeUpdateInFlight = false;
   const checkDsh = async (change = null) => {
     if (modeUpdateInFlight && !change) return;
+    // The mux owns login and reconnect backoff. HTTP settings alone never
+    // unlock a prompt while the only result stream is unauthenticated.
+    const peer = managedPeer;
+    if (managedWeb && !peer) return;
     const generation = ++probeGeneration;
-    const { policy, catalog, issue } = await refreshMode(change);
+    const { policy, catalog, issue, diagnostic } = await refreshMode(change);
+    if (managedWeb && (peer !== managedPeer || peer.aborted)) return;
     // Order by completed snapshots. A probe that takes longer than one timer
     // interval can still succeed, but cannot overwrite a newer completed one.
     if (generation <= appliedProbe) return;
@@ -8226,6 +8430,8 @@ async function main() {
       dshReady = false;
       if (dshPolicyIssue !== failure) log('DSH 暂未就绪，等待复查：' + failure);
       dshPolicyIssue = failure;
+      dshIssue = diagnostic || (failure === 'preset-unavailable' ? 'missing' : failure === 'presets' ? 'presets'
+        : failure === 'mode' || failure === 'mode-write' ? 'mode' : 'unknown');
       return;
     }
     if (dshOwner === null) configuredOwner = cfg.ownerQQ;
@@ -8236,6 +8442,7 @@ async function main() {
     dshPresetIds = catalog.ids;
     dshDefaultPreset = catalog.ids.includes(policy.preferred) ? policy.preferred : catalog.marked;
     dshPolicyIssue = '';
+    dshIssue = '';
     const recovering = !dshReady;
     const changedMode = currentMode !== lastMode;
     if (changedMode) {
@@ -8506,6 +8713,7 @@ async function main() {
    */
   const canActOn = (targetKey, token, { crossSession = false, route = '', audit = true } = {}) => {
     const canonicalTarget = canonicalSimulationKey(targetKey) ?? String(targetKey ?? '');
+    if (!privateRoute.acceptsKey(canonicalTarget)) return { ok: false, status: 403, error: '仅允许已核实的主人私聊' };
     if (agentTokenOk(targetKey, token)) return { ok: true, grant: 'self', callerKey: canonicalTarget };
     if (ownerTokenOk(token)) return { ok: true, grant: 'owner-token', callerKey: ownerChatKey() };
     if (!crossSession) return { ok: false, status: 403, error: 'agent token 无效' };
@@ -8542,29 +8750,32 @@ async function main() {
 
   // ── 高危动作：主人私聊确认事务 ────────────────────────────────────────────
   // 模型先发起 → 桥接生成 6 位码并发给主人 → 主人 /确认 <code> → 桥接自己回放执行。
-  // 模型拿到的 confirmCode 只有在该条已被主人批准后才可用，所以模型无法自我确认。
+  // 只有桥接内部的一次性回放可执行操作，确认码本身不授予执行权限。
   let consoleBoundPort = 0; // listen 之后才有值；/确认 回放要用实际端口
-  let pendingActionsCache = null;
-  const pendingActionsFile = () => path.join(STATE_DIR, 'pending-actions.json');
-  function pendingActionsNow() {
-    if (!pendingActionsCache) {
-      pendingActionsCache = prunePendingActions(pendingActionsLoad(pendingActionsFile(), coreReadJsonSafe), Date.now());
+  let approvalStore;
+  // Bind owner-config approvals to the on-disk configuration and the
+  // running value. Nothing from the file goes into the QQ prompt or headers.
+  function ownerActionRevision(route, body, file) {
+    if (route === '/api/simulation/dev-proposals' && String(body.action || '').trim() === 'reject') {
+      return proposalRejectionRevision({ dir: path.join(STATE_DIR, 'dev-proposals'), id: String(body.id || '').trim() });
     }
-    return pendingActionsCache;
-  }
-  function persistPendingActions() {
-    try {
-      pendingActionsSave(pendingActionsFile(), pendingActionsNow(), coreAtomicWriteJson);
-    } catch (error) {
-      log(`待确认动作写盘失败：${error?.message ?? error}`);
+    if (route === '/api/simulation/dev-proposals' && String(body.action || '').trim() === 'merge') {
+      return proposalMergeRevision({ dir: path.join(STATE_DIR, 'dev-proposals'), id: String(body.id || '').trim(), root: ROOT });
     }
+    if (route !== '/api/simulation/owner-config') return undefined;
+    const snapshot = file ?? readConfigObject(configWriter.configFile);
+    if (snapshot.ownerQQ != null && String(snapshot.ownerQQ) !== String(cfg.ownerQQ)) {
+      throw new Error('配置主人已变化');
+    }
+    const value = readOwnerConfig(cfg, body.configKey);
+    return crypto.createHash('sha256').update(JSON.stringify([CONFIG_VERSION, snapshot, value])).digest('hex');
   }
-  function markPendingAction(pending, status) {
-    if (!pending) return;
-    pending.status = status;
-    pending.updatedAt = Date.now();
-    persistPendingActions();
+  function ownerJournal() {
+    return approvalStore ??= createOwnerActionJournal({
+      file: path.join(STATE_DIR, 'pending-actions.json'), write: coreAtomicWriteJson,
+    });
   }
+  function pendingActionsNow() { return ownerJournal().list(); }
   const pendingReasonText = {
     'not-found': '没有找到这个确认码',
     used: '该确认码已使用',
@@ -8592,6 +8803,10 @@ async function main() {
         }
       }, (res) => {
         const chunks = [];
+        const incomplete = () => done({ status: 0, ok: false });
+        res.on('error', incomplete);
+        res.on('aborted', incomplete);
+        res.on('close', incomplete);
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const textBody = Buffer.concat(chunks).toString('utf8');
@@ -8610,40 +8825,42 @@ async function main() {
    * 返回 { ok:true, grant? } 表示继续；否则 { ok:false, status, error, payload? }。
    */
   async function ownerHighRiskGuard(route, body, req) {
+    const replayId = String(req.headers['x-owner-confirm-id'] ?? '').trim();
+    if (replayId) {
+      const decision = ownerJournal().admit(replayId, ownerChatKey(), route, body);
+      return decision ? { ok: true, grant: 'owner-confirm', ...decision }
+        : { ok: false, status: 403, error: '确认已失效，请核对原操作' };
+    }
     const tiers = controlTierCfg();
     if (!tiers.enabled || !tiers.requireConfirmForHighRisk) return { ok: true };
     if (!isHighRiskOwnerAction(route, body)) return { ok: true };
     const now = Date.now();
-    const argsHash = hashActionArgs(body);
-    const replayId = String(req.headers['x-owner-confirm-id'] ?? '').trim();
-    if (replayId) {
-      const rec = pendingActionsNow().find((p) => p && p.id === replayId);
-      const usable = pendingActionUsable(rec, { route, argsHash, now, requireApproved: true });
-      if (!usable.ok) return { ok: false, status: 403, error: `确认已失效（${pendingReasonText[usable.reason] ?? usable.reason}），请重新发起` };
-      markPendingAction(rec, 'used');
-      return { ok: true, grant: 'owner-confirm', pendingId: rec.id };
-    }
     const code = String(body.confirmCode ?? '').trim();
     if (code) {
       const rec = findPendingByCode(pendingActionsNow(), code);
-      const usable = pendingActionUsable(rec, { route, argsHash, now, requireApproved: true });
-      if (!usable.ok) return { ok: false, status: 403, error: `确认码不可用：${pendingReasonText[usable.reason] ?? usable.reason}` };
-      markPendingAction(rec, 'used');
-      return { ok: true, grant: 'owner-confirm', pendingId: rec.id };
+      const usable = pendingActionUsable(rec, { route, argsHash: hashActionArgs(body), now, requireApproved: true });
+      const reason = usable.ok ? 'not-approved' : usable.reason;
+      return { ok: false, status: 403, error: '确认码不可用：' + (pendingReasonText[reason] ?? reason) };
     }
-    const pending = createPendingAction({
+    let revision;
+    try { revision = ownerActionRevision(route, body); }
+    catch { return { ok: false, status: 503, error: '无法读取当前配置，请核对配置后再申请' }; }
+    const existing = ownerJournal().reusable(route, body, revision);
+    const pending = existing || createPendingAction({
       route,
       body,
       summary: describePendingAction(route, body),
       now,
       ttlMs: PENDING_ACTION_TTL_MS
     });
-    pendingActionsNow().push(pending);
-    persistPendingActions();
+    if (!existing && revision) pending.revision = revision;
+    if (!existing && !ownerJournal().insert(pending)) {
+      return { ok: false, status: 503, error: '未能保存确认申请，请核对存储状态后再试' };
+    }
     const ownerKey = ownerChatKey();
     if (ownerKey) {
       try {
-        await sendToQQ(ownerKey, `【待确认】${pending.summary}\n回复 /确认 ${pending.code} 生效（10 分钟）`);
+        await sendToQQ(ownerKey, `【待确认】${pending.summary}\n回复 /确认 ${pending.code} 生效（从首次申请起 10 分钟内）`);
       } catch (error) {
         log(`待确认提醒发送失败：${error?.message ?? error}`);
       }
@@ -8652,8 +8869,8 @@ async function main() {
     return {
       ok: false,
       status: 403,
-      error: '需要主人确认（已私聊发送确认码）',
-      payload: { needsConfirm: true, actionId: pending.id, code: pending.code, expiresAt: pending.expiresAt, summary: pending.summary }
+      error: '需要主人确认（请在主人私聊核对待确认消息）',
+      payload: { needsConfirm: true, actionId: pending.id, code: pending.code, expiresAt: pending.expiresAt, summary: pending.summary, ...(existing ? { reused: true } : {}) }
     };
   }
   const escalationNotifiedAt = new Map(); // key -> ts，防刷屏
@@ -8677,35 +8894,72 @@ async function main() {
   }
   /** 主人回复 /确认 <code>：执行对应待确认动作并把结果回报给主人。 */
   async function confirmPendingActionByCode(code, key) {
+    if (!ownerChatKey() || key !== ownerChatKey()) return { ok: false, error: '请在主人私聊确认' };
     const rec = findPendingByCode(pendingActionsNow(), code);
     if (!rec) return { ok: false, error: '没有找到这个确认码（可能已使用或过期）' };
     if (!(Number(rec.expiresAt) > Date.now())) return { ok: false, error: '确认码已过期，请重新发起' };
     if (rec.status !== 'pending') return { ok: false, error: '确认码已处理过' };
-    markPendingAction(rec, 'approved');
     const port = consoleBoundPort;
     if (!port) return { ok: false, error: '控制台尚未就绪，稍后再试' };
-    const result = await httpPostJsonLocal(port, rec.route, rec.body, {
-      'x-owner-confirm-id': rec.id,
-      ...(cfg.consoleToken ? { 'x-console-token': String(cfg.consoleToken) } : {})
-    });
-    markPendingAction(rec, 'used');
-    if (!result.ok) {
-      return { ok: false, summary: rec.summary, error: `执行失败：${result.json?.error ?? result.error ?? `HTTP ${result.status}`}` };
+    try {
+      if (rec.revision !== ownerActionRevision(rec.route, rec.body)) {
+        return { ok: false, error: rec.route.endsWith('/dev-proposals') ? '提案或原文件已变化，请核对后重新申请' : '原配置已变化，请核对后重新申请' };
+      }
+    } catch { return { ok: false, error: rec.route.endsWith('/dev-proposals') ? '无法核实提案文件，未执行。' : '无法读取当前配置，未执行。请核对原配置。' }; }
+    const claim = ownerJournal().claim(rec, key);
+    if (!claim) return { ok: false, error: '无法核实确认记录，未执行。请核对主人、参数和存储状态。' };
+    const uncertain = { ok: false, summary: rec.summary, error: '未核实执行结果，请先核对原操作，勿重复提交。' };
+    try {
+      const result = await httpPostJsonLocal(port, rec.route, rec.body, {
+        'x-owner-confirm-id': claim.ticket,
+        ...(cfg.consoleToken ? { 'x-console-token': String(cfg.consoleToken) } : {})
+      });
+      if (!claim.admitted || !result.status || typeof result.json?.ok !== 'boolean' || result.json.needsReview) return uncertain;
+      if (!result.ok || !result.json.ok) return { ok: false, summary: rec.summary, error: '操作未成功，请核对原操作和控制台记录。' };
+      return { ok: true, summary: rec.summary, result: result.json };
+    } catch { return uncertain; }
+    finally { claim.close(); }
+  }
+
+  function privatePromptParked() {
+    // Only this process can own this fixed session. Its guard cannot match
+    // after restart. Probe just the IDs parked under this live binding, never
+    // scan the journal, parse the original messages or refresh their age.
+    const session = privateSession;
+    if (!session?.parked.size || !inbox || !isCurrentSession(session.key, session.id)) return false;
+    const guard = inboundPromptGuard(session.key);
+    const now = inbox.now(), maxAge = STORAGE.inboxReplayMaxAgeMs;
+    let queries = 0;
+    for (const [id, entry] of session.parked) {
+      if (entry.guard === guard && !inbox.isExpired(entry.at, maxAge, now)) {
+        if (++queries > 16) return true; // Continue pruning on the next heartbeat.
+        try {
+          if (db.get("SELECT 1 FROM events WHERE id=? AND direction='in' AND key=? AND processed_at IS NULL AND error=?",
+            id, session.key, 'inbox:prompt:' + guard)) return true;
+        } catch { return true; } // Fail closed for the original replay window only.
+      }
+      session.parked.delete(id);
     }
-    return { ok: true, summary: rec.summary, result: result.json };
+    return false;
   }
 
   function promptWorkBusy() {
-    // Durable inbox rows and sleep/proactive schedules can be restored. In-memory
-    // replies and approvals cannot. Turn markers are bounded by the existing lease.
+    // Ordinary durable rows survive restart. In-memory paired turns and rows
+    // bound to this instance's fixed private session do not.
+    if (ownerCommitments?.workspace?.dialogBusy?.() || ownerCommitments?.workspace?.memoryBusy?.() ||
+        ownerCommitments?.preferenceBusy?.() || privatePromptParked()) return true;
     if (slangTasksPending || learnerWaiters.size || modeUpdateInFlight || activePromptWork.size || flushingQueue || queued.size || pending.size
         || social.pendingTimers.size || pendingWakeKeys.size) return true;
     for (const st of simulation.conversations.values()) {
       if (st.pendingWakeTimer || st.rateLimitRetryTimer) return true;
     }
     const now = Date.now();
-    for (const turns of social.promptTurns.values()) {
-      if (turns.some(turn => turn.silent && now - turn.ts < SILENT_TURN_TIMEOUT_MS)) return true;
+    for (const [sessionId, turns] of social.promptTurns) {
+      // A fixed owner route cannot follow this session after restart. Protect
+      // accepted prompts before turn/start and while a dropped stream has no
+      // live turn markers. A reconnect must not refresh the submission lease.
+      const waitingForOwner = privateSession && privateSession.id === sessionId && isCurrentSession(privateSession.key, sessionId);
+      if (turns.some(turn => (turn.silent || waitingForOwner) && now - turn.ts < SILENT_TURN_TIMEOUT_MS)) return true;
     }
     for (const started of simulationTurnStartAt.values()) {
       if (Number.isFinite(started) && started > 0 && now - started < TURN_BUSY_LEASE_MS) return true;
@@ -8721,11 +8975,30 @@ async function main() {
     return {
       version, entryHash, stateWritable: stateWritable && conversationWritable && reminderStoreWritable,
       ...privateTurnStatus(),
+      ...promptBacklog(),
+      delegations: ownerCommitments?.summary() ?? null,
       consolePort: consoleBoundPort, receive: receiveStatus(health),
       console: consoleBoundPort > 0, qq: health.connected === true, dsh: dshReady === true && !dshPolicyIssue,
+      ...(managedWeb && { managedEventsReady: !!managedPeer }),
+      policyReady: inboundModeReady === true, ...(!dshReady && dshIssue ? { dshIssue } : {}),
       volatileJobResult: jobQueue?.hasVolatileSettlement === true,
       storage: storageReady, backupError: storageErrors.includes('daily-backup')
     };
+  }
+
+  function taskSupervisorStatus(dir, ownsLock) {
+    const link = ownerCommitments?.workspace;
+    link?.poll(dir, ownsLock);
+    const status = supervisorStatus();
+    try {
+      status.workspacePublic = link?.publicKey();
+      if (status.workspacePublic) {
+        status.workspaceApps = link.appAccess;
+        status.workspaceTasks = link.taskAccess;
+        status.workspaceTaskHistory = link.historyAccess;
+      }
+    } catch { /* keep health available */ }
+    return status;
   }
 
   function prepareGuardedRestart(refusal = {}) {
@@ -9767,7 +10040,7 @@ async function main() {
               replyCheckpointConflicts: replyCheckpoints.conflictCount },
             jobs: jobQueue?.stats() ?? { enabled: false, volatileSettlements: 0, ...JobQueue.settlementStats(db) },
             dsh: { ready: dshReady, policyReady: inboundModeReady, issue: dshPolicyIssue || null },
-            prompts: { queued: [...queued.values()].reduce((n, rows) => n + rows.length, 0), uncertain: unconfirmedPrompts,
+            prompts: { ...promptBacklog(), uncertain: unconfirmedPrompts,
               rejected: rejectedPrompts, ...privateTurnStatus() },
             inbox: { ...(inbox ? inbox.stats() : { enabled: false }), buffered: inboundWriteBacklog.size, dropped: inboundDropped },
             relationships: relationshipStore?.stats() ?? { enabled: false },
@@ -9797,6 +10070,114 @@ async function main() {
         }
 
         // ── 群友关系（内部数值，控制台可读可改） ─────────────────────────────
+        // ── 人物档案（读模型 + 主人编辑）──────────────────────────────────
+        if (req.method === 'GET' && url.pathname === '/api/simulation/person-dossier') {
+          const key = canonicalSimulationKey(String(url.searchParams.get('key') ?? '').trim());
+          const personId = String(url.searchParams.get('personId') ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (!/^person:[0-9a-fA-F-]{8,}$/.test(personId)) { sendJson({ ok: false, error: 'personId 不合法' }, 400); return; }
+          const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
+          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (!agentToken && req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: 'agent 调用必须带会话令牌' }, 403);
+            return;
+          }
+          if (!socialMemory) { sendJson({ ok: false, error: '社会记忆未启用' }, 503); return; }
+          const owner = !agentToken;
+          const userIds = relationshipStore
+            ? relationshipStore.list(key, { limit: 200, includeOwner: true }).map((row) => row.userId)
+            : [];
+          if (agentToken) {
+            // agent 只能读当前会话可见的人；跨会话/全库枚举一律 403。
+            const visible = socialMemory.listDossiers({ key, userIds, limit: 200 });
+            if (!visible.people.some((person) => person.personId === personId)) {
+              sendJson({ ok: false, error: '人物不在当前会话可见范围' }, 403);
+              return;
+            }
+          }
+          const dossier = socialMemory.getPersonDossier({ key, personId, owner });
+          if (!dossier) { sendJson({ ok: false, error: '人物不存在或不可见' }, 404); return; }
+          sendJson({ ok: true, enabled: true, generatedAt: Date.now(), dossier });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/simulation/person-dossiers') {
+          const key = canonicalSimulationKey(String(url.searchParams.get('key') ?? '').trim());
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
+          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (!agentToken && req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: 'agent 调用必须带会话令牌' }, 403);
+            return;
+          }
+          if (!socialMemory) { sendJson({ ok: false, error: '社会记忆未启用' }, 503); return; }
+          const owner = !agentToken;
+          const userIds = relationshipStore
+            ? relationshipStore.list(key, { limit: 200, includeOwner: true }).map((row) => row.userId)
+            : [];
+          const data = socialMemory.listDossiers({ key, userIds, owner, limit: 50 });
+          sendJson({ ok: true, enabled: true, generatedAt: Date.now(), ...data });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/simulation/person-dossier') {
+          const body = await readBody();
+          if (req.headers['x-agent-token'] !== undefined) {
+            sendJson({ ok: false, error: 'agent token 不能编辑人物档案' }, 403);
+            return;
+          }
+          const key = canonicalSimulationKey(String(body.key ?? '').trim());
+          const personId = String(body.personId ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (!/^person:[0-9a-fA-F-]{8,}$/.test(personId)) { sendJson({ ok: false, error: 'personId 不合法' }, 400); return; }
+          if (!socialMemory) { sendJson({ ok: false, error: '社会记忆未启用' }, 503); return; }
+          const action = String(body.action ?? 'update').trim();
+          if (!['update', 'clear'].includes(action)) { sendJson({ ok: false, error: 'action 必须是 update/clear' }, 400); return; }
+          let impression = null;
+          if (action === 'update' && body.impression !== undefined) {
+            impression = typeof body.impression === 'string' ? { summary: body.impression } : (body.impression || {});
+            const summary = String(impression.summary ?? '').replace(/\s+/g, ' ').trim();
+            if (summary.length > 120) { sendJson({ ok: false, error: '印象摘要最多 120 字' }, 400); return; }
+            if (impression.visibility !== undefined
+              && !['public', 'group', 'owner'].includes(String(impression.visibility))) {
+              sendJson({ ok: false, error: 'visibility 必须是 public/group/owner' }, 400);
+              return;
+            }
+            impression = { summary, visibility: impression.visibility };
+          }
+          if (body.ownerNote !== undefined && String(body.ownerNote ?? '').length > 300) {
+            sendJson({ ok: false, error: '主人备注最多 300 字' }, 400);
+            return;
+          }
+          const result = socialMemory.updatePersonDossier({
+            key,
+            personId,
+            owner: true,
+            action,
+            impression: action === 'clear' ? null : impression,
+            ownerNote: Object.hasOwn(body, 'ownerNote') ? body.ownerNote : undefined
+          });
+          if (result.ok !== true) { sendJson({ ok: false, error: result.error || '保存失败', ...result }, 400); return; }
+          const dossier = socialMemory.getPersonDossier({ key, personId, owner: true });
+          sendJson({ ok: true, generatedAt: Date.now(), ...result, dossier });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/stickers/pending') {
+          const list = loadPendingStickers().map(({ file, ...rest }) => rest);
+          sendJson({ ok: true, enabled: stickerEnabled(), count: list.length, items: list.slice(-20).reverse() });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/esports/broadcasts') {
+          const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+          const report = broadcastReport();
+          sendJson({ ok: true, enabled: esportsFeedGateOpen(), ...report.summary(),
+            entries: report.entries.slice(-limit).reverse() });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/outbox/dead') {
+          const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+          const entries = (outbox?.listDead({ limit }) ?? []).map(deadEntry);
+          sendJson({ ok: true, count: entries.length, entries });
+          return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/relationships/summary') {
           if (!relationshipStore) { sendJson({ ok: false, error: '关系模型未启用' }, 503); return; }
           const groups = (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : []).map((gid) => {
@@ -11180,26 +11561,26 @@ async function main() {
           let catalogSource = 'fallback';
           try {
             if (!modelCatalogInFlight) {
-              modelCatalogInFlight = withTimeout(fetchModelCatalog(), 3000, 'session/modelCatalog')
+              modelCatalogInFlight = withTimeout(fetchModelCatalog(), 3000, 'models/catalog')
                 .finally(() => { modelCatalogInFlight = null; });
             }
-            const catalog = unwrap(await modelCatalogInFlight, 'session.modelCatalog');
+            const catalog = unwrap(await modelCatalogInFlight, 'models.catalog');
             const group = (catalog?.groups ?? []).find((g) => g?.id === provider);
             const entry = (group?.models ?? []).find((m) => m?.id === model);
             const efforts = entry?.reasoning?.efforts ?? [];
             const advertised = efforts.map((e) => String(e?.id ?? '')).filter((id) => REASONING_EFFORT_OPTIONS.includes(id));
             if (advertised.length) {
               options = advertised;
-              labels = Object.fromEntries(efforts.map((e) => [String(e.id), { name: e.name ?? '', description: e.description ?? '' }]));
-              providerDefault = entry.reasoning.defaultEffort ?? null;
+              labels = Object.fromEntries(efforts.filter(e => advertised.includes(e?.id)).map((e) => [String(e.id), { name: e.name ?? '', description: e.description ?? '' }]));
+              providerDefault = advertised.includes(entry.reasoning.defaultEffort) ? entry.reasoning.defaultEffort : null;
               catalogSource = 'dsh';
+              modelCatalogErrorLogged = false;
             }
-          } catch (error) {
-            // 同一条失败原因只记一次：控制台每次刷新都会打这条接口，否则日志会被刷爆。
-            const reason = String(error?.message ?? error);
-            if (!modelCatalogErrorLogged.has(reason)) {
-              modelCatalogErrorLogged.add(reason);
-              log(`读取 DSH 模型能力失败，思考强度暂用内置清单：${reason}`);
+          } catch {
+            // Do not retain arbitrary provider errors or log private response bodies.
+            if (!modelCatalogErrorLogged) {
+              modelCatalogErrorLogged = true;
+              log('读取 DSH 模型能力失败，思考强度暂用内置清单。');
             }
           }
           sendJson({
@@ -12835,6 +13216,7 @@ async function main() {
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
           if (currentMode !== 'simulation') { sendJson({ ok: false, error: '该接口仅 simulation 模式可用' }, 403); return; }
           if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'simulation 模式发送拍一拍必须携带 agent token' }, 403); return; }
+          if (privateRoute.enabled) { sendJson({ ok: false, error: '主人私聊限定模式不允许拍一拍' }, 403); return; }
           const pokeAccess = canActOn(key, req.headers['x-agent-token'], { crossSession: true, route: url.pathname });
           if (!pokeAccess.ok) { sendJson({ ok: false, error: pokeAccess.error }, pokeAccess.status); return; }
           if (!simulationSessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
@@ -13520,19 +13902,26 @@ async function main() {
               sendJson({ ok: true, status: 'queued', id: queued.id, proposalId: queued.id, taskId: queued.id, existed: queued.existed, wake: wakeStatus(path.join(STATE_DIR, 'orchestrator')) });
               return;
             }
-            if (!id) { sendJson({ ok: false, error: '缺少 id' }, 400); return; }
-            const result = readResult(dir, id);
+            if (!validProposalId(id)) { sendJson({ ok: false, error: '提案 id 非法' }, 400); return; }
             if (action === 'reject') {
-              const rejected = rejectProposal({ dir, id, worktree: result?.worktree });
+              if (replayId && !/^[a-f0-9]{64}$/.test(highRisk.revision || '')) {
+                sendJson({ ok: false, error: '请核对提案并重新申请拒绝' }, 403); return;
+              }
+              const rejected = recordProposalRejection({ dir, id, expectedRevision: replayId ? highRisk.revision : undefined });
+              if (!rejected.ok) { sendJson(rejected, 409); return; }
               const orchDir = path.join(STATE_DIR, 'orchestrator');
               if (readTask(orchDir, id)) updateTask(orchDir, id, { status: 'rejected' }, { by: 'bridge', note: '提案被主人丢弃' });
               reconcileWakeSessions('提案丢弃');
-              sendJson({ ok: true, action, id, worktree: rejected.worktree });
+              sendJson({ ...rejected, action, worktree: '' });
               return;
             }
             if (action !== 'merge') { sendJson({ ok: false, error: '未知 action' }, 400); return; }
             if (body.confirm !== true) { sendJson({ ok: false, error: '合并需要 confirm=true' }, 400); return; }
+            if (replayId && !/^[a-f0-9]{64}$/.test(highRisk.revision || '')) {
+              sendJson({ ok: false, error: '请核对当前提案并重新申请确认' }, 403); return;
+            }
             const merged = mergeProposal({
+              expectedRevision: replayId ? highRisk.revision : undefined,
               dir,
               id,
               root: ROOT,
@@ -13543,7 +13932,7 @@ async function main() {
               }
             });
             if (!merged.ok) {
-              sendJson({ ok: false, error: merged.error, rolledBack: Boolean(merged.rolledBack), output: merged.output || '' }, merged.rolledBack ? 500 : 400);
+              sendJson({ ok: false, error: merged.error, rolledBack: Boolean(merged.rolledBack), needsReview: !!merged.rollbackErrors?.length, output: merged.output || '' }, merged.rolledBack || merged.rollbackErrors?.length ? 500 : 400);
               return;
             }
             await sendToQQ(ownerKey, `代码功能「${id}」已合并并通过 verify。`);
@@ -13585,11 +13974,30 @@ async function main() {
             const beforeValue = readOwnerConfig(cfg, body.configKey);
             const applied = ownerConfigPatch(body.configKey, body.value);
             if (!applied.ok) { sendJson({ ok: false, error: applied.error }, 400); return; }
-            const configFile = path.join(ROOT, 'config.json');
-            const file = readConfigObject(configFile);
-            const nextFile = applyConfigPatch(file, { [applied.path]: applied.stored });
-            nextFile.configVersion = CONFIG_VERSION;
-            writeConfigFile(nextFile);
+            const check = () => {
+              if (key !== ownerChatKey() || currentMode !== 'simulation' ||
+                  (replayId && (Date.now() < highRisk.at || Date.now() >= highRisk.expiresAt))) {
+                throw new Error('配置确认已失效');
+              }
+            };
+            let expected;
+            try {
+              configWriter.update(file => {
+                check();
+                if (replayId && highRisk.revision !== ownerActionRevision(url.pathname, body, file)) {
+                  throw new Error('配置已变化，请核对后重新申请');
+                }
+                const next = applyConfigPatch(file, { [applied.path]: applied.stored });
+                next.configVersion = CONFIG_VERSION;
+                expected = JSON.stringify(next);
+                return next;
+              }, 'console', check);
+              const saved = readConfigObject(configWriter.configFile);
+              if (JSON.stringify(saved) !== expected) throw new Error('配置内容未核实');
+            } catch {
+              sendJson({ ok: false, needsReview: true, error: '配置或审批状态有变化，未核实执行结果，请核对原配置' }, 409);
+              return;
+            }
             const merged = deepMergeConfig(cfg, applyConfigPatch({}, { [applied.path]: applied.stored }));
             for (const k of Object.keys(cfg)) delete cfg[k];
             Object.assign(cfg, merged);
@@ -14952,7 +15360,7 @@ async function main() {
           }
           try {
             const data = await bot.raw('get_forward_msg', { id });
-            const formatted = formatForwardResponse(data);
+            const formatted = safeForwardPreview(data);
             const remember = (fid) => {
               if (!fid) return;
               let set = seenForwardIds.get(key);
@@ -14987,7 +15395,7 @@ async function main() {
             for (const fid of nestedIds) {
               try {
                 const ndata = await bot.raw('get_forward_msg', { id: fid });
-                const nfmt = formatForwardResponse(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
+                const nfmt = safeForwardPreview(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
                 for (const nm of nfmt.messages || []) {
                   for (const nfid of nm.nestedForwardIds || []) remember(nfid);
                 }
@@ -15411,6 +15819,9 @@ async function main() {
           const isPrivate = url.pathname === '/api/send/private';
           const isReply = url.pathname === '/api/send/reply';
           const targetId = isPrivate ? String(body.userId ?? '').trim() : String(body.groupId ?? '').trim();
+          if (!privateRoute.acceptsKey((isPrivate ? 'private:' : 'group:') + targetId)) {
+            sendJson({ ok: false, error: '仅允许已核实的主人私聊' }, 403); return;
+          }
           const message = unquoteJsonString(String(body.message ?? '').trim());
           // 引用 id 与端点无关：/api/send/reply 与另两个端点都允许带（是否真的引用由下游按 id 判断）。
           // 旧写法 `isReply ? body.replyToMessageId : body.replyToMessageId` 两个分支一模一样，
@@ -15500,6 +15911,7 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/workspace/reset') {
+          if (privateRoute.enabled) { sendJson({ ok: false, error: '固定私聊模式不允许重置整个工作区' }, 409); return; }
           if (!stateWritable || !conversationWritable) { sendJson({ ok: false, error: resetReadOnly }, 409); return; }
           // Build the list before touching local state. An unavailable upstream
           // is not proof that the workspace is empty.
@@ -15727,12 +16139,18 @@ async function main() {
       sendChain = sendChain
         .then(async () => {
           if (interrupted) throw new Error('前一段投递已中断');
+          let original;
           try {
             assertSendAllowed();
+            if (i === 0 && options.lifeNotice && outbox) {
+              original = outbox.findByDedupe(options.dedupeKey + '#0');
+            }
             if (options.dailyReportDate && (!dailyReportAllowed(key, options.dailyReportDate) || shouldBlockSilentReply(key))) {
               throw new Error('群日报投递条件已变化');
             }
-            if (options.lifeNotice && (!lifeNoticeAllowed(key, options.lifeNotice) || (!outbox && lifeQuietDelay(Date.now())))) {
+            if (options.lifeNotice && (!lifeNoticeAllowed(key, options.lifeNotice) ||
+                ((!outbox || (i === 0 && !original)) && lifeNoticeGate(db, key, options.lifeIssuedAt, Date.now()) !== 'open') ||
+                (!outbox && lifeQuietDelay(Date.now())))) {
               if (i === 0) options.receipt.state = 'blocked';
               throw new Error('生活通知的条件已变化');
             }
@@ -15744,10 +16162,13 @@ async function main() {
           }
           if (outbox) {
             if (i === 0) {
+              // A later invocation of the same job must reproduce the original
+              // digest, including the field's absence in pre-upgrade batches.
+              const lifeIssuedAt = original ? original.payload.lifeIssuedAt : options.lifeIssuedAt;
               prepared = outbox.prepareBatch({
                 key, kind: shareGuard ? 'share' : options.reminderId ? 'reminder' : options.lifeNotice ? 'notice' : 'text',
                 dedupeKey: shareGuard ? 'share-delivery:' + shareGuard.deliveryId + ':' + crypto.randomUUID() : options.dedupeKey,
-                parts: parts.map(text => ({ text, transport: 'ws', shareGuard, lifeNotice: options.lifeNotice, reminderId: options.reminderId,
+                parts: parts.map(text => ({ text, transport: 'ws', shareGuard, lifeNotice: options.lifeNotice, lifeIssuedAt, reminderId: options.reminderId,
                   dailyReportDate: options.dailyReportDate,
                   reminderDigest: options.reminderId ? Outbox.reminderDigest(key, options.reminderId, msg) : undefined,
                   guardId: options.reminderId ? undefined : assertSendAllowed.stamp }))
@@ -16026,6 +16447,7 @@ async function main() {
   // OneBot sends are not idempotent. A proxy redirect must not issue a second
   // POST, and an incomplete or contradictory reply does not authorize a retry.
   async function postOnebotMessage(httpUrl, action, params, timeoutMs) {
+    privateRoute.requireHttp(action, params);
     const options = {
       method: 'POST',
       redirect: 'manual',
@@ -17072,12 +17494,12 @@ async function main() {
   // 入队校验无法约束排队等待期间的权限变化，每条消息临近实际发送时再次校验。
   function captureSendGuard(key) {
     const policy = sessionPolicy(key);
-    const sessionId = state.sessions[key];
+    const sessionId = activeSessionId(key);
     const epoch = () => state.deliveryEpochs?.[key] ?? state.deliveryEpochs?.['*'];
     const generation = epoch();
     const validate = () => {
       if (generation !== epoch() || !isSessionAllowedInCurrentMode(key) || policy !== sessionPolicy(key)
-          || (sessionId && state.sessions[key] !== sessionId)) {
+          || (sessionId && activeSessionId(key) !== sessionId)) {
         throw new Error('发送已取消：会话、模式或白名单已变化');
       }
     };
@@ -17102,6 +17524,7 @@ async function main() {
       appendActivity(`${key} agent 回复被拦截（疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}）`);
       // An intercepted scheduled digest has no waiting user. An ordinary
       // chat notification would bypass its audience and expiry checks.
+      if (options.lifeNotice) { options.receipt.state = 'blocked'; return false; }
       if (options.dailyReportDate) { options.blocked = true; return false; }
       if (cfg.security?.interceptNotify !== false) {
         await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
@@ -17128,6 +17551,7 @@ async function main() {
       const { provider, model, effort } = route;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
+          if (key && !ownsMapping(key, sessionId)) return 'failed';
           const params = { sessionId, provider, model };
           if (!reasoningEffortUnsupported && effort) params.reasoningEffort = effort;
           const result = unwrap(await api.sessions.selectModel(params), 'session.selectModel');
@@ -17164,7 +17588,14 @@ async function main() {
     assertPromptReady();
     const policy = sessionPolicy(key);
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
-    const existing = state.sessions[key];
+    const lifetime = privateRoute.enabled ? sessionLifetime() : null;
+    const checkOwner = () => {
+      if (privateRoute.enabled && (!livePrivateOwner(key, lifetime) || !current() || !inboundModeReady)) {
+        throw Object.assign(new Error('主人授权或 DSH 实例已变化，未绑定会话'), { code: 'DSH_PROMPT_NOT_SENT' });
+      }
+    };
+    checkOwner();
+    const existing = activeSessionId(key);
     if (existing) {
       // reset/清空工作区期间旧映射可能尚未清理；发现代际不匹配必须丢弃旧会话，防止复活。
       if (!isCurrentSession(key, existing)) {
@@ -17205,13 +17636,16 @@ async function main() {
       //      群聊模式绝不走这一步：DSH 会给「无 preset 会话」套上默认 preset（standard）。
       for (const withPreset of strictPreset ? [true] : [true, false]) {
         try {
+          checkOwner();
           const wsValue = unwrap(await api.workspace.create({ path: dir }), 'workspace.create');
+          checkOwner();
           const workspaceId = workspaceIdFromCreate(wsValue);
           if (wsValue.created && cfg.workspaceTitle) {
             await api.workspace.rename({ workspaceId, title: cfg.workspaceTitle });
           }
           assertPromptReady();
           if (!current()) throw new Error('会话创建期间已重置或权限已变化');
+          checkOwner();
           const params = { workspaceId };
           if (withPreset && preset) params.agentPreset = preset;
           const value = unwrap(await api.sessions.create(params), 'session.create');
@@ -17224,18 +17658,31 @@ async function main() {
           break;
         } catch (error) {
           if (error?.code === 'DSH_CREATE_RECEIPT' || error?.code === 'DSH_PROMPT_NOT_SENT' || !current()) throw error;
+          // The first connection failed before a prompt could be submitted.
+          // Preserve the original inbox deadline and policy. Never reclassify
+          // a prior ambiguous create based on a subsequent fallback failure.
+          if (!lastError && dshConnectFailed(error)) {
+            throw Object.assign(new Error('连接 DSH 失败，会话尚未就绪，消息尚未提交'), { code: 'DSH_PROMPT_NOT_SENT', connectFailed: true });
+          }
           lastError = error;
         }
       }
       if (!sessionId) {
         throw new Error(`无法为 ${key} 创建 DSH 会话（模式 ${currentMode}，preset ${preset ?? '无'}）：${lastError?.message ?? '未知原因'}。已拒绝退化为 DSH 默认 preset 会话——那会把本地工具暴露给 QQ 群。`);
       }
+      // Never archive an ambiguous receipt, including an ID from another DSH.
+      checkOwner();
+      if (historicalSessions?.has(sessionId)) throw new Error('DSH 会话编号与已有映射冲突，拒绝绑定');
       // A newly created session must still belong to a verified policy.
       if (!current() || !inboundModeReady) {
         log(`会话创建期间策略失效，丢弃 ${key} 的新会话（${sessionId}）`);
         try { await withTimeout(api.workspace.archiveSession({ sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
         if (current()) throw Object.assign(new Error('会话策略尚未确认，丢弃新会话'), { code: 'DSH_PROMPT_NOT_SENT' });
         throw new Error('会话创建期间已重置，丢弃新会话');
+      }
+      if (privateRoute.enabled) {
+        bindPrivateSession(key, sessionId, lifetime);
+        if (state.privateTurns) delete state.privateTurns[key];
       }
       api.events.follow(sessionId);
       state.sessions[key] = sessionId;
@@ -17382,7 +17829,7 @@ async function main() {
     pendingSummaries: new Map(),   // key -> { items: [{sender, text, time}], since }（观望期未参与消息）
     silentContext: new Map(),      // key -> [{sender, text, time}]：选择性沉默但"已看到未回应"的消息，下次投递时带给模型
     loopTimer: null,
-    promptTurns: restorePrivateTurns(state, Date.now()), // never restore prompt text, credentials or wake leases
+    promptTurns: privateRoute.enabled ? new Map() : restorePrivateTurns(state, Date.now()), // never restore foreign turns
     pendingTimers: new Map(),      // key -> Set<timerId>：社交排程中尚未触发的定时器
     exitingSessions: new Set()     // sessionId：当前正在等待“活跃超时退场”发言完成的 DSH 会话
   };
@@ -18599,6 +19046,11 @@ async function main() {
     return Object.assign(new Error(message), { code: 'DSH_PROMPT_UNCERTAIN' });
   }
 
+  function dshConnectFailed(error) {
+    const code = error?.cause?.code ?? error?.code;
+    return ['ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code);
+  }
+
   function assertPromptReady() {
     if (!dshReady || !inboundModeReady) {
       throw Object.assign(new Error('等待 DSH 会话策略确认，消息尚未提交'), { code: 'DSH_PROMPT_NOT_SENT' });
@@ -18617,10 +19069,9 @@ async function main() {
     } catch (error) {
       // Only a connection failure before the POST is safe to retry. A lost
       // envelope, timeout or invalid reply can still correspond to a running turn.
-      const code = error?.cause?.code ?? error?.code;
-      if (['ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code)) {
+      if (dshConnectFailed(error)) {
         removePromptTurn(sessionId, intent);
-        throw Object.assign(new Error('无法连接 DSH，消息尚未提交'), { code: 'DSH_PROMPT_NOT_SENT' });
+        throw Object.assign(new Error('无法连接 DSH，消息尚未提交'), { code: 'DSH_PROMPT_NOT_SENT', connectFailed: true });
       }
       intent.uncertain = true;
       throw promptNeedsReview();
@@ -18719,9 +19170,13 @@ async function main() {
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
   async function deliverPromptNow(key, promptText, opts, current, attempt) {
     if (!current()) throw new Error(`当前模式不允许会话 ${key}`);
+    if (opts.queuedItem && pastReplayWindow(opts.queuedItem)) return { held: true };
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // and no simulation prompt leaking into an ordinary chat after a mode switch.
-    const wakeBlocked = () => (opts.wakeReminder && (!dshReady || pendingWakeLeaseTimers.get(key)?.id !== opts.wakeReminder))
+    const wakeBlocked = () => (opts.wakeAttempt?.successorCurrent && !opts.wakeAttempt.successorCurrent())
+      || (opts.queuedItem?.retryEntry &&
+      !simulation.conversations.get(canonicalSimulationKey(key))?.unread.includes(opts.queuedItem.retryEntry))
+      || (opts.wakeReminder && (!dshReady || pendingWakeLeaseTimers.get(key)?.id !== opts.wakeReminder))
       || (opts.wakeReason || opts.wakeReminder) && (currentMode !== 'simulation' || simulation.paused || cfg.simulation?.enabled === false
       || (opts.wakeReason === 'timeout' && opts.wakeAttempt && !ownsWakeSchedule(key, opts.wakeAttempt))
       || (opts.wakeReason === 'subscription' && (!opts.broadcast || currentBroadcast(key) !== opts.broadcast)));
@@ -18734,19 +19189,21 @@ async function main() {
     if (!dshReady) {
       // The detached batch owns the older tail. Restore it ahead of newer arrivals.
       if (opts.fromQueue) return { ok: true, deferred: true };
+      // A disconnect during preparation has not submitted this opportunity.
+      // Restore only its own wake bookkeeping; the next timer is independent.
+      if (automaticCheck(opts.wakeReason) && promptText === '' && opts.triggerSeq == null &&
+          !opts.broadcast && !opts.media?.length && !opts.silent && !opts.farewell &&
+          !opts.wakeReminder && !opts.repairCurrent && !opts.sessionId) return skipWake();
       if (opts.silent) return { ok: false, error: 'DSH 暂不可用' };
-      const items = queued.get(key) ?? [];
-      if (items.length >= QUEUE_MAX) {
-        restoreUnsentWake(key, items.shift()?.wakeAttempt);
-        log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
-      }
-      items.push({ policy: promptPolicy(key), promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], broadcast: opts.broadcast, wakeAttempt: opts.wakeAttempt, wakeReason: opts.wakeReason });
-      queued.set(key, items);
+      if (promptQueueFull(key)) return rejectFullPrompt();
+      queueOfflinePrompt(key, { promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [],
+        retryEntry: opts.wakeAttempt?.ownerEntry, broadcast: opts.broadcast, wakeAttempt: opts.wakeAttempt, wakeReason: opts.wakeReason });
       return { ok: true, queued: true };
     }
     if (!current()) throw new Error('投递前会话已重置或权限已变化');
     const sessionId = await ensureSession(key);
     if (!current() || !isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
+    if (opts.queuedItem && pastReplayWindow(opts.queuedItem)) return { held: true };
     let wakeState;
     let wakeToken;
     let wakeSnapshot;
@@ -18760,7 +19217,7 @@ async function main() {
       wakeToken = wakeState.agentToken;
       wakeRender = renderWakePrompt(key, opts.wakeReason);
       promptText = wakeRender.text;
-      wakeSnapshot = buildWakeSnapshot(key);
+      wakeSnapshot = buildWakeSnapshot(key, opts.wakeAttempt?.skipRecentSeq);
       if (wakeSnapshot) {
         promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
       }
@@ -18775,6 +19232,8 @@ async function main() {
     if (wakeBlocked()) return skipWake();
     if (opts.sessionId && sessionId !== opts.sessionId) return { ok: true, skipped: true };
     if (opts.repairCurrent && !opts.repairCurrent()) return { ok: true, skipped: true };
+    // Session setup and media resolution can outlast the original window.
+    if (opts.queuedItem && pastReplayWindow(opts.queuedItem)) return { held: true };
     if (opts.wakeAttempt && opts.wakeReason) {
       // Offline prompts outlive the disconnected stream's lease. Restore
       // only the current attempt at dispatch, never steal a newer wake.
@@ -19074,6 +19533,7 @@ async function main() {
   // 不用清空会话上下文，只失效 roleCardVersion。同名改卡靠版本哈希自然变化，
   // 但这里也一并清掉，保证任何写入路径（控制台、/role、人格导入）都立即生效。
   function invalidateRoleCards(reason = '') {
+    ownerCommitments?.workspace?.dialogEndSync?.();
     roleHintCache = { key: '', raw: '' };
     let cleared = 0;
     for (const st of simulation.conversations.values()) {
@@ -19460,7 +19920,7 @@ async function main() {
       });
       return remember({
         sender: String(sender),
-        text: String(text ?? '').slice(0, 200),
+        text: (containsScheduleCode(text) || scheduleCommand(text)) ? '（私人委托审批已隐藏）' : String(text ?? '').slice(0, 200),
         userId: senderUserId != null ? String(senderUserId) : null
       });
     } catch {
@@ -19573,8 +20033,25 @@ async function main() {
     return merged;
   }
 
-  function lifeConfigSnapshot({ forceEnabled = false } = {}) {
-    const token = loadLifeGithubToken();
+  // An absent credential is valid for a public source. A damaged or
+  // unreadable credential must never be treated as consent to use it anonymously.
+  function buildGithubToken() {
+    let file;
+    try { file = fs.lstatSync(LIFE_SECRETS_FILE); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return '';
+      throw error;
+    }
+    if (!file.isFile() || file.size > 65536) return null;
+    const data = JSON.parse(fs.readFileSync(LIFE_SECRETS_FILE, 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    if (!Object.hasOwn(data, 'githubToken')) return Object.hasOwn(data, 'githubTokenUpdatedAt') ? null : '';
+    const token = data.githubToken;
+    return typeof token === 'string' && /^[A-Za-z0-9_.-]{8,255}$/.test(token) ? token : null;
+  }
+
+  function lifeConfigSnapshot({ forceEnabled = false, forBuild = false } = {}) {
+    const token = forBuild ? buildGithubToken() : loadLifeGithubToken();
     const base = lifeConfig();
     const config = {
       ...base,
@@ -19585,13 +20062,10 @@ async function main() {
       }
     };
     if (forceEnabled) config.enabled = true;
-    const signature = JSON.stringify({
-      ...config,
-      modules: {
-        ...config.modules,
-        github: { ...config.modules.github, token: token ? `set:${token.slice(-4)}` : '' }
-      }
-    });
+    // The display hint is not an identity. Keep only a process-local
+    // fingerprint so full credential or owner changes refresh the adapter.
+    const signature = crypto.createHmac('sha256', lifeInstanceKey)
+      .update(JSON.stringify([String(cfg.ownerQQ ?? ''), config])).digest('hex');
     return { config, signature, token };
   }
 
@@ -19626,7 +20100,10 @@ async function main() {
   }
 
   function createLifePortFor(scheduler) {
-    return createBridgeLifePort({
+    const port = createBridgeLifePort({
+      paperRoute: () => projectPaperPolicy?.route() ?? { mode: 'standard' },
+      projectPapers: input => projectPaperPolicy?.publish(input, ownerCommitments?.projectPapers, port.notify)
+        ?? { ok: false, state: 'blocked' },
       getConfig: () => cfg,
       log: (message, meta) => log(`[life] ${message}`, meta ?? ''),
       db,
@@ -19639,9 +20116,15 @@ async function main() {
         // The job identity survives a restart or deferral. A changed target or
         // body may not borrow the old receipt, or create a second batch.
         const batch = Outbox.lifeNoticeBatch(opts.kind, opts.noticeId);
+        if (opts.kind === 'life-push-paper' &&
+            ((projectPaperNotice({ text }) && !outbox) || !(projectPaperPolicy?.permitsNotice(batch, text) ?? !projectPaperNotice({ text })))) {
+          return { ok: false, state: 'blocked' };
+        }
+        const issuedAt = opts.issuedAt ?? Date.now();
         let prior;
         try {
           prior = Outbox.beginLifeNotice(db, {
+            admit: () => lifeNoticeGate(db, key, issuedAt, Date.now()) === 'open',
             key, text, batch, direct: !outbox, maxPerHour: cfg.simulation?.lifeButler?.notify?.maxPerHour
           });
         } catch {
@@ -19650,7 +20133,7 @@ async function main() {
         }
         if (prior && !prior.confirm) return prior;
         const receipt = { state: 'uncertain' };
-        const ok = await auditAndSend(key, text, { lifeNotice: opts.kind, dedupeKey: batch, receipt });
+        const ok = await auditAndSend(key, text, { lifeNotice: opts.kind, lifeIssuedAt: issuedAt, dedupeKey: batch, receipt });
         if (ok && prior?.confirm) {
           let saved = false;
           try { saved = prior.confirm(); } catch {}
@@ -19660,9 +20143,11 @@ async function main() {
       },
       http: { fetch: async () => { throw new Error('生活管家只允许通过适配器 guard 抓取'); } }
     });
+    return port;
   }
 
   async function syncLifeButler() {
+    projectPaperPolicy?.route();
     if (!lifeWant()) {
       if (lifeButlerInstance) {
         try { lifeButlerInstance.dispose(); } catch {}
@@ -19708,6 +20193,7 @@ async function main() {
         cancel: (dedupeKey) => jobQueue.cancel(dedupeKey)
       });
       const butler = createLifeButler(port, {
+        ownerKey: String(cfg.ownerQQ ?? ''),
         config,
         reminders: () => reminderStore.reminders
       });
@@ -20877,8 +21363,31 @@ async function main() {
     return text;
   }
 
+  function nightQuietSettings() {
+    return cfg.simulation?.nightQuiet ?? cfg.simulation?.innerLife?.quiet ?? DEFAULT_QUIET_HOURS;
+  }
+
   function nightQuietConfig() {
-    return normalizeQuietHours(cfg.simulation?.nightQuiet ?? cfg.simulation?.innerLife?.quiet ?? DEFAULT_QUIET_HOURS);
+    return normalizeQuietHours(nightQuietSettings());
+  }
+
+  function notificationSource() {
+    // Report the live delivery gate, not the scheduler's startup copy. Keep
+    // malformed clocks intact so the projection can distinguish unknown from off.
+    const raw = nightQuietSettings();
+    const commitments = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? { enabled: raw.enabled === undefined ? true : raw.enabled, start: raw.start, end: raw.end } : null;
+    const instance = lifeButlerInstance;
+    const current = lifeConfig();
+    const running = instance?.config?.quietHours;
+    const gate = current?.quietHours;
+    // The task scheduler and outbox can temporarily disagree during a reload.
+    const matched = instance?.started === true && instance.ownerKey === String(cfg.ownerQQ ?? '') &&
+      current?.enabled === true && instance.config?.enabled === true && gate && running &&
+      (!current.notify?.channel || current.notify.channel === 'owner-private') &&
+      (!instance.config.notify?.channel || instance.config.notify.channel === 'owner-private') &&
+      ['enabled', 'start', 'end'].every(key => gate[key] === running[key]);
+    return { commitments, life: matched ? { enabled: gate.enabled, start: gate.start, end: gate.end } : null };
   }
 
   function isNightQuietNow(date = new Date()) {
@@ -21043,7 +21552,7 @@ async function main() {
     return before - st.unread.length;
   }
 
-  function buildWakeSnapshot(key) {
+  function buildWakeSnapshot(key, skipRecentSeq) {
     const context = cfg.simulation?.context ?? {};
     if (context.inlineWakeMessages === false || (!simulationToolEnabled('getUnread') && !simulationToolEnabled('getRecent'))) return null;
     const st = getSimulationState(key);
@@ -21074,7 +21583,10 @@ async function main() {
     }
     if (simulationToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      const recent = st.recentMessages.filter((m) => !Number.isSafeInteger(m.seq) || !unread.has(m.seq)).slice(-maxRecent);
+      // A read predecessor is still in recentMessages. Do not re-offer
+      // that same event to the model as part of its successor's snapshot.
+      const recent = st.recentMessages.filter(m => !Number.isSafeInteger(m.seq) ||
+        (m.seq !== skipRecentSeq && !unread.has(m.seq))).slice(-maxRecent);
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
     }
@@ -21433,7 +21945,8 @@ async function main() {
     const roleLine = roleSnapshot.name ? `【当前角色】${roleSnapshot.name}（角色卡更新时会自动附上完整卡；也可 qq_get_prompt）\n\n` : '';
     // 写死的人格内核只属于显式选中的默认角色「小鲸鱼」；未设角色保持基线行为（不注入），
     // 自定义角色一律以角色卡为准。内核单独成段并参与预算丢弃，避免挤掉 required 段。
-    const roleKernelLine = roleSnapshot.name && !roleSnapshot.custom ? PERSONA_KERNEL : '';
+    const roleKernelLine = roleSnapshot.name && !roleSnapshot.custom ?
+      (roleSnapshot.name === '小鲸鱼' ? whaleCore + '\n' : '') + PERSONA_KERNEL : '';
     // 默认角色用鲸鱼专属的非文字规则；自定义角色与「已清除角色」都用中性版，
     // 避免用户在控制台点「清除」后仍被要求“只发像小鲸鱼的东西”。
     const nonTextPersonaLine = roleSnapshot.name && !roleSnapshot.custom ? NON_TEXT_PERSONA_LINE : NON_TEXT_PERSONA_NEUTRAL_LINE;
@@ -21879,6 +22392,49 @@ async function main() {
   // A submitted wake temporarily takes over the sleep timer. Only its owner
   // may restore that timer, including after a detached queue has discarded it.
   const activeWakeAttempts = new WeakMap();
+  // Only fresh pinned-owner events observed during this exact wake may
+  // succeed it. Never infer a replacement from a later unread cursor.
+  const waitingOwnerWakes = new WeakMap();
+  function rememberBusyWake(key, st, reason, seq) {
+    const pending = { reason, seq, ...(reason === 'subscription' && { broadcast: currentBroadcast(key) }) };
+    st.pendingWakeReasons.push(pending);
+    if (reason !== 'private' || !privateRoute.enabled || key !== ownerChatKey()) return;
+    const parent = activeWakeAttempts.get(st);
+    const entry = st.unread.find(m => m.seq === seq);
+    if (!parent || !Number.isSafeInteger(seq) || !entry?.isOwner || String(entry.userId) !== String(cfg.ownerQQ)) return;
+    waitingOwnerWakes.set(pending, { parent, entry, epoch: sessionEpoch,
+      queuedAt: entry.time, windowMs: promptReplayMs() });
+  }
+
+  async function resumeOwnerAfterRead(key, item) {
+    if (!item.retryEntry || !item.wakeAttempt || !privateRoute.enabled || key !== ownerChatKey() ||
+        !dshReady || !inboundModeReady || currentMode !== 'simulation' || simulation.paused ||
+        cfg.simulation?.enabled === false || !isSessionAllowedInCurrentMode(key) || item.policy !== promptPolicy(key)) return;
+    const st = simulation.conversations.get(canonicalSimulationKey(key));
+    if (!st || st.unread.includes(item.retryEntry) || isConversationBusy(key, st) ||
+        activeWakeAttempts.has(st) || !st.pendingWakeReasons?.length) return;
+    const pending = st.pendingWakeReasons.findLast(row => {
+      const ref = waitingOwnerWakes.get(row);
+      return ref?.parent === item.wakeAttempt && ref.epoch === sessionEpoch &&
+        row.seq > item.retryEntry.seq && ref.entry.seq === row.seq && st.unread.includes(ref.entry) &&
+        !pastReplayWindow(ref);
+    });
+    if (!pending) return;
+    // A fresh wake renders a snapshot. Do not pull an older, expired
+    // unread along with it just because another message is still eligible.
+    const { entry, epoch, queuedAt, windowMs } = waitingOwnerWakes.get(pending);
+    const ref = { entry, epoch, queuedAt, windowMs };
+    const predecessor = item.retryEntry.seq;
+    const current = () => ref.epoch === sessionEpoch && !pastReplayWindow(ref) &&
+      st.unread.includes(ref.entry) && st.unread.every(m => m.isOwner === true &&
+        String(m.userId) === String(cfg.ownerQQ) && m.seq > predecessor &&
+        Number.isSafeInteger(m.time) && m.time <= Date.now() &&
+        Date.now() - m.time <= Math.min(ref.windowMs, promptReplayMs()));
+    if (!current()) return;
+    st.pendingWakeReasons.splice(st.pendingWakeReasons.indexOf(pending), 1);
+    await sendWakePrompt(key, 'private', pending.seq, current, item.retryEntry.seq);
+  }
+
   const sleepRetryDelays = new WeakMap();
   function ownsWakeSchedule(key, ticket) {
     const st = simulation.conversations.get(canonicalSimulationKey(key));
@@ -21912,7 +22468,7 @@ async function main() {
     const timed = !stopTimeout && !wc.infinite && Number.isFinite(until);
     if (timed) {
       const now = Date.now();
-      if (until > now) {
+      if (until > now || now - until > promptReplayMs()) {
         wc.sleepUntil = ticket.until;
       } else {
         // setupSleepTimer fires overdue timers synchronously. Never feed it
@@ -21926,17 +22482,30 @@ async function main() {
     if (timed && currentMode === 'simulation') setupSleepTimer(key);
   }
 
-  async function sendWakePrompt(key, reason) {
+  async function sendWakePrompt(key, reason, triggerSeq = null, successorCurrent = null, skipRecentSeq = null) {
     const broadcast = reason === 'subscription' ? currentBroadcast(key) : null;
     if (reason === 'subscription' && !broadcast) return;
     if (cfg.simulation?.enabled === false) return;
     if (currentMode !== 'simulation' || simulation.paused) return;
+    // Skip before this check can take over an earlier wake's lease, sleep
+    // deadline or rate budget. The recurring timer already owns the next try.
+    const periodic = reason === 'proactiveCheck';
+    // A finite sleep already has a durable deadline. Readiness recovery
+    // reinstalls that timer. Other unclaimed checks belong to this moment.
+    if (!dshReady && automaticCheck(reason)) return { ok: true, skipped: true };
+    if (periodic && deferProactiveCheck(key)) return { ok: true, skipped: true };
     if (!isSessionAllowedInCurrentMode(key)) {
       log(`[simulation] 跳过唤醒 ${key}（${reason}）：会话已不在当前模式允许范围内`);
       return;
     }
     const st = getSimulationState(key);
     const baseReason = String(reason ?? '').split(':')[0];
+    if (periodic && isConversationBusy(key, st)) return { ok: true, skipped: true };
+    // A suspended process can resume long after an armed timer was due.
+    if (reason === 'timeout' && Date.now() - Date.parse(st.wakeConfig?.sleepUntil) > promptReplayMs()) {
+      return { ok: true, skipped: true };
+    }
+    if (!dshReady && promptQueueFull(key)) return rejectFullPrompt();
     if (isDeepDive(key)) {
       // 深潜是投递前的最后一道硬闸：只有操作者手动唤醒，或刚发生的「主人直接 @」凭据能过。
       const allowed = baseReason === 'admin'
@@ -21964,7 +22533,7 @@ async function main() {
       if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
       const seq = st.lastUnreadSeq || 0;
       if (!st.pendingWakeReasons.some((r) => r && r.reason === reason && r.seq === seq)) {
-        st.pendingWakeReasons.push({ reason, seq, ...(reason === 'subscription' && { broadcast: currentBroadcast(key) }) });
+        rememberBusyWake(key, st, reason, seq);
         // 有界队列：最多保留 20 条，防止消息洪峰下无限增长。
         if (st.pendingWakeReasons.length > 20) st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
       }
@@ -22034,7 +22603,14 @@ async function main() {
     st.preSleepWaitAccumMs = 0;
     cancelReplyCheck(key); // 本次唤醒已接管，清理仍在排队的回复检查
     const wc = st.wakeConfig;
+    // Pin the original unread entry, not whatever is newest after an await.
+    const retryEntry = privateRoute.enabled && key === ownerChatKey() && (reason === 'private' || reason === 'bootstrap')
+      ? triggerSeq != null ? st.unread.find(m => m.seq === triggerSeq) : st.unread.at(-1) : null;
+    const timing = retryEntry && { queuedAt: retryEntry.time, windowMs: promptReplayMs() };
+    const originalPolicy = retryEntry && promptPolicy(key);
+    const originalEpoch = sessionEpoch;
     const wakeAttempt = {
+      successorCurrent, skipRecentSeq, ownerEntry: retryEntry,
       timeout: reason === 'timeout', config: wc, until: wc.sleepUntil, infinite: wc.infinite, count: wc.wakeCount,
       last: wc.lastWakeAt, reason: st.lastWakeReason, times: st.wakeTimes.slice()
     };
@@ -22062,7 +22638,8 @@ async function main() {
       wakeAttempt.lease = armPendingWakeLease(key);
       const result = await deliverPrompt(key, promptText, { broadcast, wakeAttempt, wakeReason: reason });
       if (result && (result.ok === false || result.skipped)) {
-        restoreUnsentWake(key, wakeAttempt, result.rejected && !result.retryable);
+        restoreUnsentWake(key, wakeAttempt, result.rejected && !result.retryable && result.code !== 'PROMPT_QUEUE_FULL');
+        if (result.code === 'PROMPT_QUEUE_FULL') return result;
         log(`[simulation] 唤醒投递被拒 ${key}: ${result.error || '未知错误'}`);
       } else if (result && result.queued === true) {
         // 入队而非真正在途：保留 pendingWakeKeys，等 DSH 恢复后真正投递的 turn/end 再触发收尾保护；
@@ -22071,6 +22648,20 @@ async function main() {
       }
     } catch (error) {
       if (error?.code === 'DSH_PROMPT_UNCERTAIN') return; // keep the bounded wake lease
+      // Only a failed connection, never a lost receipt, can be handed to
+      // normal offline recovery. Keep the lease, unread identity and old TTL.
+      if (error?.code === 'DSH_PROMPT_NOT_SENT' && error.connectFailed === true &&
+          retryEntry?.isOwner === true && Number.isSafeInteger(retryEntry.seq) &&
+          String(retryEntry.userId) === String(cfg.ownerQQ) && st.unread.includes(retryEntry) &&
+          sessionEpoch === originalEpoch && key === ownerChatKey() && originalPolicy === promptPolicy(key) && isSessionAllowedInCurrentMode(key) &&
+          currentMode === 'simulation' && !simulation.paused && cfg.simulation?.enabled !== false &&
+          ownsWakeSchedule(key, wakeAttempt) && pendingWakeLeaseTimers.get(key)?.id === wakeAttempt.lease &&
+          !pastReplayWindow(timing) && !promptQueueFull(key)) {
+        queueOfflinePrompt(key, { promptText, wakeAttempt, wakeReason: reason, retryEntry }, timing);
+        setTimeout(() => { if (queued.get(key)?.some(row => row.wakeAttempt === wakeAttempt)) void flushQueue(); }, 3000).unref?.();
+        log('主人私聊连接失败，保留原未读消息等待重试');
+        return { ok: true, queued: true };
+      }
       restoreUnsentWake(key, wakeAttempt);
       log(`[simulation] 唤醒投递失败 ${key}: ${error?.message ?? error}`);
     }
@@ -22255,11 +22846,13 @@ async function main() {
   function scheduleWake(key, reason) {
     if (cfg.simulation?.enabled === false) return;
     if (simulation.paused) return;
+    if (reason === 'proactiveCheck' && deferProactiveCheck(key)) return;
     if (!isSessionAllowedInCurrentMode(key)) {
       log(`[simulation] 跳过计划唤醒 ${key}（${reason}）：会话已不在当前模式允许范围内`);
       return;
     }
     const st = getSimulationState(key);
+    if (reason === 'proactiveCheck' && isConversationBusy(key, st)) return;
     if (isDeepDive(key)) {
       const base = String(reason ?? '').split(':')[0];
       const allowed = base === 'admin'
@@ -22282,7 +22875,7 @@ async function main() {
       if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
       const seq = st.lastUnreadSeq || 0;
       if (!st.pendingWakeReasons.some((r) => r && r.reason === reason && r.seq === seq)) {
-        st.pendingWakeReasons.push({ reason, seq, ...(reason === 'subscription' && { broadcast: currentBroadcast(key) }) });
+        rememberBusyWake(key, st, reason, seq);
         // 有界队列：最多保留 20 条，防止消息洪峰下无限增长。
         if (st.pendingWakeReasons.length > 20) st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
       }
@@ -22386,6 +22979,9 @@ async function main() {
     let until = Date.parse(wc.sleepUntil);
     if (!Number.isFinite(until)) return;
     const nowMs = Date.now();
+    // Do not turn a stale timer into a new wake just because quiet hours
+    // ended or the backend came back. Keep its original deadline on disk.
+    if (nowMs - until > promptReplayMs()) return;
     const quiet = nightQuietConfig();
     // 睡眠到期落在夜间静默窗口里时顺延到早上，避免她半夜自己醒来冒泡。
     if (isQuietNow(quiet, new Date(until)) || (until <= nowMs && isNightQuietNow())) {
@@ -22499,7 +23095,7 @@ async function main() {
     const { min, max } = st.proactiveInterval;
     const delay = Math.floor(min + Math.random() * (max - min));
     arm(delay, () => {
-      if (isNightQuietNow()) {
+      if (deferProactiveCheck(key) || isNightQuietNow()) {
         scheduleProactiveCheck(key);
         return;
       }
@@ -22775,9 +23371,83 @@ async function main() {
     while (byRef.size > MAX_MEDIA_STORE_PER_KEY) byRef.delete(byRef.keys().next().value);
   }
 
-  async function handleIncoming(kind, id, event, cfg, beforeDispatch = null, resume = null, parkPrompt = null) {
+  // A QQ schedule decision belongs only to the private handler. Embedded
+  // decision text (for example a quoted application) must not become model input.
+  function containsScheduleCode(value) {
+    if (typeof value !== 'string') return false;
+    const normalized = value.normalize('NFKC').replace(/[\s\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, '');
+    if (/第[1-5]步证据「|退回意见「|步骤进度[0-5]\/[2-5]/u.test(normalized)) return true;
+    if (privateProposalInput(value) || privateMailInput(value) || dialogCommand(value) || repositoryCommand(value) || /桌面接续|授权对话[a-f0-9]{12}|接续对话/iu.test(normalized)) return true;
+    if (paperDetailCommand(value) || preferenceChoiceInput(value) || memoryDraftInput(value)) return true;
+    if (companionQuery.test(normalized) || /主人私聊主动陪伴|主动搭话·|自动追问·|请在主人私聊重新核对陪伴设置/u.test(normalized)) return true;
+    if (notificationQuery.test(normalized) || /通知与静默|主动通知状态·|打扰预算|私人安静时段·|委托提醒与每日待办订阅·|生活管家推送·|请在主人私聊重新核对通知时段/u.test(normalized)) return true;
+    const readQuery = normalized.replace(/\p{Cf}/gu, '').replace(/[!?。]+$/u, '');
+    if (dayAgendaQuery.test(readQuery) || /(?:今天|明天)日程·\d{4}-\d\d-\d\d|日历忙段\d+段,委托提醒\d+次|按本机时间核对,冲突提醒\d+次|日历未覆盖全天,仅列已核实部分|(?:今天|明天)·日历\d+项,计划提醒\d+项|忙碌时段\d\d:\d\d–\d\d:\d\d|提醒时间重叠\d+项/u.test(normalized)) return true;
+    if (todayBriefQuery.test(readQuery) || /今[日天]的?简报·\d{4}-\d\d-\d\d/u.test(normalized)) return true;
+    if (tomorrowRequest(value) || /明日安排·\d{4}-\d\d-\d\d|只读建议,未预约、未改期|待你处理或已逾期且可供明日安排|(?:待你处理|已逾期)·.+查询委托c_[a-f0-9]{16}/u.test(normalized)) return true;
+    if (goalStepCommand(value) || /短回执[\p{P}\p{S}]*[a-f0-9]{8}|(?:提交|退回|验收)步骤c_[a-f0-9]{16}/iu.test(normalized)) return true;
+    return /(?:(?:确认|拒绝)委托(?:确认码|编号|码)?|待确认)[\p{P}\p{S}]*\d{6}/u.test(normalized);
+  }
+
+  function privateScheduleInput(message, plain) {
+    const direct = Array.isArray(message) ? message.map(seg => {
+      if (seg?.type === 'text') return seg.data?.text;
+      if (seg?.type === 'markdown') return seg.data?.text ?? seg.data?.content;
+    }).join('') : message;
+    return scheduleCommand(direct) || scheduleCommand(plain) ||
+      containsScheduleCode(direct) || containsScheduleCode(plain);
+  }
+
+  function safeForwardPreview(data, options) {
+    const result = formatForwardResponse(data, options);
+    for (const message of result.messages) {
+      if (containsScheduleCode(message.text) || scheduleCommand(message.text)) {
+        message.text = '（私人委托审批已隐藏）';
+      }
+    }
+    return result;
+  }
+
+  // With a paired page, a bare “发”, “第2个” or arbitrary text belongs to
+  // that conversation. The legacy handler also publishes selections and
+  // treats otherwise unmatched input as edits to a pending Qzone draft.
+  function pairedInnerCommand(text) {
+    // Only a real calendar range builds a preview for confirmation. The
+    // legacy bare and tid forms delete immediately, as does an invalid ISO
+    // date that falls through to the permissive tid parser.
+    if (text.startsWith('删说说')) {
+      const range = text.slice(3).trim();
+      if (/^(?:今天|昨天|前天|最近\s*[1-7]\s*天)$/u.test(range)) return true;
+      if (!/^\d{4}-\d{2}-\d{2}$/u.test(range)) return false;
+      const [year, month, day] = range.split('-').map(Number);
+      const local = new Date(year, month - 1, day);
+      return local.getFullYear() === year && local.getMonth() === month - 1 && local.getDate() === day;
+    }
+    return /^(?:重看说说草稿|发说说|不发说说|关说说|开说说|跑一次说说|写条说说|取消删说说|确认删说说)$/u.test(text) ||
+      /^(?:查看回复|发回复|发布回复|发这条回复|不发回复|取消回复|已发回复|跳过回复)(?:\s+[a-f0-9]{12})?$/iu.test(text) ||
+      /^(?:发生活|发布生活|不发生活|取消生活|写生活|写条生活|来条生活分享|内心状态|反思一下|更新一下状态)$/u.test(text) ||
+      /^(?:发布分享|取消分享|跑一次分享|找点东西分享|(?:发分享|不发分享|验证通过)(?:\s+[\w-]+)?|(?:暂停分享|恢复分享)\s+[\w-]+)$/u.test(text) ||
+      /^(?:收藏表情|收表情)(?:\s+\d{1,2})?$/u.test(text) ||
+      /^(?:(?:关|停|暂停)(?:ai)?(?:小课堂|知识分享|ai分享)(?:了|吧)?|(?:开|恢复|继续)(?:ai)?(?:小课堂|知识分享|ai分享)吧?)$/iu.test(text) ||
+      /^(?:(?:ai)?(?:小课堂|知识分享|ai分享)(?:状态)?|(?:跑一次|讲一个|来一个)(?:ai)?(?:小课堂|知识分享|ai分享))$/iu.test(text) ||
+      /^(?:(?:预览|看)(?:三个|3个|几条)|预览|看一个)(?:ai)?(?:小课堂|知识分享|ai分享|知识)$/iu.test(text);
+  }
+
+  async function handleIncoming(kind, id, event, cfg, beforeDispatch = null, resume = null, parkPrompt = null, expectedScope = null) {
+    if (conflictingOwnerRoute(kind, id, event)) return;
+    // Only the live, pre-journal hook can accept private memory questions and drafts.
+    if (memoryQuestionInput(event) || memoryDraftInput(event)) return;
+    const memoryApproval = memoryAccessCommand(event, inboundMessageRefs(event).messageId);
+    if (memoryApproval && (memoryApproval !== 'original' || resume || kind !== 'private' ||
+        String(id) !== String(cfg.ownerQQ) || String(event.user_id) !== String(cfg.ownerQQ))) return;
     if (inboundSenderBlocked(event)) return;
     const key = convKey(kind, id);
+    // Capture the original page before asynchronous command routing. Never
+    // redirect a delayed private turn to another page or a general agent.
+    const pairedScope = !resume && pairedInboundScope(kind, event);
+    if (expectedScope && expectedScope !== pairedScope) {
+      throw Object.assign(new Error('双端授权已失效'), { code: 'INBOX_CANCELLED' });
+    }
     // Resume only ordinary input, never reinterpret it as a new command or approval.
     if (resume === 'unread' && currentMode !== 'simulation') {
       throw Object.assign(new Error('会话模式变更，未读写入已暂缓'), { code: 'INBOX_STATE_WRITE' });
@@ -22805,6 +23475,7 @@ async function main() {
       try {
         const transcript = await asr.transcribe(refs.messageId, inboundPromptGuard(key));
         if (transcript?.ok && transcript.text) {
+          if (privateScheduleInput(transcript.text, transcript.text)) return;
           const annotated = ` [语音转写] ${String(transcript.text).slice(0, 300)}`;
           textContent += annotated;
           plainContent += annotated;
@@ -22828,7 +23499,29 @@ async function main() {
     }
     // Reserve owner actions and non-idempotent commands before the first effect.
     if (!resume && (isOwner || plainContent.startsWith('/'))) beforeDispatch?.();
-    if (!resume && await handleBlacklistOwnerCommand(plainContent, { kind, isOwner, key, event })) {
+    // A private approval can never answer an unrelated pending model prompt.
+    if (/^\/(?:确认|confirm)(?:\s|$)/.test(plainContent)) {
+      if (resume || !isOwner || kind !== 'private' || key !== ownerChatKey()) return;
+      const original = Array.isArray(event.message) && event.message.length > 0 &&
+        event.message.every(m => m.type === 'text' && typeof m.data?.text === 'string')
+        ? event.message.map(m => m.data.text).join('').trim() : '';
+      const match = /^\/(?:确认|confirm)[ \t]+(\d{6})$/.exec(original);
+      if (!match || plainContent.trim() !== original) {
+        await sendToQQ(key, '请直接发送 /确认 和 6 位确认码，不要引用、转发或使用语音。');
+        return;
+      }
+      const outcome = await confirmPendingActionByCode(match[1], key);
+      await sendToQQ(key, outcome.ok
+        ? '✅ 已执行：' + (outcome.summary || '完成')
+        : '❌ ' + (outcome.summary ? outcome.summary + ' —— ' : '') + outcome.error);
+      return;
+    }
+    if (pairedScope && (event.quote != null || event.reply != null || event.forward != null ||
+        event.group_id != null || (event.post_type != null && event.post_type !== 'message') ||
+        (event.sender?.user_id != null && String(event.sender.user_id) !== String(cfg.ownerQQ)) ||
+        (event.raw_message != null && event.raw_message !== event.message[0].data.text))) return;
+    if (!pairedScope && !resume && !privateScheduleInput(event.message, plainContent) &&
+        !privateScheduleInput(event.raw_message, '') && await handleBlacklistOwnerCommand(plainContent, { kind, isOwner, key, event })) {
       log(`[blacklist] 主人命令已处理：${plainContent.slice(0, 40)}`);
       return;
     }
@@ -22836,6 +23529,44 @@ async function main() {
 
     // 若该会话有挂起的提问/审批，先当作回答处理（用当前消息自己的文字，不含引用原文）。
     // 审批只有管理员消息会被消费；群友消息不能因为“审批挂起”而被吞掉，应继续走正常处理。
+    // Match the dedicated delegation syntax before a generic model approval.
+    if (!resume && isOwner && kind === 'private' && inbox && STORAGE.inboxEnabled !== false
+        && await ownerCommitments?.handle({ kind, key, event, messageId: refs.messageId, scope: pairedScope })) return;
+    if (privateScheduleInput(event.message, plainContent)) return;
+    // Keep private schedule lookups local when a quoted message, disabled inbox
+    // or unavailable owner service prevents the dedicated handler from answering.
+    if (kind === 'private' && isOwner && slotRequest(plainContent)) return;
+    if (pairedScope) {
+      // Dedicated local commands and private-text guards have first refusal.
+      // Fail closed if the captured page disappeared while resolving the turn.
+      if (inboundSenderBlocked(event) || !inbox || STORAGE.inboxEnabled === false ||
+          key !== ownerChatKey() || ownerCommitments?.workspace?.dialogSyncScope?.() !== pairedScope) return;
+      beforeDispatch?.();
+      const command = plainContent.trim();
+      const blacklist = parseBlacklistCommand(command);
+      if (blacklist?.action === 'list' || blacklist?.qq) {
+        // The legacy unblock parser accepts a numeric prefix even in a question.
+        if (blacklist.action === 'unblock' && !/^(?:解封|解除拉黑|可以理[他她]?了?|恢复理[他她]?)\s*\d{5,12}$/u.test(command)) return;
+        await handleBlacklistOwnerCommand(command, { kind, isOwner, key, event });
+        return;
+      }
+      if (/^(?:发签名|发布签名|更新签名|不发签名|取消签名)$/u.test(command) ||
+          isSignatureAdjustCommand(command, null, { explicitOnly: true }).ok) {
+        await handleSignatureOwnerCommand(command, { kind, isOwner, explicitOnly: true });
+        return;
+      }
+      if (await handleVoiceStyleOwnerCommand(command, { kind, isOwner })) return;
+      if (pairedInnerCommand(command)) {
+        await innerLife?.handleOwnerCommand(command, { kind, isOwner, replyToId: '' });
+        return;
+      }
+      // A pasted code or incomplete approval must not become ordinary dialogue.
+      const compact = command.normalize('NFKC').replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, '');
+      if (compact.startsWith('删说说') || /^(?:\d{6}|[a-f0-9]{12})$/iu.test(compact) ||
+          /^(?:查看|发|发布|发这条|不发|取消|已发|跳过)回复[a-f0-9]{6,}/iu.test(compact)) return;
+      ownerCommitments?.dialogInput?.({ scope: pairedScope, key, kind, event, messageId: refs.messageId });
+      return;
+    }
     const p = pending.get(key);
     if (!resume && p && (p.kind === 'question' || isOwner)) {
       beforeDispatch?.();
@@ -22958,20 +23689,6 @@ async function main() {
         if (kind !== 'private') { await sendToQQ(key, '停止出门命令仅主人私聊可用。'); return; }
         stopOuterWorld('owner-stop');
         await sendToQQ(key, '已停止出门见闻并清空排队任务；下次需要再手动 /出门。');
-        return;
-      }
-      // 高危动作的二次确认。必须在这里拦下：不能让它进入模型上下文，
-      // 否则模型可以自己“确认”自己的高危请求。
-      if (plainContent === '/确认' || plainContent.startsWith('/确认 ') || plainContent === '/confirm' || plainContent.startsWith('/confirm ')) {
-        const code = plainContent.replace(/^\/(?:确认|confirm)\s*/, '').trim();
-        if (!/^\d{6}$/.test(code)) {
-          await sendToQQ(key, '用法：/确认 123456（6 位确认码，10 分钟内有效）');
-          return;
-        }
-        const outcome = await confirmPendingActionByCode(code, key);
-        await sendToQQ(key, outcome.ok
-          ? `✅ 已执行：${outcome.summary || '完成'}`
-          : `❌ ${outcome.summary ? `${outcome.summary} —— ` : ''}${outcome.error}`);
         return;
       }
       // 其余 / 开头内容照常发给 DSH（DSH 的斜杠命令原样执行，如 /model）
@@ -23115,7 +23832,8 @@ async function main() {
       const promptText = `${roleHint ? roleHint + '\n\n' : ''}【群聊上下文】\n${buildContextBlock(key)}\n【当前消息】${currentLine}${mediaHintFor(key, messageRef, mediaList)}\n\n${replyInstruction}`;
       if (isOwner && kind === 'private') {
         log(`社交模式：管理员私聊触发，立即投递 ${key}`);
-        await deliverPrompt(key, promptText, { media: mediaList });
+        const delivery = await deliverPrompt(key, promptText, { media: mediaList });
+        if (delivery?.code === 'PROMPT_QUEUE_FULL') return delivery;
       } else {
         scheduleSocialReply(
           key, promptText,
@@ -23129,25 +23847,24 @@ async function main() {
       return;
     }
 
-    // DSH 重启容错：DSH 不可用时消息入队（不丢），恢复后自动补投
+    // The durable inbox owns its own capacity and replay window.
     if (!dshReady) {
+      let refusal;
       if (parkPrompt) {
         parkPrompt();
+      } else if (promptQueueFull(key)) {
+        refusal = rejectFullPrompt();
       } else {
         // Compatibility when the inbox is explicitly disabled.
-        const items = queued.get(key) ?? [];
-        if (items.length >= QUEUE_MAX) {
-          restoreUnsentWake(key, items.shift()?.wakeAttempt);
-          log('消息队列已满，丢弃最旧消息');
-        }
-        items.push({ policy: promptPolicy(key), promptText, media: mediaList });
-        queued.set(key, items);
+        queueOfflinePrompt(key, { promptText, media: mediaList });
       }
       const now = Date.now();
-      if ((queuedHintAt.get(key) ?? 0) + QUEUE_HINT_COOLDOWN_MS < now) {
-        queuedHintAt.set(key, now);
-        await sendToQQ(key, parkPrompt ? '⏳ 消息已暂存，服务在重放窗口内恢复后会继续处理。' : '⏳ 系统服务重启中，消息已排队，恢复后自动处理。');
+      const hint = queuedHintAt.get(key);
+      if (!hint || hint.full !== !!refusal || hint.at + QUEUE_HINT_COOLDOWN_MS < now) {
+        queuedHintAt.set(key, { at: now, full: !!refusal });
+        await sendToQQ(key, refusal?.error ?? (parkPrompt ? '⏳ 消息已暂存，服务在重放窗口内恢复后会继续处理。' : '⏳ 系统服务重启中，消息已排队，恢复后自动处理。'));
       }
+      if (refusal) return refusal;
       log(`DSH 不可用，消息入队 (${key})`);
       return;
     }
@@ -23226,6 +23943,7 @@ async function main() {
 
   // 回答挂起的提问/审批
   async function handlePendingAnswer(p, answerText, key, isOwner = false) {
+    if (!ownsMapping(key, p.sessionId)) return;
     if (p.kind === 'question') {
       const answers = [];
       for (const q of p.questions) {
@@ -23362,6 +24080,7 @@ async function main() {
   }
 
   async function registerPending(key, entry) {
+    if (!ownsMapping(key, entry.sessionId)) return;
     const existing = pending.get(key);
     if (existing) {
       clearTimeout(existing.timer);
@@ -23425,11 +24144,29 @@ async function main() {
     let failureStreak = 0;
     for (;;) {
       let framesThisStream = 0;
+      let peer, finished = false;
+      const disconnect = () => {
+        if (!peer || peer !== managedPeer) return;
+        managedPeer = null;
+        dshReady = false;
+        if (!dshPolicyIssue || dshPolicyIssue === 'starting') dshPolicyIssue = 'events';
+        if (!dshIssue) dshIssue = 'unknown';
+      };
+      const opened = signal => {
+        if (finished || peer || signal?.aborted !== false) return;
+        peer = managedPeer = signal;
+        signal.addEventListener('abort', disconnect, { once: true });
+        // The existing five-second check verifies settings and presets on
+        // this peer. Opening a socket must not start a second retry loop.
+      };
       try {
         log('连接 DSH 事件流…');
-        for await (const envelope of api.events.mux({})) {
+        const stream = managedWeb ? api.events.mux({}, undefined, opened) : api.events.mux({});
+        for await (const envelope of stream) {
           framesThisStream += 1;
           const frame = envelope.payload;
+          if (historicalSessions?.has(frame.sessionId)
+              && !isCurrentSession(reverse.get(frame.sessionId), frame.sessionId)) continue;
           // 会话快照只用于记账和恢复未结束回合，不能重放已结束的回复或消费新的未读。
           if (frame.type === 'session/snapshot') {
             recordSessionSnapshot(frame.sessionId, frame.snapshot);
@@ -23876,8 +24613,14 @@ async function main() {
         // 就像「连上了、然后又连一次」，完全看不出 DSH 把流关了。
         log(`DSH 事件流已结束（本次收到 ${framesThisStream} 帧）`);
       } catch (error) {
-        log('事件流中断:', error?.message ?? error);
+        if (managedWeb) {
+          dshIssue = dshRequestIssue(error, 'unknown');
+          log('独立 DSH Web 事件流连接失败，等待重试');
+        } else log('事件流中断:', error?.message ?? error);
       } finally {
+        finished = true;
+        peer?.removeEventListener('abort', disconnect);
+        disconnect();
         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
         if (learnerWaiters.size) invalidateSlangLearnerSession();
@@ -23923,6 +24666,7 @@ async function main() {
   const transport = createTransport({
     kind: cfg.transport?.kind || 'snowluma',
     sendWs: async ({ kind, id, text: body }) => {
+      privateRoute.requireRoute(kind, id);
       const escaped = text(escapeCqText(body));
       return kind === 'private'
         ? withTimeout(bot.sendPrivateMessage(Number(id), escaped), SEND_TIMEOUT_MS, `QQ发送 private:${id}`)
@@ -23945,6 +24689,7 @@ async function main() {
       logger: (message) => log(`[outbox] ${message}`),
       // Do not claim rows against the temporary boot mode. In OneBot mode
       // HTTP delivery does not depend on the inbound WebSocket.
+      acceptsKey: privateRoute.acceptsKey,
       isReady: () => inboundModeReady && (transport.kind === 'onebot' || snowlumaHealth.connected === true),
       authorizeShare,
       replyCheckpoints,
@@ -23972,6 +24717,16 @@ async function main() {
         if (!saveRemindersSafe()) reminder.status = 'pending';
       },
       deliver: async (payload, item) => {
+        if (item.kind === 'dev-proposal' || item.dedupeKey?.startsWith('dev-proposal:')) {
+          if (!allowProposalDelivery(path.join(STATE_DIR, 'dev-proposals'), ownerChatKey(), item)) {
+            throw permanent(new Error('提案通知已过期或内容已变化'));
+          }
+        }
+        const privateBody = guardDelegationDelivery(ownerCommitments, item);
+        const projectNotice = projectPaperNotice(payload) && item.kind === 'notice';
+        if (projectNotice && payload.lifeNotice !== 'life-push-paper') {
+          throw permanent(new Error('项目论文通知类型不符'));
+        }
         const reminder = checkReminderDelivery(item, true);
         if (Outbox.isDailyReport(item)) {
           const blocked = dailyReportBlock(item);
@@ -23981,8 +24736,20 @@ async function main() {
           if (!outbox.validLifeNotice(item) || !lifeNoticeAllowed(item.key, payload.lifeNotice)) {
             throw permanent(new Error('生活通知来源、接收人或开关已变化，已拦截投递'));
           }
+          const issuedAt = payload.lifeIssuedAt ?? outbox.findByDedupe(payload.batch + '#0')?.createdAt;
+          const gate = lifeNoticeGate(db, item.key, issuedAt, outbox.now());
+          if (gate === 'expired') throw permanent(new Error('主动通知恢复后，已过日的生活推送不再投递'));
+          if (gate !== 'open') {
+            if (projectNotice) throw permanent(new Error('主动通知暂缓，已跳过当次项目论文'));
+            throw Object.assign(new Error('主动通知已暂停或暂时无法核对'), { holdMs: 60000 });
+          }
+          if (!projectNotice && payload.lifeNotice === 'life-push-paper' && projectPaperPolicy &&
+              !projectPaperPolicy.permitsStandard(item)) {
+            throw permanent(new Error('论文推送授权已变更，已拦截旧通知'));
+          }
           const holdMs = lifeQuietDelay(Date.now()) || (item.dedupeKey.endsWith('#0')
             ? Outbox.lifeNoticeDelay(db, cfg.simulation?.lifeButler?.notify?.maxPerHour, outbox.now(), item.id) : 0);
+          if (projectNotice && holdMs) throw permanent(new Error('每日项目论文已跳过本次静默或超限推送'));
           if (holdMs) throw Object.assign(new Error('生活通知静默或达到小时上限，稍后再试'), { holdMs });
         }
         if (payload.guardId && payload.guardId !== captureSendGuard(item.key).stamp) {
@@ -23993,14 +24760,19 @@ async function main() {
           throw permanent(new Error('目标不在当前模式允许范围内'));
         }
         if (shouldBlockSilentReply(item.key)) {
+          if (projectNotice) throw permanent(new Error('每日项目论文已跳过本次静默推送'));
           const error = new Error('静默模式：发送已暂停，等静默结束再发');
           error.holdMs = 10 * 60 * 1000;
           throw error;
         }
-        const body = String(payload?.text ?? '');
+        const body = projectNotice ? ownerCommitments?.projectPapers?.resolve(item) : String(privateBody ?? payload?.text ?? '');
+        if (projectNotice && (!body || (shouldAuditKey(item.key) && SENSITIVE_RE.test(body)))) {
+          throw permanent(new Error('每日项目论文已失效或内容不允许投递'));
+        }
         if ([...KNOWN_AGENT_TOKENS].some((t) => t && body.includes(t))) {
           throw permanent(new Error('发送内容包含会话令牌，已阻止发送'));
         }
+        if (projectNotice && !projectPaperPolicy?.claim(item)) throw permanent(new Error('每日项目论文未通过投递前复核'));
         if (reminder) Outbox.startReminderAttempt(db, item, reminder, saveRemindersSafe);
         try {
           const result = await transport.sendText({
@@ -24019,14 +24791,157 @@ async function main() {
     });
     // Defer draining until reminder state and cancellation records have loaded.
   }
+  if (jobQueue) {
+    // A pending owner grant belongs to one running connector, even across
+    // a stop/start with identical configuration. No secret leaves this scope.
+    let buildSource;
+    function buildAccess() {
+      const life = lifeButlerInstance;
+      const current = lifeConfig();
+      const module = life?.config?.modules?.github;
+      const adapter = life?.adapters?.find(a => a.id === 'github' && a.enabled === true);
+      const reset = () => { buildSource = undefined; return null; };
+      if (!life?.started || typeof life.readBuildEvidence !== 'function' || !adapter ||
+          current?.enabled !== true || current.modules?.github?.enabled !== true ||
+          life.config?.enabled !== true || life.ownerKey !== String(cfg.ownerQQ ?? '') ||
+          module?.enabled !== true || !Array.isArray(module.repos) || !module.repos.length) return reset();
+      try {
+        const { signature, token } = lifeConfigSnapshot({ forBuild: true });
+        if (token === null || !signature || signature !== lifeButlerSignature || (module.token || '') !== token ||
+            (adapter.config?.token || '') !== token) return reset();
+        if (buildSource?.life !== life || buildSource.signature !== signature) {
+          buildSource = { life, signature, binding: crypto.randomBytes(32).toString('hex') };
+        }
+      } catch { return reset(); }
+      const { binding } = buildSource;
+      return {
+        binding, repos: [...module.repos],
+        query({ repo, since, before, check }) {
+          const valid = () => typeof check === 'function' && check() === true && buildAccess()?.binding === binding;
+          if (!valid()) return { state: 'denied' };
+          return life.readBuildEvidence({ repo, since, before, check: valid });
+        },
+      };
+    }
+    projectPaperPolicy = createProjectPaperPolicy({
+      cfg, db, outbox, instance: () => lifeButlerInstance,
+      settings: () => lifeConfig(),
+      available: key => !!(stateWritable && conversationWritable && inbox && STORAGE.inboxEnabled !== false && inboundModeReady && storageReady
+          && currentMode === 'simulation' && isSessionAllowedInCurrentMode(key)),
+    });
+    ownerCommitments = bindOwnerCommitments({
+      repositoryRefresh: process.env.WHALE_PUBLIC_REPOSITORY_ONCE === '1' ? {
+        read: createPublicRepositoryReader(),
+        enabled: () => process.env.WHALE_PUBLIC_REPOSITORY_ONCE === '1' && holdsExitLock(),
+      } : null,
+      persona: () => currentRoleName() === '小鲸鱼' ? '小鲸鱼' :
+        [currentRoleName() || '小鲸鱼', currentMode === 'simulation' ? currentSimulationRoleHint() : currentRoleHint()].filter(Boolean).join('\n'),
+      readPagePreview,
+      projectPaperPolicy,
+      buildAccess,
+      documentLibrary: process.env.WHALE_DOCUMENTS_FILE ? createDocumentLibrary({
+        root: ROOT, stateDir: STATE_DIR, manifest: process.env.WHALE_DOCUMENTS_FILE,
+      }) : null,
+      memoryOptions: { stateDir: STATE_DIR, keyFile: process.env.WHALE_MEMORY_KEY_FILE, mailKeyFile: process.env.WHALE_MAIL_KEY_FILE },
+      mailOptions: { stateDir: STATE_DIR, keyFile: process.env.WHALE_MAIL_KEY_FILE },
+      cfg, db, jobs: jobQueue, outbox, quietHours: nightQuietConfig(), quietDelay: reminderQuietDeferMs, notificationSource,
+      github: (challenge, selection) => {
+        const life = lifeButlerInstance;
+        const current = lifeConfig();
+        if (!life?.started || current?.enabled !== true || life.config?.enabled !== true ||
+            current.modules?.github?.enabled !== true || life.ownerKey !== String(cfg.ownerQQ ?? '') ||
+            !life.adapters?.some(a => a.id === 'github' && a.enabled)) {
+          life?.pipeline?.githubOverview?.(null);
+          if (challenge && (current?.enabled !== true || current.modules?.github?.enabled !== true)) return { revoked: true };
+          return null;
+        }
+        return life.pipeline.githubOverview(lifeConfigSnapshot().config.modules.github, challenge, selection);
+      },
+      papers: () => {
+        const life = lifeButlerInstance;
+        const config = lifeConfig();
+        const source = config?.modules?.paper;
+        if (!life?.started || config?.enabled !== true || life.config?.enabled !== true ||
+            life.ownerKey !== String(cfg.ownerQQ ?? '') || source?.enabled !== true ||
+            !life.adapters?.some(a => a.id === 'paper' && a.enabled === true)) {
+          life?.pipeline?.paperSelection?.(null);
+          return null;
+        }
+        // Pass the live module so a changed source also invalidates the old
+        // selection. Restoring a setting must not resurrect a stale list.
+        return life.pipeline.paperSelection(source);
+      },
+      calendar: () => {
+        const life = lifeButlerInstance;
+        const config = lifeConfig();
+        if (!life?.started || config?.enabled !== true || life.config?.enabled !== true ||
+            life.ownerKey !== String(cfg.ownerQQ ?? '') || !life.adapters?.some(a => a.id === 'calendar-ics' && a.enabled)) {
+          life?.pipeline?.revokeCalendar?.();
+          return null;
+        }
+        const adapter = lifeAdapterConfig()?.['calendar-ics'];
+        const module = config.modules?.calendarMorning;
+        if (adapter?.enabled !== true && module?.enabled !== true) {
+          life.pipeline.revokeCalendar?.();
+          return null;
+        }
+        const source = module?.enabled === true && module.url ? module.url : adapter?.url;
+        return life.pipeline.calendarBusy(source, { adapter, module });
+      },
+      workspaceApps: {
+        writer: configWriter, life: () => lifeButlerInstance, resync: resyncFeatureSchedules,
+        available: key => !!(inbox && STORAGE.inboxEnabled !== false && inboundModeReady && storageReady
+          && currentMode === 'simulation' && isSessionAllowedInCurrentMode(key)),
+      },
+      workspaceWritable: () => stateWritable && conversationWritable && reminderStoreWritable,
+      initialPolicyPending: key => !!(!inboundModeReady && !dshReady && appliedProbe === 0 &&
+        dshPolicyIssue === 'starting' && inbox && STORAGE.inboxEnabled !== false &&
+        storageReady && remindersEnabled() && reminderAllowed(key) && isSessionAllowedInCurrentMode(key)),
+      available: key => !!(inbox && STORAGE.inboxEnabled !== false && inboundModeReady && storageReady
+        && currentMode === 'simulation' && remindersEnabled() && reminderAllowed(key) && isSessionAllowedInCurrentMode(key)),
+    });
+  }
 
   // ── 入站：先落盘 + 去重，再处理 ────────────────────────────────────────────
   // 同一条消息在 SnowLuma 重连/补发时可能来两次；processed 过的直接忽略，
   // 未处理事件在重放窗口内按原始记录恢复，已开始投递但结果不明的事件留待核对。
+  // A temporary group session is not a friend chat. Reject inconsistent
+  // owner metadata before journalling, reserving a command or invoking a
+  // handler, including when an older row is replayed.
+  function conflictingOwnerRoute(kind, id, event) {
+    if (kind !== 'private' || String(id) !== String(cfg.ownerQQ)) return false;
+    if ((event.sub_type != null && !['friend', 'normal'].includes(event.sub_type)) ||
+        (event.message_type != null && event.message_type !== 'private') ||
+        event.group_id != null || (event.sender?.user_id != null && String(event.sender.user_id) !== String(id)) ||
+        (event.user_id != null && String(event.user_id) !== String(id))) return true;
+    if (event.msg_id == null || event.message_id == null) return false;
+    const { messageId } = inboundMessageRefs(event);
+    return !messageId || [event.message_id, event.msg_id].some(value =>
+      (typeof value !== 'string' && !Number.isSafeInteger(value)) || String(value) !== messageId);
+  }
   function recordInbound(kind, id, event) {
+    if (conflictingOwnerRoute(kind, id, event)) return { blocked: true };
     // Apply the active block list before storage, including the transient
     // backlog used when the upstream mode has not been confirmed.
-    if (inboundSenderBlocked(event)) return { blocked: true };
+    if (inboundSenderBlocked(event) || Object.hasOwn(event, 'pairedInbox')) return { blocked: true };
+    // Memory questions and drafts never enter the event journal, retry buffer or agent history.
+    // Even an unavailable grant or a failed capture must not fall through.
+    if (memoryQuestionInput(event) || memoryDraftInput(event)) {
+      if (kind === 'private' && String(id) === String(cfg.ownerQQ) && privateRoute.acceptsEvent(event) &&
+          inbox && STORAGE.inboxEnabled !== false && storageReady && ownerCommitments) {
+        try {
+          const key = convKey(kind, id);
+          const { messageId } = inboundMessageRefs(event);
+          // A pending policy or a backlog can only reserve an opaque receipt.
+          // Never let it displace an earlier buffered delivery of the same id.
+          if (messageId && !inboundWriteBacklog.has(key + ':msg:' + messageId)) {
+            ownerCommitments.captureMemoryQuestion({ kind, key, event, messageId,
+              reserveOnly: !inboundModeReady || !!inboundWriteBacklog.size });
+          }
+        } catch { /* fail closed without logging text */ }
+      }
+      return { blocked: true };
+    }
     const durable = !!inbox && STORAGE.inboxEnabled !== false;
     if (!durable && inboundModeReady && !inboundWriteBacklog.size) return null;
     const dedupeKey = inboundDedupeKey(kind, id, event);
@@ -24036,13 +24951,32 @@ async function main() {
     const key = convKey(kind, id);
     const behind = inboundWriteBacklog.size && !persistEarlierInbound(key, durable);
     if (!durable && inboundModeReady && !behind) return null;
+    let protectedTurn = null;
+    try {
+      const scope = pairedInboundScope(kind, event);
+      const ownerPrivate = kind === 'private' && String(id) === String(cfg.ownerQQ);
+      if (scope) protectedTurn = sealPairedInbound(scope, event);
+      else if (pairingInput(event, ownerPrivate)) {
+        if (!ownerPrivate) return { blocked: true };
+        // A pending approval has no shared page yet. Its code is process-local.
+        protectedTurn = sealPairedInbound(pairingInbox, event);
+        protectedTurn.pairedInbox = 'approval.' + protectedTurn.pairedInbox;
+      }
+    } catch {
+      inboundDropped++;
+      log('双端消息无法保护，未执行');
+      return { blocked: true };
+    }
     const entry = {
       key, kind,
       messageId: inboundMessageRefs(event).messageId ?? '',
-      seq: event?.message_seq ?? null, payload: event, dedupeKey, createdAt: inbox?.now() ?? Date.now()
+      seq: event?.message_seq ?? null, payload: protectedTurn ?? event, dedupeKey, createdAt: inbox?.now() ?? Date.now()
     };
     if (durable && !behind) {
-      try { return inbox.record(entry); } catch {}
+      try {
+        const saved = inbox.record(entry);
+        return protectedTurn && !saved.duplicate ? { ...saved, protectedTurn } : saved;
+      } catch {}
     }
     // Keep disabled storage memory-only. A failed durable write must instead
     // be retried in SQLite before executing any command.
@@ -24059,6 +24993,61 @@ async function main() {
       scheduleInboxRetry();
     }
     return { waiting: true };
+  }
+
+  // A gateway reconnect can redeliver a private turn after the page is gone.
+  // Keep only routing metadata and authenticated ciphertext in the journal and
+  // write backlog. Keys follow the actual grant object, never a restored id.
+  const pairedInboxKeys = new WeakMap();
+  const pairingInbox = Object.freeze({});
+  function pairingInput(event, ownerPrivate) {
+    // Even malformed or nested memory codes must not be journaled in plaintext.
+    if (memoryAccessCommand(event, inboundMessageRefs(event).messageId)) return true;
+    // Keep preference challenges and queries out of plaintext events even
+    // before a desktop page has been paired. The key dies with this process.
+    if (ownerPrivate && preferenceJournalInput(event)) return true;
+    const segments = Array.isArray(event.message) ? event.message.map(m =>
+      m?.type === 'text' || m?.type === 'markdown' ? m.data?.text ?? m.data?.content : '').join('') : event.message;
+    // Match the owner's command guard even for malformed pastes. This copy
+    // is only for protecting the journal; consent always sees the raw event.
+    return [segments, event.raw_message].some(text => {
+      if (typeof text !== 'string') return false;
+      const compact = text.normalize('NFKC').replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{P}\p{S}]/gu, '');
+      return /授权(?:对话双端|双端对话)/u.test(compact) || (ownerPrivate && compact.includes('授权对话'));
+    });
+  }
+  function pairedInboundScope(kind, event) {
+    return kind === 'private' && String(event.user_id) === String(cfg.ownerQQ) &&
+      event.message_type === 'private' && !event.group_id && Array.isArray(event.message) &&
+      event.message.length === 1 && event.message[0]?.type === 'text' &&
+      typeof event.message[0].data?.text === 'string' && !event.message[0].data.text.trimStart().startsWith('/') &&
+      ownerCommitments?.workspace?.dialogSyncScope?.();
+  }
+  function pairedHeader(event) {
+    const { messageId, gatewaySeq } = inboundMessageRefs(event);
+    return { message_type: 'private', user_id: event.user_id, message_id: messageId, message_seq: gatewaySeq };
+  }
+  function sealPairedInbound(scope, event) {
+    if (!pairedInboxKeys.has(scope)) pairedInboxKeys.set(scope, crypto.randomBytes(32));
+    const nonce = crypto.randomBytes(12);
+    const header = pairedHeader(event);
+    const cipher = crypto.createCipheriv('aes-256-gcm', pairedInboxKeys.get(scope), nonce);
+    cipher.setAAD(Buffer.from(JSON.stringify(header)));
+    const body = Buffer.concat([cipher.update(JSON.stringify(event)), cipher.final()]);
+    return { ...header, pairedInbox: Buffer.concat([nonce, cipher.getAuthTag(), body]).toString('base64') };
+  }
+  function openPairedInbound(scope, envelope) {
+    const secret = pairedInboxKeys.get(scope);
+    if (!secret || typeof envelope.pairedInbox !== 'string') return null;
+    try {
+      const data = Buffer.from(envelope.pairedInbox, 'base64');
+      if (data.length <= 28) return null;
+      const decipher = crypto.createDecipheriv('aes-256-gcm', secret, data.subarray(0, 12));
+      decipher.setAAD(Buffer.from(JSON.stringify(pairedHeader(envelope))));
+      decipher.setAuthTag(data.subarray(12, 28));
+      const restored = JSON.parse(Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString());
+      return JSON.stringify(pairedHeader(restored)) === JSON.stringify(pairedHeader(envelope)) ? restored : null;
+    } catch { return null; }
   }
 
   const inboundInflight = new Set();
@@ -24173,6 +25162,10 @@ async function main() {
   function prepareConversationReset(keys = null, resetPause = false) {
     const selected = keys === null ? null : new Set(keys);
     const targets = selected ? [...selected] : null;
+    if (privateRoute.enabled && (!targets || targets.some(key => !isSessionAllowedInCurrentMode(key)
+        || (state.sessions[key] && !ownsMapping(key, state.sessions[key]))))) {
+      return { ok: false, statusCode: 409, error: '固定私聊模式仅允许重置本实例已核实的主人会话' };
+    }
     for (const target of pendingOutbound.values()) {
       if (target && (!selected || selected.has(target))) {
         return { ok: false, statusCode: 409, error: '有聊天消息正在投递，未执行重置，请稍后重试' };
@@ -24211,10 +25204,10 @@ async function main() {
     return null;
   }
 
-  function inboundPromptGuard(key, bindSession = !!state.sessions[key]) {
+  function inboundPromptGuard(key, bindSession = !!activeSessionId(key)) {
     // Bind an existing conversation, but allow the first queued prompt to
     // establish a session for its siblings when there was no mapping yet.
-    const scope = [key, sessionPolicy(key), cfg.ownerQQ ?? null, bindSession ? state.sessions[key] : null];
+    const scope = [key, sessionPolicy(key), cfg.ownerQQ ?? null, bindSession ? activeSessionId(key) : null];
     const generation = state.deliveryEpochs?.[key] ?? state.deliveryEpochs?.['*'];
     if (generation) scope.push(generation);
     return (bindSession ? 'session:' : 'policy:') + crypto.createHash('sha256').update(JSON.stringify(scope)).digest('hex');
@@ -24232,6 +25225,7 @@ async function main() {
   }
 
   async function processInbound(kind, id, event, record, replay = false) {
+    if (!privateRoute.acceptsKey(kind + ':' + id) || !privateRoute.acceptsEvent(event)) return;
     if (record?.blocked || record?.waiting || record?.processed) return;
     const rowId = inbox && record?.id;
     // The boot default is chat until DSH has supplied the mode and preset policy.
@@ -24243,7 +25237,9 @@ async function main() {
     if (inboundInflight.has(inflightKey)) return;
     inboundInflight.add(inflightKey);
     if (rowId) inbox.active.add(rowId);
-    let dispatched = false, parked = false, resume = null;
+    let dispatched = false, parked = false, resume = null, expectedScope = null;
+    let receivedAt = record?.createdAt;
+    if (record?.protectedTurn) event = record.protectedTurn;
     let guard = null;
     const key = convKey(kind, id);
     const validGuard = stamp => stamp === inboundPromptGuard(key, stamp.startsWith('session:'))
@@ -24261,6 +25257,9 @@ async function main() {
       if (!inboundModeReady) throw new Error('等待会话策略确认');
       // Quote lookups and transcription can await across a session or policy change.
       if (!validGuard(guard)) throw Object.assign(new Error('消息所属会话或策略已变化'), { code: 'INBOX_CANCELLED' });
+      if (expectedScope && expectedScope !== ownerCommitments?.workspace?.dialogSyncScope?.()) {
+        throw Object.assign(new Error('双端授权已失效'), { code: 'INBOX_CANCELLED' });
+      }
       if (!rowId || dispatched) return;
       if (!inbox.beginDispatch(rowId)) throw new Error('入站事件已被处理或状态变化');
       dispatched = true;
@@ -24277,6 +25276,14 @@ async function main() {
           return;
         }
         event = row.payload;
+        receivedAt = row.createdAt;
+        // A sequence-only event can acquire a QQ id on reconnect. When an
+        // original id exists it must still belong to this exact journal row.
+        if (event?.pairedInbox != null && event.message_id != null &&
+            String(event.message_id) !== String(row.messageId)) {
+          inbox.markProcessed(rowId, { error: 'inbox:uncertain' });
+          return;
+        }
         if (row.error?.startsWith('inbox:unread:')) {
           if (!validGuard(row.error.slice('inbox:unread:'.length))) {
             inbox.markProcessed(rowId, { error: 'inbox:cancelled' });
@@ -24308,16 +25315,35 @@ async function main() {
           resume = 'prompt';
         }
       }
+      if (Object.hasOwn(event, 'pairedInbox')) {
+        if (!resume && kind === 'private' && String(id) === String(cfg.ownerQQ)) {
+          expectedScope = ownerCommitments?.workspace?.dialogSyncScope?.();
+        }
+        const approval = !resume && kind === 'private' && String(id) === String(cfg.ownerQQ) &&
+          typeof event.pairedInbox === 'string' && event.pairedInbox.startsWith('approval.');
+        const original = approval
+          ? openPairedInbound(pairingInbox, { ...event, pairedInbox: event.pairedInbox.slice('approval.'.length) })
+          : openPairedInbound(expectedScope, event);
+        if (!original || !privateRoute.acceptsEvent(original) || String(original.user_id) !== String(id)) {
+          if (rowId) inbox.markProcessed(rowId, { error: 'inbox:cancelled' });
+          return;
+        }
+        event = original;
+      }
       const parkPrompt = rowId ? ({ onlyBehind = false } = {}) => {
         if (onlyBehind && !waitingForEarlier()) return false;
         if (!validGuard(guard)) throw Object.assign(new Error('消息所属会话或策略已变化'), { code: 'INBOX_CANCELLED' });
-        if (!inbox.parkPrompt(rowId, inboundPromptGuard(convKey(kind, id)))) throw Error('入站队列未保存');
+        const stamp = inboundPromptGuard(key);
+        if (!inbox.parkPrompt(rowId, stamp)) throw Error('入站队列未保存');
+        if (privateSession?.key === key && stamp.startsWith('session:')) {
+          privateSession.parked.set(rowId, { guard: stamp, at: receivedAt ?? inbox.now() });
+        }
         parked = true;
         scheduleInboxRetry();
         return true;
       } : null;
       try {
-        const outcome = await handleIncoming(kind, id, event, cfg, beforeDispatch, resume, parkPrompt);
+        const outcome = await handleIncoming(kind, id, event, cfg, beforeDispatch, resume, parkPrompt, expectedScope);
         if (rowId && outcome?.rejected) {
           inbox.markProcessed(rowId, { error: 'inbox:rejected' });
           return;
@@ -24379,6 +25405,7 @@ async function main() {
   }
 
   bot.onPrivateMessage(async (event) => {
+    if (!privateRoute.acceptsEvent(event)) return;
     // 统一按字符串比较：网关可能把 id 序列化成 number/string 混用，
     // 用 `===` 漏掉自己发的消息会进入正常处理（simulation 下 AI 会回答自己 / chat 下可能回复循环）。
     if (String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
@@ -24386,12 +25413,14 @@ async function main() {
     await processInbound('private', event.user_id, event, record);
   });
   bot.onGroupMessage(async (event) => {
+    if (privateRoute.enabled) return;
     if (String(event?.sender?.user_id ?? '') === String(event?.self_id ?? '')
       || String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
     const record = recordInbound('group', event?.group_id, event);
     await processInbound('group', event.group_id, event, record);
   });
   bot.onNotice('notify', async (event) => {
+    if (privateRoute.enabled) return;
     try { await handlePokeNotice(event); } catch (error) { log('处理拍一拍事件出错:', error?.message ?? error); }
   });
 
@@ -24743,7 +25772,7 @@ async function main() {
     attachSupervisor({
       instance: supervisorInstance,
       dir: STATE_DIR, log, guarded: process.env.QQ_BRIDGE_GUARDED === '1',
-      status: supervisorStatus,
+      status: () => taskSupervisorStatus(STATE_DIR, holdsExitLock),
       prepareRestart: prepareGuardedRestart,
       shutdown: () => process.exit(0) // releaseLock is registered on exit
     });

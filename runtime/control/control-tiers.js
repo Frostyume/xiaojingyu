@@ -8,6 +8,7 @@
 //     所以高危动作永远不能走这条路径。
 //   · 待确认动作由桥接自己记账，模型拿到的确认码在没有主人 /确认 之前一律不可用。
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { atomicWriteJson, readJsonSafe } from '../kernel/state-file.js';
 
 export const CONTROL_TIERS_DEFAULTS = Object.freeze({
@@ -219,4 +220,102 @@ export function pendingActionsLoad(file, read = readJsonSafe) {
 export function pendingActionsSave(file, list, write = atomicWriteJson) {
   const safe = (Array.isArray(list) ? list : []).map((p) => ({ ...p }));
   write(file, safe);
+}
+
+// Keep the old array format, but never treat a stored "approved" row as
+// permission to execute. A grant exists only for one in-process replay,
+// after the owner decision has been recorded and read back as consumed.
+export function createOwnerActionJournal({ file, write = atomicWriteJson, now = Date.now }) {
+  let cached, baseline, expected;
+  const grants = new Map();
+  const reject = () => { throw new Error('主人确认记录不可用'); };
+
+  function snapshot() {
+    let st;
+    try { st = fs.lstatSync(file); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    if (!st.isFile() || st.nlink !== 1) reject();
+    const raw = fs.readFileSync(file, 'utf8');
+    const rows = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!Array.isArray(rows) || rows.some(r => !r || typeof r !== 'object' || Array.isArray(r))) reject();
+    return { raw, rows };
+  }
+  function live(rows) {
+    const at = now();
+    return rows.filter(row => Number.isSafeInteger(row.expiresAt) && row.expiresAt > at);
+  }
+  function list() {
+    if (cached) return cached;
+    try {
+      baseline = snapshot();
+      cached = live(baseline?.rows || []);
+      expected = JSON.stringify(cached);
+      return cached;
+    } catch { return []; }
+  }
+  function check() {
+    if (!cached || expected !== JSON.stringify(cached) || snapshot()?.raw !== baseline?.raw) reject();
+  }
+  function reusable(route, body, revision) {
+    const argsHash = hashActionArgs(body);
+    const rows = live(list());
+    const match = rows.find(r => r.status === 'pending' && r.route === route && r.argsHash === argsHash && r.revision === revision);
+    if (!match || match.argsHash !== hashActionArgs(match.body)) return null;
+    try { check(); } catch { return null; }
+    return match;
+  }
+  function commit(next) {
+    if (!cached) return false;
+    try {
+      check();
+      write(file, next, { beforeReplace: check });
+      const verified = snapshot();
+      if (!verified || JSON.stringify(verified.rows) !== JSON.stringify(next)) reject();
+      baseline = verified;
+      cached = verified.rows;
+      expected = JSON.stringify(cached);
+      return true;
+    } catch {
+      // A writer can fail after replacing the file. Reload before any retry.
+      cached = baseline = undefined;
+      return false;
+    }
+  }
+  function insert(record) {
+    const rows = live(list());
+    if (!cached || rows.some(r => r.id === record.id || r.code === record.code)) return false;
+    return commit([...rows, record]);
+  }
+  function claim(record, ownerKey) {
+    const at = now();
+    const rows = live(list());
+    if (!ownerKey || !rows.includes(record) || record.status !== 'pending' ||
+        !Number.isSafeInteger(record.createdAt) || at < record.createdAt ||
+        record.expiresAt > record.createdAt + PENDING_ACTION_TTL_MS ||
+        rows.filter(r => r.code === record.code || r.id === record.id).length !== 1 ||
+        !/^\d{6}$/.test(record.code) || !/^[a-f0-9]{18}$/.test(record.id) ||
+        String(record.body?.key ?? '').trim() !== ownerKey ||
+        !isHighRiskOwnerAction(record.route, record.body) ||
+        record.argsHash !== hashActionArgs(record.body)) return null;
+    const { id, code, route, argsHash, createdAt, expiresAt } = record;
+    const spent = { id, code, route, argsHash, createdAt, expiresAt, status: 'used', updatedAt: at };
+    if (!commit(rows.map(r => r === record ? spent : r)) || now() >= expiresAt) return null;
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const grant = { id, ownerKey, route, argsHash, revision: record.revision, at, expiresAt, admitted: false };
+    grants.set(ticket, grant);
+    return {
+      ticket,
+      get admitted() { return grant.admitted; },
+      close() { grants.delete(ticket); },
+    };
+  }
+  function admit(ticket, ownerKey, route, body) {
+    const grant = grants.get(ticket);
+    if (!grant || grant.ownerKey !== ownerKey || grant.route !== route ||
+        grant.argsHash !== hashActionArgs(body) || now() < grant.at || now() >= grant.expiresAt) return null;
+    grants.delete(ticket);
+    grant.admitted = true;
+    return { pendingId: grant.id, revision: grant.revision, at: grant.at, expiresAt: grant.expiresAt };
+  }
+  return { list, reusable, insert, claim, admit };
 }

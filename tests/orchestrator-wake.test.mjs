@@ -88,3 +88,28 @@ test('clear 与空目录读取安全', () => {
   assert.equal(readWake(dir), null);
   clearWake(dir);
 });
+
+test('复核入箱按凭据幂等，损坏时保留现场，普通执行队列不接收复核凭据', () => {
+  const { dir, base } = sandbox();
+  const event = { taskId: 'task_a', target: 'coordinator', reviewKey: 'dev-proposal:' + 'a'.repeat(64), reason: 'result:failed' };
+  try {
+    assert.throws(() => requestWake(dir, { ...event, target: 'executor' }));
+    assert.throws(() => requestWake(dir, { ...event, reason: 'not-review' }));
+    assert.throws(() => requestWake(dir, { ...event, reviewKey: 'bad-key' }));
+    const initial = requestWake(dir, { ...event, now: 100 });
+    assert.deepEqual(requestWake(dir, { ...event, now: 200 }), initial);
+    assert.equal(readCoordinatorInbox(dir)[0].times, 1);
+    const latest = requestWake(dir, { ...event, reviewKey: 'dev-proposal:' + 'b'.repeat(64), now: 300 });
+    assert.equal(latest.items[0].times, 2);
+    assert.equal(latest.items[0].lastAt, 300);
+    const file = coordinatorInboxFile(dir);
+    for (const text of ['[', '{"items":null}', '{"items":[{}]}']) {
+      fs.writeFileSync(file, text);
+      assert.throws(() => requestWake(dir, event));
+      assert.equal(fs.readFileSync(file, 'utf8'), text);
+    }
+    assert.equal(readWake(dir), null);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

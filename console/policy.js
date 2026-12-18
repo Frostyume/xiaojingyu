@@ -31,7 +31,9 @@ export const ADMIN_ONLY_SIM_PATHS = new Set([
   '/api/outer-world/status',
   '/api/outer-world/notes',
   '/api/outer-world/run',
-  '/api/outer-world/stop'
+  '/api/outer-world/stop',
+  '/api/stickers/pending',
+  '/api/esports/broadcasts'
 ]);
 
 /** 实时状态页的静态外壳（不含数据，允许未带令牌先加载）。 */

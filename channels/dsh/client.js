@@ -14,6 +14,7 @@ import path from 'node:path';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import YAML from 'js-yaml';
 import { AbstractApiClient } from '@deepseek-ai/dsh-host-apiproxy/client';
+import { ManagedWeb, managedOrigin } from './managed-web.js';
 
 /** DSH home：凭据文件与（历史）启动日志都在这里。 */
 export function resolveDshHome() {
@@ -34,6 +35,7 @@ export function resolveDshHome() {
  * DSH_HOME/guard/logs（guard 时代的历史日志，按时间从新到旧）。
  */
 export function discoverDshLaunchToken() {
+  if (process.env.WHALE_MANAGED_WEB === '1') return '';
   const fromEnv = process.env.DSH_LAUNCH_TOKEN;
   if (typeof fromEnv === 'string' && /^[A-Za-z0-9_-]{16,}$/.test(fromEnv)) return fromEnv;
   const home = resolveDshHome();
@@ -95,6 +97,7 @@ const base64url = (buffer) => Buffer.from(buffer).toString('base64')
  * @returns 32 字节密钥；文件缺失/被占用/结构不符时返回 null（调用方回退）。
  */
 export function readBrowserSessionSecret() {
+  if (process.env.WHALE_MANAGED_WEB === '1') return null;
   try {
     const doc = YAML.load(fs.readFileSync(path.join(resolveDshHome(), '.credentials.yaml'), 'utf8'));
     const record = doc?.records?.[BROWSER_SESSION_KEY];
@@ -117,6 +120,7 @@ export function readBrowserSessionSecret() {
  * @returns 可直接放进 Cookie 头的 `name=value` 串。
  */
 export function mintBrowserSessionCookie(baseUrl, secret, { lifetimeMs = MINTED_COOKIE_LIFETIME_MS } = {}) {
+  if (process.env.WHALE_MANAGED_WEB === '1') throw new Error('独立 DSH Web 仅接受正式 API 登录');
   const authority = new URL(String(baseUrl)).host;
   if (!authority) throw new Error('DSH baseUrl has no authority');
   const issuedAt = Date.now();
@@ -300,6 +304,12 @@ function waitWithSignal(promise, signal) {
 export class NodeApiClient extends AbstractApiClient {
   constructor(baseUrl, timeoutMs, auth) {
     super(timeoutMs);
+    const managed = auth?.managedWeb || process.env.WHALE_MANAGED_WEB === '1';
+    if (managed) {
+      this._managed = new ManagedWeb(managed, () => this.invalidateAuth());
+      baseUrl = managedOrigin;
+      auth = {};
+    }
     this.baseUrl = String(baseUrl ?? 'http://127.0.0.1:3080').replace(/\/+$/, '');
     this.auth = auth ?? {};
     this.launchToken = this.auth.token || '';
@@ -342,12 +352,18 @@ export class NodeApiClient extends AbstractApiClient {
     // 而 WS 抖动/DSH 重启都会走到那里——那是常态事件，不是「铸造的 Cookie 无效」的证据。
     // 策略切换只在 _doFetchWithAuth 真正收到 401 时决定。
     this._strategy = null;
+    if (this._managed) {
+      this._managedLifetime?.abort();
+      this._managedSocket?.close();
+      return;
+    }
     const discovered = discoverDshLaunchToken();
     if (discovered) this.launchToken = discovered;
   }
 
   /** 持久化签名密钥（惰性探测 + 记忆）。 */
   browserSessionSecret() {
+    if (this._managed) return null;
     if (this._secret === undefined) this._secret = readBrowserSessionSecret();
     return this._secret;
   }
@@ -357,7 +373,17 @@ export class NodeApiClient extends AbstractApiClient {
    * 两者都没有时请求按匿名发出——由服务端回 401，而不是在客户端提前抛错。
    */
   hasAuth() {
-    return Boolean(this.launchToken) || this.browserSessionSecret() !== null;
+    return Boolean(this._managed || this.launchToken) || this.browserSessionSecret() !== null;
+  }
+
+  childLifetime() {
+    return this._managed?.childLifetime() ?? null;
+  }
+
+  async closeManagedWeb() {
+    if (!this._managed) return;
+    this.invalidateAuth();
+    await this._managed.close();
   }
 
   /**
@@ -382,6 +408,20 @@ export class NodeApiClient extends AbstractApiClient {
 
   async ensureAuth(signal) {
     signal?.throwIfAborted();
+    if (this._managed) {
+      if (this.cookie) return this.cookie;
+      if (!this.cookiePromise) {
+        const epoch = this._authEpoch;
+        const pending = this.cookiePromise = this._managed.connect().then(cookie => {
+          if (epoch !== this._authEpoch) throw new Error('独立 DSH Web 登录已更换');
+          this.cookie = cookie;
+          return cookie;
+        });
+        const clear = () => { if (this.cookiePromise === pending) this.cookiePromise = null; };
+        pending.then(clear, clear);
+      }
+      return waitWithSignal(this.cookiePromise, signal);
+    }
     // 铸造来的 Cookie 到期前主动重铸：铸造是纯本地 HMAC、没有网络往返，
     // 比「用到 401 再重试」便宜，也不会在重试窗口里丢掉一次 RPC。
     if (this.cookie && this._strategy !== 'minted') return this.cookie;
@@ -422,7 +462,7 @@ export class NodeApiClient extends AbstractApiClient {
       const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) });
       const setCookie = res.headers.get('set-cookie');
       await res.body?.cancel();
-      if (!setCookie) throw new Error(`DSH token exchange failed: HTTP ${res.status}`);
+      if (!setCookie) throw Object.assign(new Error(`DSH token exchange failed: HTTP ${res.status}`), { status: res.status });
       if (epoch !== this._authEpoch) throw new Error('DSH auth session invalidated during token exchange');
       this.cookie = setCookie.split(';')[0];
       this._strategy = 'token';
@@ -438,7 +478,14 @@ export class NodeApiClient extends AbstractApiClient {
   }
 
   async doFetch(input, init) {
-    return this._doFetchWithAuth(input, init, false);
+    const response = await this._doFetchWithAuth(input, init, false);
+    // postJson discards the numeric status on transport errors. Preserve it
+    // only for the two readiness RPCs after the existing auth retry finishes.
+    if (!response.ok && init?.method === 'POST' &&
+        ['/api/settings/describe', '/api/agentPresets/list'].includes(input?.pathname)) {
+      throw Object.assign(new Error(`transport failure for ${input.pathname}: HTTP ${response.status}`), { status: response.status });
+    }
+    return response;
   }
 
   /**
@@ -525,11 +572,14 @@ export class NodeApiClient extends AbstractApiClient {
       // 一元 RPC 失败（旧 DSH 不认这个 endpoint / 网关拒绝）时回退，不把异常当结论。
       void error;
     }
+    // A second socket would violate the API Peer's single-mux contract.
+    if (this._managed) throw new Error('无法核实独立 DSH Web 待处理队列');
     return this._readSessionQueueViaControl(sessionId, signal);
   }
 
   /** 回退路径：全宿主 `session/control` 流的开场 baseline。 */
   async _readSessionQueueViaControl(sessionId, signal) {
+    if (this._managed) throw new Error('独立 DSH Web 只接受单一控制连接');
     signal?.throwIfAborted();
     const url = new URL('/api/remote.mux', this.baseUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -578,6 +628,22 @@ export class NodeApiClient extends AbstractApiClient {
     const authEpoch = this._authEpoch;
     init?.signal?.throwIfAborted();
     const headers = new Headers(init?.headers);
+    if (this._managed) {
+      input = new URL(input);
+      if (input.origin !== managedOrigin || input.username || input.password ||
+          !input.pathname?.startsWith('/api/') || input.search || input.hash ||
+          process.env.NODE_USE_ENV_PROXY === '1' || process.execArgv.includes('--use-env-proxy')) {
+        throw new Error('拒绝独立 DSH Web 非本机请求');
+      }
+      const cookie = await this.ensureAuth(init?.signal);
+      init?.signal?.throwIfAborted();
+      if (authEpoch !== this._authEpoch || cookie !== this.cookie) throw new Error('独立 DSH Web 登录已失效');
+      headers.set('cookie', cookie);
+      const response = await fetch(input, { ...init, headers, redirect: 'error' });
+      // Never replay an ambiguous command or fall back to a browser login.
+      if (response.status === 401 && authEpoch === this._authEpoch) this.invalidateAuth();
+      return response;
+    }
     if (this.hasAuth()) {
       try {
         const cookie = await this.ensureAuth(init?.signal);
@@ -718,9 +784,19 @@ export class NodeApiClient extends AbstractApiClient {
     sig.throwIfAborted();
     await this.ensureAuth(sig);
     sig.throwIfAborted();
+    if (this._managed && (this._managedSocket || !this.cookie || this.baseUrl !== managedOrigin)) {
+      throw new Error('独立 DSH Web 连接不可用或已占用');
+    }
+    const epoch = this._authEpoch;
     const url = new URL('/api/remote.mux', this.baseUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url, { headers: { cookie: this.cookie } });
+    const lifetime = this._managed ? new AbortController() : null;
+    let handshake;
+    if (lifetime) {
+      this._managedSocket = socket;
+      this._managedLifetime = lifetime;
+    }
     const inbox = [];
     let wake;
     let socketOpen = false;
@@ -740,11 +816,20 @@ export class NodeApiClient extends AbstractApiClient {
       ended = true;
       if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
       // 连接断开（含鉴权失败/DSH 重启）时丢弃旧 Cookie，重连会重新 token exchange。
-      if (!sig.aborted) this.invalidateAuth();
+      if (this._managed) {
+        clearTimeout(handshake);
+        lifetime.abort();
+        if (this._managedSocket === socket) {
+          this._managedSocket = null;
+          this._managedLifetime = null;
+        }
+        if (this._authEpoch === epoch) this.invalidateAuth();
+      } else if (!sig.aborted) this.invalidateAuth();
       enqueue({ kind: 'end' });
     };
     const sendOpen = (sessionId) => {
       if (ended || !socketOpen || sessionToStream.has(sessionId) || followed.has(sessionId)) return;
+      if (lifetime && (!eventClientId || lifetime.signal.aborted)) return;
       const streamId = randomUUID();
       streamToSession.set(streamId, sessionId);
       sessionToStream.set(sessionId, streamId);
@@ -797,11 +882,12 @@ export class NodeApiClient extends AbstractApiClient {
       this._muxSendOpen = sendOpen;
       // 重放**全部**期望 follow（跨重连保留），而不只是本次连接排队的那些。
       // 少了这一步，DSH 一重启，所有已存在的 QQ 会话就会静默失联。
-      for (const sid of this._desiredFollows) sendOpen(sid);
+      if (!lifetime) for (const sid of this._desiredFollows) sendOpen(sid);
       sendOpenEvents();
-      if (!ended) onOpen?.();
+      if (!ended && !this._managed) onOpen?.();
     };
     const handleMessage = (event) => {
+      if (ended || (this._managed && this._authEpoch !== epoch)) return;
       let msg;
       try {
         if (typeof event.data !== 'string') throw new Error('binary frame');
@@ -814,6 +900,22 @@ export class NodeApiClient extends AbstractApiClient {
       const sessionId = streamToSession.get(msg.streamId);
       const isEventStream = msg.streamId === eventStreamId;
       if (msg.type === 'item') {
+        // Official 0.3 $events opens with exactly one ready record.
+        // No subscription or credential from an earlier peer is reusable.
+        if (lifetime && isEventStream && (!eventClientId || msg.value?.type === 'ready')) {
+          const opening = msg.value;
+          if (eventClientId || opening?.type !== 'ready' || typeof opening.clientId !== 'string' ||
+              !opening.clientId.length || Object.keys(opening).sort().join(',') !== 'clientId,host,type' ||
+              typeof opening.host?.home !== 'string' || Object.keys(opening.host).join(',') !== 'home') {
+            endStream();
+            return;
+          }
+          clearTimeout(handshake);
+          eventClientId = opening.clientId;
+          for (const sid of this._desiredFollows) sendOpen(sid);
+          if (!ended && !lifetime.signal.aborted) onOpen?.(lifetime.signal);
+          return;
+        }
         if (isEventStream && msg.value) {
           const value = msg.value;
           if (value.type === 'ready') {
@@ -929,6 +1031,12 @@ export class NodeApiClient extends AbstractApiClient {
     socket.addEventListener('close', handleClose, { once: true });
     socket.addEventListener('error', handleError, { once: true });
     sig.addEventListener('abort', handleAbort, { once: true });
+    if (lifetime) {
+      // Start the deadline after the independent Web launch and login.
+      // The bridge owns retries and backoff; never initiate another socket here.
+      handshake = setTimeout(handleAbort, 15000);
+      handshake.unref?.();
+    }
     if (sig.aborted) handleAbort();
     try {
       while (true) {

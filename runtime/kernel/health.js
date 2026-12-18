@@ -27,7 +27,7 @@ export function parseProcessList(jsonText) {
 }
 
 export function isDshProcess(proc) {
-  return /dsh|deepseek harness/i.test(`${proc.name} ${proc.cmd}`);
+  return /^(?:dsh|deepseek[ -]harness)(?:\.exe)?$/i.test(proc.name);
 }
 
 export function isSnowLumaProcess(proc) {
@@ -39,25 +39,90 @@ export function listeningPortsOf(processes, listens) {
   return [...new Set(listens.filter((l) => pids.has(l.pid)).map((l) => l.port))].sort((a, b) => a - b);
 }
 
-/**
- * 找出真正像 DSH 的端口：HTTP 根路径返回 200/401/403，且响应体/头里出现 dsh/deepseek。
- * 401 是正常状态（DSH 需要 Cookie），所以不能只看 200。
- */
+// Only retain a bounded prefix locally. Never return pairing HTML, cookies or redirects.
+const DSH_PREFIX_BYTES = 32 * 1024;
+async function dshPrefix(res) {
+  if (!res.body?.getReader) return res.body == null && res instanceof Response ? '' : (await res.text()).slice(0, DSH_PREFIX_BYTES);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let remaining = DSH_PREFIX_BYTES, text = '';
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, remaining);
+      remaining -= chunk.length;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export async function probeDshPorts(ports, { timeoutMs = 1500, fetchImpl = globalThis.fetch } = {}) {
   const results = [];
-  for (const port of ports) {
-    const url = `http://127.0.0.1:${port}/`;
+  for (const port of new Set(ports)) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const url = 'http://127.0.0.1:' + port + '/';
+    let status = 0;
     try {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: '*/*' } });
-      const body = await res.text().catch(() => '');
-      const hay = `${body.slice(0, 2000)} ${[...(res.headers?.entries?.() ?? [])].flat().join(' ')}`;
-      const looksDsh = (res.status === 200 || res.status === 401 || res.status === 403) && /dsh|deepseek/i.test(hay);
-      results.push({ port, url, status: res.status, looksDsh, hint: body.slice(0, 160) });
+      const res = await fetchImpl(url, {
+        signal: AbortSignal.timeout(timeoutMs), redirect: 'manual', credentials: 'omit', headers: { accept: 'text/html' },
+      });
+      status = res.status;
+      const body = await dshPrefix(res);
+      const pairing = (status === 401 || status === 403) && /\bdsh-device-pairing\b/i.test(body);
+      const legacy = [200, 401, 403].includes(status) &&
+        /(?:^\s*dsh unauthorized\s*$|<title[^>]*>\s*DeepSeek Harness\s*<\/title>|__DSH_BOOT__)/i.test(body);
+      results.push({ port, url, status, looksDsh: pairing || legacy, pairing });
     } catch (error) {
-      results.push({ port, url, status: 0, looksDsh: false, error: String(error?.message ?? error) });
+      const refused = !status && (error?.cause?.code ?? error?.code) === 'ECONNREFUSED';
+      results.push({ port, url, status, looksDsh: false, pairing: false, refused });
     }
   }
   return results;
+}
+
+// An anonymous HTTP response cannot establish a usable bridge session. Restrict
+// automatic repairs to a single legacy endpoint after a definite connection refusal.
+export async function inspectDshEndpoint(baseUrl, processes, listens, options) {
+  const url = parseUrlSafe(baseUrl);
+  const local = url?.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) &&
+    !url.username && !url.password && !url.search && !url.hash && url.pathname === '/';
+  const configuredPort = local ? Number(url.port || 80) : null;
+  const owned = new Set(processes.filter(isDshProcess).map(p => p.pid));
+  const ipv4 = listens.filter(l => l.addr === '127.0.0.1' || l.addr === '0.0.0.0');
+  const ports = listeningPortsOf(processes.filter(isDshProcess), ipv4)
+    .filter(port => ipv4.every(l => l.port !== port || owned.has(l.pid)));
+  const probes = await probeDshPorts(configuredPort ? [configuredPort, ...ports] : ports, options);
+  const current = probes.find(p => p.port === configuredPort);
+  const matches = probes.filter(p => p.looksDsh && ports.includes(p.port));
+  const candidates = matches.map(p => p.port);
+  const pairingPorts = matches.filter(p => p.pairing).map(p => p.port);
+  const reachable = !!current?.status;
+  const same = candidates.includes(configuredPort);
+  const repairable = current?.refused && !ipv4.some(l => l.port === configuredPort) &&
+    matches.length === 1 && !matches[0].pairing;
+  const target = repairable ? candidates[0] : 0;
+  const state = !local ? 'unsupported-url'
+    : same ? (current.pairing ? 'pairing-page' : 'matched')
+    : reachable ? 'unverified-listener'
+    : candidates.length > 1 ? 'ambiguous'
+    : pairingPorts.length ? 'pairing-page'
+    : target ? 'port-changed' : 'unavailable';
+  const note = ({
+    'unsupported-url': '仅检查本机 HTTP 根地址，当前配置不自动修正',
+    'pairing-page': '检测到 DSH 设备配对页，请核验受支持的连接方式及桥接鉴权，未改写端口',
+    'matched': '进程与 HTTP 特征匹配，桥接鉴权仍需单独核验',
+    'unverified-listener': '配置端口有 HTTP 响应，无法确认归属及 DSH 特征，未改写端口',
+    'ambiguous': '发现多个 DSH 候选，请人工核对实例',
+    'port-changed': '原端口拒绝连接，可显式修正至端口 ' + target,
+    'unavailable': '未确认可用的 DSH 端口，未改写配置',
+  })[state];
+  return { state, note, configuredPort, reachable, candidates, pairingPorts, target,
+    auth: 'unverified', origin: local ? url.origin : null, status: current?.status || 0 };
 }
 
 /** TCP 连通性（SnowLuma / 控制台端口），不发送任何协议数据。 */

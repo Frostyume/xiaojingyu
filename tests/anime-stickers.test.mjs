@@ -643,7 +643,7 @@ test('console/live/package 接线：四库分区、显式 style、顶层快照�
   assert.match(bridge, /count:\s*sceneStickerCount\(normalizeStickerStyle\(cfg\.simulation\?\.sceneSticker\?\.style\)\)/);
   assert.match(bridge, /pickReplySticker\(mood, Math\.random, null, pixelStickerRecentBases, style\)/);
   assert.match(bridge, /inferSceneFromText\(text, Math\.random, resolvedStyle\)/);
-  assert.match(bridge, /pickSceneSticker\(want, Math\.random, resolvedStyle\)/);
+  assert.match(bridge, /pickSceneSticker\(want, Math\.random, resolvedStyle, sceneFile\)/);
   assert.match(bridge, /pixel:\s*moodLibrary\('pixel'\)/);
   assert.match(bridge, /anime:\s*moodLibrary\('anime'\)/);
   assert.match(bridge, /scenePixel:\s*sceneLibrary\('pixel'\)/);

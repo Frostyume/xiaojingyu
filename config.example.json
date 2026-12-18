@@ -730,6 +730,9 @@
         }
       }
     },
+    "commitments": {
+      "enabled": false
+    },
     "reminders": {
       "enabled": true,
       "allowedKeys": [],

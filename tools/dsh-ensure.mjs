@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   parseNetstatListens, parseProcessList, isDshProcess,
-  listeningPortsOf, probeDshPorts, parseUrlSafe
+  inspectDshEndpoint
 } from '../runtime/kernel/health.js';
 import { atomicWriteJson } from '../runtime/kernel/state-file.js';
 import { createConfigWriter } from '../runtime/kernel/config-store.js';
@@ -50,13 +50,8 @@ async function main() {
       "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'dsh|deepseek' } | Select-Object ProcessId,Name,@{n='Cmd';e={$_.CommandLine}} | ConvertTo-Json -Compress"])
     : '';
   const procs = parseProcessList(procJson).filter(isDshProcess);
-  const ports = listeningPortsOf(procs, listens);
-  const probes = await probeDshPorts(ports);
-  const candidates = probes.filter((p) => p.looksDsh).map((p) => p.port);
-  const configured = parseUrlSafe(cfg.dsh?.baseUrl);
-  const configuredPort = configured ? Number(configured.port) : 0;
-  const reachable = configuredPort ? (await probeDshPorts([configuredPort]))[0]?.status > 0 : false;
-  const target = candidates[0] || (reachable ? configuredPort : 0);
+  const endpoint = await inspectDshEndpoint(cfg.dsh?.baseUrl, procs, listens);
+  const { candidates, configuredPort, target } = endpoint;
 
   let fixed = false;
   if (FIX && target && target !== configuredPort) {
@@ -65,18 +60,17 @@ async function main() {
   }
 
   const result = {
-    ok: Boolean(target),
-    configuredPort: configuredPort || null,
-    reachable,
+    ok: fixed || endpoint.state === 'matched',
+    configuredPort,
+    reachable: endpoint.reachable,
     discoveredPorts: candidates,
+    pairingPorts: endpoint.pairingPorts,
+    state: fixed ? 'restart-required' : endpoint.state,
+    auth: endpoint.auth,
     dshProcesses: procs.length,
     fixed,
-    baseUrl: fixed ? `http://127.0.0.1:${target}` : (cfg.dsh?.baseUrl ?? null),
-    note: target
-      ? (fixed
-        ? '已写回 config.json；重启桥接后生效'
-        : (target !== configuredPort ? `当前 DSH 在端口 ${target}，配置仍是 ${configuredPort || '未设置'}；加 --fix 写回` : '端口一致'))
-      : '未发现可达的 DSH 端口（DSH 是否启动？）'
+    baseUrl: fixed ? 'http://127.0.0.1:' + target : endpoint.origin,
+    note: fixed ? '已更新配置，重启桥接后仍需核验鉴权' : endpoint.note,
   };
   if (JSON_OUT) {
     console.log(JSON.stringify(result, null, 2));

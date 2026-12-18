@@ -117,6 +117,38 @@ export class JobQueue {
     return rowToJob(this.db.get('SELECT * FROM jobs WHERE dedupe_key = ?', String(dedupeKey)));
   }
 
+  /** Case-sensitive literal prefix. IDs may include underscores and differ only in case. */
+  listByDedupePrefix(prefix, limit = 50) {
+    if (!prefix) return [];
+    const capped = Math.min(500, Math.max(1, Math.floor(Number(limit) || 50)));
+    return this.db.all(
+      'SELECT * FROM jobs WHERE substr(dedupe_key, 1, length(?)) = ? ORDER BY id DESC LIMIT ?',
+      prefix, prefix, capped
+    ).map(rowToJob);
+  }
+
+  latestByDedupePrefix(prefix) {
+    return this.listByDedupePrefix(prefix, 1)[0] ?? null;
+  }
+
+  updatePayload(dedupeKey, payload) {
+    if (!dedupeKey) return 0;
+    return this.db.run(
+      'UPDATE jobs SET payload_json = ?, updated_at = ? WHERE dedupe_key = ? AND ' + notStopped,
+      JSON.stringify(payload ?? {}), this.now(), String(dedupeKey), reviewStop, reviewedStop
+    ).changes;
+  }
+
+  cancelByDedupePrefix(prefix, note = '已取消') {
+    if (!prefix) return 0;
+    const at = this.now();
+    return this.db.run(
+      "UPDATE jobs SET state = 'cancelled', last_error = ?, updated_at = ?, finished_at = ? " +
+      "WHERE substr(dedupe_key, 1, length(?)) = ? AND state IN ('pending', 'running')",
+      String(note).slice(0, 200), at, at, prefix, prefix
+    ).changes;
+  }
+
   /**
    * 登记任务。
    * dedupeKey 已存在时复用该行：pending 更新触发时间；running 直接返回；普通终态重置为 pending。结果异常的任务保留待核对。

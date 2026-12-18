@@ -95,3 +95,34 @@ export function createTransport({ kind = 'snowluma', sendWs, sendHttp, getMember
     getForward
   });
 }
+
+// A private Alpha installation pins its verified destination at boot. Neither a
+// hot owner change nor a DSH override can redirect queued messages.
+export function createPrivateRoute(pin, currentOwner) {
+  const enabled = pin !== undefined;
+  const valid = value => (typeof value === 'number' || typeof value === 'string')
+    && /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+  const matches = value => valid(value) && String(value) === String(pin);
+  if (enabled && (!valid(pin) || !matches(currentOwner()))) {
+    throw new Error('私聊限定目标与配置主人不一致，已阻止启动');
+  }
+  const allows = (kind, id) => !enabled ||
+    (kind === 'private' && matches(id) && matches(currentOwner()));
+  function requireRoute(kind, id) {
+    if (!allows(kind, id)) throw Object.assign(new Error('仅允许已核实的主人私聊'), {
+      code: 'PRIVATE_ROUTE_DENIED', permanent: true, statusCode: 403
+    });
+  }
+  return Object.freeze({
+    enabled, requireRoute,
+    acceptsKey: key => !enabled || (key === 'private:' + pin && matches(currentOwner())),
+    acceptsEvent: event => !enabled || (allows('private', event?.user_id)
+      && event.message_type === 'private' && event.group_id == null
+      && (event.sender?.user_id == null || matches(event.sender.user_id))),
+    requireHttp(action, params) {
+      if (!enabled) return;
+      requireRoute(action === 'send_private_msg' && params && !('group_id' in params)
+        ? 'private' : 'blocked', params?.user_id);
+    }
+  });
+}

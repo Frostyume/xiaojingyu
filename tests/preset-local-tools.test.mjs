@@ -21,6 +21,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
@@ -81,6 +82,11 @@ const LOCAL_EXECUTION_TOOLS = [
   'plugin_manager',
   // DSH 0.2.1-rc.2: plugin catalog, session history and interactive terminals.
   'plugin_market',
+  // DSH Desktop 0.3.0-rc.2. Older names remain denied for mixed installations.
+  'enter_worktree', 'exit_worktree', 'user_terminal_list', 'user_terminal_read',
+  'timeline_tree', 'timeline_pull', 'timeline_read', 'timeline_reply', 'timeline_tasks',
+  'cordis_inspect', 'document_render', 'document_convert', 'document_recalculate',
+  'list_host', 'apply_patch', 'schedule_view', 'schedule_edit', 'session_send_message', 'wait_agent',
   'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
@@ -211,6 +217,70 @@ test('DSH catalog checks distinguish optional names from typos and missing core 
   assert.deepEqual(compareRestrictedNames(restricted, { names }).unknown, ['read', 'dsh_snapshot', 'terminal_opne']);
 });
 
+test('Desktop packed catalog reads data without executing JS and rejects corrupt offsets', t => {
+  const resources = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-catalog-'));
+  t.after(() => fs.rmSync(resources, { recursive: true, force: true }));
+  const packagesDir = path.join(resources, 'app.asar.unpacked', 'dsh', 'node_modules', '@deepseek-ai');
+  const file = path.join(resources, 'app.asar');
+  function fixture(offset) {
+    const meta = Buffer.from(JSON.stringify({ name: '@deepseek-ai/dsh-web-app', version: '0.3.0-rc.2' }));
+    const code = Buffer.from('throw Error("never execute"); defineTool({ name: "timeline_read" })');
+    const pkg = { files: {
+      'package.json': { size: meta.length, offset: '0' },
+      'lib': { files: { 'sample.js': { size: code.length, offset: offset ?? String(meta.length) } } },
+      'ignore.js': { link: 'external.js' },
+    } };
+    let tree = pkg;
+    for (const key of ['dsh-web-app', '@deepseek-ai', 'node_modules', 'dsh']) tree = { files: { [key]: tree } };
+    const directory = Buffer.from(JSON.stringify(tree));
+    const h = Buffer.alloc(16);
+    [4, directory.length + 8, directory.length + 4, directory.length].forEach((n, i) => h.writeUInt32LE(n, i * 4));
+    fs.writeFileSync(file, Buffer.concat([h, directory, meta, code]));
+  }
+  const read = () => collectDshToolNamesShared({ packagesDir, pluginDirs: [] });
+  fixture();
+  assert.deepEqual([...read().names.keys()], ['timeline_read']);
+  assert.equal(read().version, '0.3.0-rc.2');
+  for (const offset of ['-1', '99999999999999999999']) {
+    fixture(offset);
+    assert.throws(read, /Invalid DSH Desktop offset|bounds/);
+  }
+  fs.truncateSync(file, 6);
+  assert.throws(read, /bounds/);
+});
+
+test('Desktop 0.3 catalog never masks missing current names, unknown versions or typos', () => {
+  const names = new Map([['cordis_inspect', 'dsh-tool-cordis']]);
+  const restricted = ['cordis_inspect_list', 'cordis_inspect', 'timeline_read', 'apply_pach'];
+  const diff = version => compareRestrictedNames(restricted, { names, version });
+  assert.deepEqual(diff('0.3.0-rc.2'), { unavailable: ['cordis_inspect_list'], unknown: ['timeline_read', 'apply_pach'] });
+  assert.deepEqual(diff('0.3.0').unknown, ['cordis_inspect_list', 'timeline_read', 'apply_pach']);
+  assert.deepEqual(diff('0.2.1-rc.2').unknown, ['cordis_inspect_list', 'apply_pach']);
+});
+
+test('a missing legacy tool does not prevent later restrictions or the runtime guard', async () => {
+  for (const id of SIMULATION_PRESETS) {
+    const { dir } = readPreset(id);
+    const mod = await import(pathToFileURL(path.join(dir, 'qq-tool-restrict.mjs')).href);
+    const seen = new Set();
+    let gate;
+    mod.apply({ tools: {
+      restrict({ deny }) {
+        if (deny[0] === 'cordis_inspect_list') throw new Error('unavailable in test catalog');
+        seen.add(deny[0]);
+      },
+      guard(fn) { gate = fn; },
+    } });
+    for (const tool of ['apply_patch', 'session_send_message', 'timeline_reply', 'user_terminal_read']) {
+      assert.ok(seen.has(tool));
+      assert.ok(gate({ name: tool }));
+    }
+    assert.ok(gate({ name: 'cordis_inspect_list' }));
+    assert.ok(gate({ name: 'unknown_future_tool' }));
+    assert.equal(gate({ name: 'todo_write' }), undefined);
+  }
+});
+
 test('DSH tool names match the installed catalog or a documented compatibility entry', async (t) => {
   // 为什么必须测：`tools.restrict()` 对未知名字会**抛错**，而守卫逐个 try/catch
   // 只打日志 ⇒ 拼错的名字 = **静默 no-op**。这正是本名单初版的真实缺陷：
@@ -222,10 +292,12 @@ test('DSH tool names match the installed catalog or a documented compatibility e
   try {
     catalog = collectDshToolNames();
   } catch (error) {
+    if (!String(error?.message).includes('无法定位 DSH 安装目录') || process.env.DSH_INSTALL_MODULES || process.env.DSH_TOOL_PACKAGES || process.env.DSH_MODULES) throw error;
     t.skip(`无法定位 DSH 工具包（${error?.message ?? error}）；设 DSH_INSTALL_MODULES 指向 <DSH>/node_modules 可启用`);
     return;
   }
   if (catalog === null) {
+    if (process.env.DSH_INSTALL_MODULES || process.env.DSH_TOOL_PACKAGES || process.env.DSH_MODULES) assert.fail('Empty DSH tool catalog');
     t.skip('未找到 DSH 工具包（设 DSH_TOOL_PACKAGES 指向 @deepseek-ai 目录即可启用）');
     return;
   }

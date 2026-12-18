@@ -6,6 +6,27 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.0.0
+
+v2.0.0 正式将项目从「住在 QQ 里的陪伴型 AI」升级为 **「QQ 陪伴伙伴 + DeepSeek Harness（DSH）桌面 Personal Agent 工作台」双端一体个人助理**：同一套本地内核同时服务 QQ 群聊/私聊陪伴、代码提案与 DSH 桌面个人助手工作流。
+
+### 新增与重磅升级
+
+- **DSH 桌面 Personal Agent 工作台（`integrations/dsh/whale-workspace`）**：
+  - **免授权桌面直连**：移除旧设备信任指令，工作区读写与「双端共享到 QQ」自动完成本地主身份配对校验，开箱即用。
+  - **「与我对话」工具总线与确认卡片流**：支持只读查询（`query_agenda`、`query_commitments`、`search_memory`、`search_papers`、`list_mail_headers`、`search_pkm`）及先预览后「确认执行 / 取消」的一次性确认卡片（`propose_commitment`、`propose_memory_save`、`propose_reading_save`、`propose_calendar_event`、`propose_mail_draft`），120 秒过期与防重放锁定。
+  - **内嵌实时状态页与 13 视图运行中心**：原独立 `/live` 实时状态页（1.5s 轮询与人物关系图谱）及运行中心 13 视图（含睡眠巩固待审提案、群聊记忆编辑/删除、空间评论检查、黑话研究/批量恢复、人物志全量面板）全部原生集成进 DSH 插件并通过本机回环安全通道通信。
+- **Phase 2 / 3 受控个人扩展内核（默认关闭，配置后生效）**：
+  - **只读受控 PKM 检索（`runtime/kernel/pkm-index.js`）**：基于 `node:sqlite` FTS5（`trigram`）与安全词元化回退、Markdown 标题分段与增量事务同步；默认 `enabled: false` 且 `allowlist: []`，严禁符号链接越界、隐藏/密钥目录及高危文件，结果仅返回脱敏相对路径摘要。
+  - **日历双向写入与 CalDAV 适配器（`runtime/kernel/calendar-write.js`、`services/social/life/adapters/calendar-caldav/`）**：默认 `enabled: false`，提供忙段冲突预览、`If-None-Match` / `If-Match` 条件写、幂等台账、每日上限、写入后 `getEvent` 回读一致性校验及超时 `uncertain` 防重发锁定。
+  - **邮件审批后发送核心（`runtime/kernel/mail-send.js`）**：默认 `enabled: false`，提供精确/`@domain` 收件白名单、CRLF/HTML/附件路径拦截、SHA256 草稿 `revision` 版本锁、`consume-before-send` 台账、日上限与 `uncertain` 冻结锁。
+- **公仓后端与契约对齐**：`app/whale.js`、`runtime/kernel/outbox.js` 与 `console/policy.js` 补齐 `/api/stickers/pending`、`/api/esports/broadcasts`、`/api/outbox/dead`、`/api/simulation/person-dossier(s)` 路由与 golden 清单。
+
+### 安全与兼容性
+
+- 所有外部写与本地笔记检索均严格保持默认关闭（`enabled: false`）与白名单校验，零真实外发、不越权读写个人目录。
+- 修正 `tests/today-brief.test.mjs`、`tests/anime-stickers.test.mjs` 与 `tests/commitments.test.mjs` 的基线测试夹具及私聊契约覆盖，隐私扫描全部规则收紧并通过。
+
 ## 1.8.1
 
 本地候选，尚未发布。新配置默认使用 QQ 原生表情，关闭两类自动贴纸。保留已有配置。生活分享使用草稿选定的贴纸。改进消息回执、提醒取消、重放、会话超时和计费。每日快照可离线核对来源与内容，旧格式副本需单独检查保留期。重启脚本只接受本目录受守护实例，旧版本升级需先手动正常退出。

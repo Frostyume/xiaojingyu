@@ -3,6 +3,7 @@
 // 只存归一化后的最小字段：标题、时间、状态；原始正文默认不落库（retention.rawDays=0）。
 
 import crypto from 'node:crypto';
+import { normalizeLifeModules } from '../config.js';
 import { sanitizeTitle } from './redact.js';
 import { ensureLifeSchema } from './schema.js';
 
@@ -52,7 +53,142 @@ function itemId(adapter, dedupeKey) {
 }
 
 export function createPipeline({ db, config, clock, logger = () => {}, audit = null, emit = null }) {
+  // Standalone sync may precede the health component on a fresh database.
+  if (config?.enabled === true) ensureLifeSchema(db);
   const now = () => Number(clock.now());
+
+  const sourceDigest = source => crypto.createHash('sha256').update(String(source)).digest('hex');
+  // Keep exactly one generation, including an in-flight sync. Revocation or
+  // replacement permanently detaches the older attempt and its callback.
+  let reading = null;
+  const paperSource = source => source?.enabled === true
+    ? sourceDigest(JSON.stringify(normalizeLifeModules({ paper: source }).paper)) : null;
+  function paperActive(attempt) {
+    return attempt && attempt === reading && attempt.source && config?.enabled === true &&
+      attempt.adapter.enabled === true && attempt.source === paperSource(attempt.adapter.config) &&
+      attempt.source === paperSource(config.modules?.paper);
+  }
+  function paperSelection(source) {
+    if (!reading) return null;
+    const requested = arguments.length === 0 ? config?.modules?.paper : source;
+    const sample = reading.sample;
+    const elapsed = sample && now() - sample.at;
+    if (!paperActive(reading) || reading.source !== paperSource(requested) ||
+        (sample && (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= DAY))) {
+      reading = null;
+      return null;
+    }
+    return sample ? { ...sample, items: sample.items.map(item => ({ ...item })) } : null;
+  }
+  // Full ICS refreshes can omit events which were removed upstream. Do not
+  // infer availability from historical life_items or from the preview endpoint.
+  let calendar = null;
+  let sequence = 0;
+  // Only the last completed, non-preview sync may answer QQ. Do not retain
+  // external text, error details, URLs, user handles or credentials here.
+  let github = null, githubGeneration = 0, githubOrigin = null;
+  function githubSource(source) {
+    if (source?.enabled !== true || !Array.isArray(source.repos) || !source.repos.length) return null;
+    const fields = ['stars', 'forks', 'issues', 'pulls', 'releases'].map(k => source.metrics?.[k] !== false);
+    return sourceDigest(JSON.stringify([source.repos, fields, source.token || '']));
+  }
+  function githubActive(source) {
+    return !!source && config?.enabled !== false && source === githubSource(config?.modules?.github);
+  }
+  function githubOverview(source, challenge, selection) {
+    // A revocation observed mid-sync must also cancel its pending projection.
+    if (githubOrigin && (!githubActive(githubOrigin) || githubOrigin !== githubSource(source))) {
+      githubGeneration++;
+      githubOrigin = github = null;
+    }
+    if (!github) return null;
+    const elapsed = now() - github.at;
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= DAY) {
+      githubOrigin = github = null;
+      return null;
+    }
+    const view = { revision: github.revision, at: github.at, repos: github.repos.map(repo => ({ ...repo })) };
+    if (typeof challenge === 'string' && /^[a-f0-9]{64}$/.test(challenge)) {
+      view.binding = crypto.createHmac('sha256', github.source).update('watch/' + challenge).digest('hex');
+    }
+    if (selection && typeof selection === 'object' && !Array.isArray(selection)) {
+      const keys = Object.keys(selection);
+      if (keys.length === 1 && keys[0] === 'coverage' && selection.coverage === true) {
+        view.pullCoverage = { configured: view.repos.length, covered: github.pullPages.size };
+      } else if (keys.length === 2 && keys.includes('repo') && keys.includes('number') &&
+          typeof selection.repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(selection.repo) &&
+          Number.isSafeInteger(selection.number) && selection.number > 0) {
+        const repo = view.repos.find(row => row.name.toLowerCase() === selection.repo.toLowerCase());
+        const page = github.pullPages.get(repo?.name);
+        if (page) {
+          const pull = page.get(selection.number);
+          view.pull = pull ? {
+            repo: repo.name, number: selection.number, state: 'open', updatedAt: pull.updatedAt, draft: pull.draft
+          } : null;
+        }
+      }
+    }
+    return view;
+  }
+  function projectGithub(rows, source, current, samples) {
+    if (!githubActive(source) || !Array.isArray(rows) || source !== githubSource(current)) return;
+    const { repos, metrics = {} } = current;
+    const selected = [];
+    const pullPages = new Map();
+    const number = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    for (const name of repos.slice(0, 20)) {
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(name) || name.length > 140) continue;
+      const row = rows.find(item => item?.repo === name);
+      if (!row || row.error) { selected.push({ name, unavailable: true }); continue; }
+      const item = { name, baseline: row.baseline === true };
+      if (metrics.stars !== false) item.stars = number(row.stars);
+      if (metrics.forks !== false) item.forks = number(row.forks);
+      if (metrics.issues !== false) item.issues = number(row.openIssues);
+      if (metrics.pulls !== false) {
+        item.pulls = number(row.openPulls);
+        item.limited = row.pullsLimited === true;
+        const page = samples.get(name);
+        if (page && page.size === item.pulls) pullPages.set(name, page);
+      }
+      if (metrics.releases !== false && !item.baseline && Array.isArray(row.releases)) item.newReleases = row.releases.length;
+      selected.push(item);
+    }
+    if (selected.some(r => !r.unavailable)) github = { at: now(), revision: crypto.randomUUID(), source, repos: selected, pullPages };
+  }
+
+  function calendarContext(adapter) {
+    const settings = adapter?.config;
+    if (adapter?.enabled === false || !settings?.url) return null;
+    return sourceDigest(JSON.stringify([settings.url, settings.timezone || 'Asia/Shanghai', settings.lookaheadDays ?? 14]));
+  }
+
+  const calendarSettings = (adapter, morning) => sourceDigest(JSON.stringify([
+    adapter?.enabled === true, adapter?.url, adapter?.timezone || 'Asia/Shanghai', adapter?.lookaheadDays ?? 14,
+    morning?.enabled === true ? [morning.lookaheadDays ?? 1, morning.tomorrowPreview !== false] : null,
+  ]));
+  const configured = calendarSettings(config?.adapters?.['calendar-ics'], config?.modules?.calendarMorning);
+
+  // Invalidate even when no snapshot is visible. An earlier sync may still
+  // be awaiting a response or the scheduler's acceptance.
+  function revokeCalendar() {
+    sequence++;
+    calendar = null;
+    return null;
+  }
+
+  function calendarBusy(source, current) {
+    if (current !== undefined && (!current || calendarSettings(current.adapter, current.module) !== configured)) {
+      return revokeCalendar();
+    }
+    const age = now() - calendar?.at;
+    if (!calendar) return null;
+    if (age < 0 || age >= DAY || calendarContext(calendar.adapter) !== calendar.context) return revokeCalendar();
+    if (!source || sourceDigest(source) !== calendar.source) return null;
+    return {
+      revision: calendar.revision, at: calendar.at, intervals: calendar.intervals.map(({ start, end }) => ({ start, end })),
+      ...(calendar.coverage && { coverage: { from: calendar.coverage.from, until: calendar.coverage.until } }),
+    };
+  }
 
   function normalize(adapterId, draft, { madeAt = now() } = {}) {
     if (!draft || typeof draft !== 'object') return null;
@@ -138,6 +274,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
   }
 
   function readCursor(adapterId) {
+    if (adapterId === 'calendar-ics') return null;
     try {
       const row = db.get('SELECT cursor FROM life_sync_state WHERE adapter = ?', adapterId);
       return row?.cursor ?? null;
@@ -146,8 +283,27 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
     }
   }
 
-  async function syncAdapter(adapter, { reason = 'schedule', limit = MAX_ITEMS_PER_SYNC, preview = false } = {}) {
+  async function syncAdapter(adapter, { reason = 'schedule', limit = MAX_ITEMS_PER_SYNC, preview = false, stageGithub, stagePaper, stageCalendar } = {}) {
     const started = now();
+    const projects = adapter.id === 'github' && !preview ? ++githubGeneration : 0;
+    const source = projects && adapter.enabled !== false ? githubSource(adapter.config) : null;
+    const origin = githubActive(source) ? source : null;
+    if (projects) {
+      github = null;
+      githubOrigin = origin;
+    }
+    const samples = origin ? new Map() : null;
+    let papers, evidence;
+    if (adapter.id === 'paper' && !preview) {
+      reading = { adapter, source: paperSource(adapter.config), sample: null };
+      if (paperActive(reading)) papers = reading;
+      else reading = null;
+    }
+    const refresh = adapter.id === 'calendar-ics' && !preview;
+    const generation = refresh ? ++sequence : 0;
+    const context = refresh ? calendarContext(adapter) : null;
+    let window;
+    if (refresh) calendar = null;
     const result = await adapter.impl.sync({
       config: adapter.config,
       http: adapter.guard,
@@ -156,6 +312,9 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
       limit: Math.min(MAX_ITEMS_PER_SYNC, Math.max(1, Number(limit) || MAX_ITEMS_PER_SYNC)),
       cursor: preview ? null : readCursor(adapter.id),
       summarizer: adapter.summarizer ?? null,
+      ...(refresh && { recordCalendar: value => { window = value; } }),
+      ...(samples && { recordPulls: (repo, page) => samples.set(repo, page) }),
+      ...(papers && { recordPapers: rows => { evidence = rows; } }),
       preview
     });
     const drafts = Array.isArray(result?.items) ? result.items : [];
@@ -169,6 +328,76 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
         args: { reason, preview }, decision: 'executed',
         result: { ...summary, fetched: drafts.length, cursor: Boolean(result?.cursor) }, durationMs: latencyMs
       });
+    }
+    if (refresh && context && generation === sequence && Array.isArray(result?.items)) {
+      // Calendar projection is independent of persisted display items. Legacy
+      // agenda consumers retain their original fallback for partial feeds.
+      const verified = !summary.invalid && drafts.length <= MAX_ITEMS_PER_SYNC && window?.coverage &&
+        Array.isArray(window.intervals) && window.intervals.length <= MAX_ITEMS_PER_SYNC;
+      const intervals = [];
+      if (verified) {
+        for (const { start, end } of window.intervals) intervals.push({ start, end });
+      } else {
+        for (const item of drafts.slice(0, MAX_ITEMS_PER_SYNC)) {
+          if (item.kind !== 'calendar' || item.status !== 'open' || !Number.isSafeInteger(item.startsAt)) continue;
+          const start = item.startsAt;
+          const end = Number.isSafeInteger(item.endsAt) && item.endsAt > start ? item.endsAt
+            : start + (item.meta?.allDay ? DAY : 60000);
+          intervals.push({ start, end });
+        }
+      }
+      const coverage = verified ? { from: window.coverage.from, until: window.coverage.until } : null;
+      let published = false;
+      const publish = () => {
+        if (published) return;
+        published = true;
+        const at = now(), elapsed = at - started;
+        if (generation !== sequence || context !== calendarContext(adapter) || latencyMs < 0 ||
+            elapsed < latencyMs || elapsed >= (adapter.manifest?.schedule?.timeoutMs ?? 45000)) return;
+        calendar = { at, source: sourceDigest(adapter.config.url), revision: crypto.randomUUID(),
+          adapter, context, intervals, coverage };
+      };
+      if (stageCalendar) stageCalendar(publish);
+      else publish();
+    }
+    if (paperActive(papers) && !summary.invalid && Array.isArray(evidence) && evidence.length === drafts.length &&
+        result?.meta?.preview === false && result.meta.source === (adapter.config.source || 'openalex')) {
+      const settings = normalizeLifeModules({ paper: adapter.config }).paper;
+      const items = [];
+      for (const [i, draft] of drafts.slice(0, settings.count).entries()) {
+        const proof = evidence[i];
+        if (!proof || draft?.kind !== 'paper' || draft.status !== 'open') continue;
+        items.push({
+          title: sanitizeTitle(draft.title), arxivId: proof.arxivId, doi: proof.doi,
+          projectMatch: proof.projectMatch === true, githubMention: proof.githubMention === true
+        });
+      }
+      let published = false;
+      const publish = () => {
+        if (published || reading !== papers) return;
+        published = true;
+        const at = now(), elapsed = at - started;
+        if (paperActive(papers) && Number.isSafeInteger(at) && at > 0 && elapsed >= latencyMs &&
+            latencyMs >= 0 && elapsed < (adapter.manifest?.schedule?.timeoutMs ?? 45000)) {
+          papers.sample = { at, revision: crypto.randomUUID(), projectConfigured: settings.keywords.length > 0, items };
+            return papers.sample.revision;
+        } else reading = null;
+      };
+      if (stagePaper) stagePaper(publish);
+      else publish();
+    }
+    if (projects && origin) {
+      // A timeout can win the scheduler race while the adapter keeps running.
+      // Scheduled projections are committed by the successful caller only.
+      const publish = () => {
+        const elapsed = now() - started;
+        if (projects === githubGeneration && adapter.enabled !== false && elapsed >= latencyMs &&
+            latencyMs >= 0 && elapsed < (adapter.manifest?.schedule?.timeoutMs ?? 60000)) {
+          projectGithub(result?.meta?.repos, origin, adapter.config, samples);
+        }
+      };
+      if (stageGithub) stageGithub(publish);
+      else publish();
     }
     return {
       ...summary,
@@ -279,7 +508,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
   }
 
   return {
-    normalize, store, syncAdapter, query, briefCandidates, moduleFeed, countSince,
+    normalize, store, syncAdapter, calendarBusy, revokeCalendar, paperSelection, githubOverview, query, briefCandidates, moduleFeed, countSince,
     expire, counts, rowToFullItem, MAX_ITEMS_PER_SYNC
   };
 }

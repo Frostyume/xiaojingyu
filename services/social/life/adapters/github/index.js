@@ -150,8 +150,14 @@ export function buildRepoDelta({ repo, meta, issues = [], pulls = [], releases =
   const baseline = !previous;
   const stars = num(meta?.stars);
   const forks = num(meta?.forks);
-  const openPulls = pulls.length || num(previous?.openPulls);
-  const openIssues = Math.max(0, num(meta?.openIssuesTotal) - openPulls);
+  // Issues include PRs. A fetched empty page resets the PR count, while
+  // disabled metrics do not fetch a page. A full page is only a lower bound.
+  const sampled = trackIssues || trackPulls;
+  const openPulls = sampled ? pulls.length : (previous?.openPulls ?? null);
+  const pullsLimited = sampled ? pulls.length >= 100 : previous?.pullsLimited === true;
+  const total = num(meta?.openIssuesTotal);
+  const openIssues = !sampled ? (previous?.openIssues ?? null)
+    : (pullsLimited || total < openPulls ? null : total - openPulls);
   const knownIssues = knownNumbers(previous, 'issueNumbers');
   const knownPulls = knownNumbers(previous, 'pullNumbers');
   const knownReleases = new Set((Array.isArray(previous?.releaseIds) ? previous.releaseIds : []).map(String));
@@ -171,8 +177,9 @@ export function buildRepoDelta({ repo, meta, issues = [], pulls = [], releases =
       forks,
       openIssues,
       openPulls,
+      pullsLimited,
       issueNumbers: trackIssues ? issues.map((item) => item.number).slice(-MAX_KNOWN) : (previous?.issueNumbers ?? []),
-      pullNumbers: pulls.length ? pulls.map((item) => item.number).slice(-MAX_KNOWN) : (previous?.pullNumbers ?? []),
+      pullNumbers: sampled ? pulls.map((item) => item.number).slice(-MAX_KNOWN) : (previous?.pullNumbers ?? []),
       releaseIds: trackReleases ? releases.map((item) => item.id).slice(-MAX_KNOWN) : (previous?.releaseIds ?? []),
       checkedAt: nowMs
     },
@@ -182,6 +189,7 @@ export function buildRepoDelta({ repo, meta, issues = [], pulls = [], releases =
       forks,
       openIssues,
       openPulls,
+      pullsLimited,
       starDelta,
       forkDelta,
       issues: newIssues.slice(0, MAX_EVENTS),
@@ -193,13 +201,51 @@ export function buildRepoDelta({ repo, meta, issues = [], pulls = [], releases =
   };
 }
 
-async function fetchJson(http, url, headers, label) {
+async function fetchJson(http, url, headers, label, source) {
   const response = await http.fetch(url, { headers });
+  if (source && (response.status !== 200 || response.url !== url)) source.verified = false;
   try {
     return JSON.parse(response.body);
-  } catch (error) {
-    throw new Error(`${label} 响应不是合法 JSON：${error?.message ?? error}`);
+  } catch {
+    throw new Error(`${label} 响应不是合法 JSON`);
   }
+}
+
+// The normal delta parser has display fallbacks. A specific PR requires
+// explicit evidence from the configured repository's unaltered open page.
+function openPullPage(repo, metadata, rows, at) {
+  const name = repo.toLowerCase();
+  const matches = (value, expected) => typeof value === 'string' && value.toLowerCase() === expected;
+  if (!matches(metadata.full_name, name) ||
+      (metadata.url != null && !matches(metadata.url, repoUrl(name))) ||
+      (metadata.html_url != null && !matches(metadata.html_url, 'https://github.com/' + name))) return null;
+  const page = new Map();
+  for (const row of rows) {
+    const number = row.number;
+    const stamp = row.updated_at;
+    const updatedAt = isoMs(stamp);
+    if (!Number.isSafeInteger(number) || number < 1 || page.has(number) ||
+        row.state !== 'open' || row.merged_at != null || row.closed_at != null ||
+        (row.merged != null && row.merged !== false) ||
+        (row.draft != null && typeof row.draft !== 'boolean') ||
+        typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(stamp) ||
+        !updatedAt || updatedAt < 0 || updatedAt > at ||
+        new Date(updatedAt).toISOString() !== stamp.replace(/(\d\d:\d\d:\d\d)Z$/, '$1.000Z') ||
+        !matches(row.html_url, 'https://github.com/' + name + '/pull/' + number) ||
+        (row.base?.repo?.full_name != null && !matches(row.base.repo.full_name, name)) ||
+        (row.url != null && !matches(row.url, repoUrl(name, '/pulls/' + number)))) return null;
+    page.set(number, { updatedAt, draft: row.draft ?? null });
+  }
+  return page;
+}
+
+// A malformed list must not be treated as a successful empty response.
+function parsePage(payload, parse) {
+  if (!Array.isArray(payload)) throw new Error('仓库列表格式异常');
+  const items = parse(payload);
+  const expected = parse === parseRepoIssues ? payload.filter(row => !row?.pull_request) : payload;
+  if (items.length !== expected.length) throw new Error('仓库记录不完整');
+  return items;
 }
 
 function isStopError(error) {
@@ -211,7 +257,7 @@ export default {
   id: 'github',
   maxBytes: 1024 * 1024,
   allowedHosts,
-  async sync({ config, http, now, cursor }) {
+  async sync({ config, http, now, cursor, preview = false, recordPulls }) {
     const nowMs = now();
     const repos = normalizeRepoList(config?.repos);
     const previous = parseCursor(cursor);
@@ -231,19 +277,25 @@ export default {
     const errors = [];
     for (const repo of repos) {
       try {
-        const meta = parseRepoMeta(await fetchJson(http, repoUrl(repo), headers, `${repo} 元数据`));
-        if (!meta) throw new Error('仓库元数据为空');
+        const source = !preview && trackPulls && recordPulls ? { verified: true } : null;
+        const raw = await fetchJson(http, repoUrl(repo), headers, repo + ' 元数据', source);
+        const meta = parseRepoMeta(raw);
+        if (!meta || ['stargazers_count', 'forks_count', 'open_issues_count'].some(
+          field => !Number.isSafeInteger(raw[field]) || raw[field] < 0)) throw new Error('仓库元数据不完整');
         let issues = [];
         let pulls = [];
+        let page = null;
         let releases = [];
         if (trackIssues) {
-          issues = parseRepoIssues(await fetchJson(http, repoUrl(repo, '/issues?state=open&per_page=100&sort=created&direction=desc'), headers, `${repo} issues`));
+          issues = parsePage(await fetchJson(http, repoUrl(repo, '/issues?state=open&per_page=100&sort=created&direction=desc'), headers, `${repo} issues`), parseRepoIssues);
         }
         if (trackIssues || trackPulls) {
-          pulls = parseRepoPulls(await fetchJson(http, repoUrl(repo, '/pulls?state=open&per_page=100&sort=created&direction=desc'), headers, `${repo} pulls`));
+          const rows = await fetchJson(http, repoUrl(repo, '/pulls?state=open&per_page=100&sort=created&direction=desc'), headers, `${repo} pulls`, source);
+          pulls = parsePage(rows, parseRepoPulls);
+          if (source?.verified) page = openPullPage(repo, raw, rows, now());
         }
         if (trackReleases) {
-          releases = parseReleases(await fetchJson(http, repoUrl(repo, '/releases?per_page=30'), headers, `${repo} releases`));
+          releases = parsePage(await fetchJson(http, repoUrl(repo, '/releases?per_page=30'), headers, `${repo} releases`), parseReleases);
         }
         const delta = buildRepoDelta({
           repo,
@@ -257,10 +309,11 @@ export default {
           trackPulls,
           trackReleases
         });
+        // Nothing from this page is added to the cursor, feed, audit or summary.
+        if (page) recordPulls(repo, page);
         prevRepos[repo] = delta.snapshot;
         results.push(delta.repo);
         drafts.push(...delta.drafts);
-        if (releases.length) prevRepos[repo].releaseIds = releases.map((item) => item.id).slice(-MAX_KNOWN);
       } catch (error) {
         if (isStopError(error)) throw error;
         const message = String(error?.message ?? error).slice(0, 200);
