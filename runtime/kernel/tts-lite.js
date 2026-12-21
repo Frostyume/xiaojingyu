@@ -10,7 +10,7 @@ export const TTS_LITE_DEFAULTS = Object.freeze({
   engine: 'auto',          // 'off' | 'auto' | 'lite-sapi' | 'lite-onnx'
   maxChars: 200,
   timeoutMs: 8000,
-  maxAudioBytes: 1024 * 1024, // 1 MiB WAV 上限
+  maxAudioBytes: 2.5 * 1024 * 1024, // 2.5 MiB WAV 上限（16kHz 单声道 16-bit 可容纳 ~80 秒）
   rate: 0,                 // -5..5（SAPI 语速偏移，可按心情微调）
 });
 
@@ -42,7 +42,8 @@ const SAPI_SCRIPT = "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName Sys
   "if ($rate -lt -5) { $rate = -5 }; if ($rate -gt 5) { $rate = 5 }; " +
   "if (-not $text -or -not $out) { exit 2 }; " +
   "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; " +
-  "try { $s.Rate = $rate; $s.SetOutputToWaveFile($out); $s.Speak($text) } finally { $s.Dispose() }";
+  "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); " +
+  "try { $s.Rate = $rate; $s.SetOutputToWaveFile($out, $fmt); $s.Speak($text) } finally { $s.Dispose() }";
 
 function clampInt(value, fallback, min, max) {
   const number = Number(value);

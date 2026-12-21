@@ -183,6 +183,7 @@ import { handleMobileRequest } from '../console/mobile.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { createMemoryRouteHandler } from '../console/routes-memory.js';
 import { createGovernanceRouteHandler } from '../console/routes-governance.js';
+import { createActionLedger } from '../runtime/kernel/action-envelope.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -9313,7 +9314,58 @@ async function main() {
       listPersonalFacts,
       personalMemorySource: PERSONAL_MEMORY_SOURCE,
     });
-    const handleGovernanceRequest = createGovernanceRouteHandler({ getCfg: () => cfg });
+    let actionLedger = null;
+    try {
+      const useDiskLedger = Boolean(ownsInstanceLock && cfg?.storage?.enabled !== false);
+      if (useDiskLedger) {
+        const ledgerDir = path.join(STATE_DIR, 'db');
+        fs.mkdirSync(ledgerDir, { recursive: true });
+        actionLedger = createActionLedger({ dbPath: path.join(ledgerDir, 'action-ledger.db') });
+      } else {
+        actionLedger = createActionLedger({ dbPath: ':memory:' });
+      }
+      exitSavers.push(() => { try { actionLedger?.close?.(); } catch {} });
+    } catch (error) {
+      log(`[governance] 行动台账初始化失败，回退内存台账：${error?.message ?? error}`);
+      try { actionLedger = createActionLedger({ dbPath: ':memory:' }); } catch { actionLedger = null; }
+    }
+    const handleGovernanceRequest = createGovernanceRouteHandler({
+      getCfg: () => cfg,
+      getActionLedger: () => actionLedger,
+      getInstanceLockInfo: () => ownsInstanceLock ? { held: true, ownerTag: 'whale-bridge', pid: process.pid } : null,
+      getProviderSummary: () => Array.isArray(cfg?.providers)
+        ? cfg.providers.map(p => ({
+          id: String(p?.id || 'provider'),
+          kind: String(p?.kind || 'openai-compat'),
+          local: p?.kind === 'ollama' || p?.local === true,
+          configured: Boolean(p?.baseUrl || p?.apiKeyEnv),
+        }))
+        : [],
+      getDailyTokenCost: (day) => {
+        try {
+          if (!tokenLedger || !actionLedger || day !== actionLedger.dayKey()) return 0;
+          const total = Number(tokenLedger.summary?.()?.totals?.cost);
+          return Number.isFinite(total) && total > 0 ? total : 0;
+        } catch { return 0; }
+      },
+    });
+    const blockIfEmergencyStop = (pathname, sendJson) => {
+      try {
+        if (actionLedger?.isEmergencyStop?.() === true) {
+          try {
+            actionLedger.record({
+              level: 'L2',
+              actionType: 'governance.emergency_block',
+              decision: 'deny-emergency-stop',
+              targetSummary: pathname,
+            });
+          } catch {}
+          sendJson({ ok: false, error: '已开启紧急急停，已阻断自主外发/写入动作' }, 409);
+          return true;
+        }
+      } catch {}
+      return false;
+    };
 
     const server = http.createServer(async (req, res) => {
       let url;
@@ -10575,6 +10627,7 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/inner-life/share') {
+          if (blockIfEmergencyStop(url.pathname, sendJson)) return;
           if (!innerLife) { sendJson({ ok: false, error: '内心生活未初始化' }, 503); return; }
           const body = await readBody();
           const action = String(body.action ?? '').trim();
@@ -10582,6 +10635,7 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/inner-life/qzone') {
+          if (blockIfEmergencyStop(url.pathname, sendJson)) return;
           if (!innerLife) { sendJson({ ok: false, error: '内心生活未初始化' }, 503); return; }
           const body = await readBody();
           const action = String(body.action ?? '').trim();
@@ -10595,6 +10649,7 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/inner-life/life-share') {
+          if (blockIfEmergencyStop(url.pathname, sendJson)) return;
           if (!innerLife) { sendJson({ ok: false, error: '内心生活未初始化' }, 503); return; }
           const body = await readBody();
           const action = String(body.action ?? '').trim();
@@ -10618,6 +10673,7 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/inner-life/run') {
+          if (blockIfEmergencyStop(url.pathname, sendJson)) return;
           const body = await readBody();
           const job = String(body.job ?? '').trim();
           if (!['reflection', 'curiosity', 'qzone', 'aiTips', 'lifeShare'].includes(job)) {
@@ -16030,7 +16086,10 @@ async function main() {
         lanHosts = lanHostsFromInterfaces(consoleBoundPort, os.networkInterfaces());
         log(`本地控制台已启动：http://127.0.0.1:${consoleBoundPort}`);
         log(`局域网访问已开启（监听 0.0.0.0:${consoleBoundPort}，强制令牌鉴权）；手机与本机需在同一 WiFi`);
-        for (const host of lanHosts) log(`局域网实时页：http://${host}/live（令牌见 state/console-token，勿外传）`);
+        for (const host of lanHosts) {
+          log(`局域网实时页：http://${host}/live（令牌见 state/console-token，勿外传）`);
+          log(`局域网手机伴侣：http://${host}/mobile（令牌见 state/console-token，勿外传）`);
+        }
         if (!lanHosts.length) log('未找到非内部 IPv4 网卡：局域网设备暂时无法访问，请检查网络连接后重启桥接');
       } else {
         log(`本地控制台已启动：http://127.0.0.1:${consoleBoundPort}`);

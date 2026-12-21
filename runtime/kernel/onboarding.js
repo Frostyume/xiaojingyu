@@ -111,7 +111,13 @@ export function probePkmDirectory(dirPath, options = {}) {
   if (typeof dirPath !== 'string' || !dirPath.trim()) {
     return pkmFailure('pkm-path-empty', '请填写本地笔记目录的绝对路径');
   }
-  const raw = dirPath.trim();
+  const trimmed = dirPath.trim();
+  const raw = trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+  if (!raw) {
+    return pkmFailure('pkm-path-empty', '请填写本地笔记目录的绝对路径');
+  }
   if (CONTROL_CHARS_RE.test(raw)) {
     return pkmFailure('pkm-path-invalid', '目录路径包含非法控制字符或 NUL');
   }
@@ -286,6 +292,14 @@ export function buildOnboardingSummary({ cfg = {}, status = {}, activePreset = '
   const dshReady = Boolean(status?.dshReady);
   const snowlumaConnected = Boolean(status?.snowluma?.connected);
   const storageEnabled = cfg?.storage?.enabled !== false;
+  const pkmCfg = cfg?.pkm && typeof cfg.pkm === 'object' ? cfg.pkm : {};
+  const pkmAllowCount = Array.isArray(pkmCfg.allowlist) ? pkmCfg.allowlist.filter(item => typeof item === 'string' && item.trim()).length : 0;
+  const pkmOn = pkmCfg.enabled === true && pkmAllowCount > 0;
+  const calWriteCfg = cfg?.calendarWrite && typeof cfg.calendarWrite === 'object' ? cfg.calendarWrite : {};
+  const calOn = calWriteCfg.enabled === true;
+  const mailSendCfg = cfg?.mailSend && typeof cfg.mailSend === 'object' ? cfg.mailSend : {};
+  const mailAllowCount = Array.isArray(mailSendCfg.allowedRecipients) ? mailSendCfg.allowedRecipients.filter(item => typeof item === 'string' && item.trim()).length : 0;
+  const mailOn = mailSendCfg.enabled === true && mailAllowCount > 0;
   return {
     dshReady,
     snowlumaConnected,
@@ -296,9 +310,9 @@ export function buildOnboardingSummary({ cfg = {}, status = {}, activePreset = '
       { id: 'dsh', label: 'DSH 思考引擎', level: dshReady ? 'ok' : 'warn', detail: dshReady ? '已就绪' : '未连接，请确认 DSH 已启动' },
       { id: 'storage', label: '本地 SQLite 存储', level: storageEnabled ? 'ok' : 'warn', detail: storageEnabled ? '已启用（本地 WAL）' : '未启用' },
       { id: 'qq', label: 'QQ 渠道（SnowLuma）', level: snowlumaConnected ? 'ok' : 'info', detail: snowlumaConnected ? '已连接' : '未连接（仅用桌面端可忽略）' },
-      { id: 'pkm', label: '本地知识库（PKM）', level: 'info', detail: '默认关闭 · 可通过向导第 2 步试检目录' },
-      { id: 'calendar', label: '日历写入（CalDAV）', level: 'info', detail: '默认关闭 · 需显式开启并确认卡片' },
-      { id: 'mail', label: '邮件审批发件', level: 'info', detail: '默认关闭 · 需配置收件白名单后启用' },
+      { id: 'pkm', label: '本地知识库（PKM）', level: pkmOn ? 'ok' : 'info', detail: pkmOn ? `已启用（白名单 ${pkmAllowCount} 个目录）` : '默认关闭 · 可通过向导第 2 步试检目录' },
+      { id: 'calendar', label: '日历写入（CalDAV）', level: calOn ? 'ok' : 'info', detail: calOn ? '已启用（仍需预览确认卡片）' : '默认关闭 · 需显式开启并确认卡片' },
+      { id: 'mail', label: '邮件审批发件', level: mailOn ? 'ok' : 'info', detail: mailOn ? `已启用（白名单 ${mailAllowCount} 项）` : '默认关闭 · 需配置收件白名单后启用' },
     ],
   };
 }

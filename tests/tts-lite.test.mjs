@@ -61,7 +61,7 @@ function stubRunner(t, { buffer = wavBuffer(), code = 0, write = true, hang = fa
 test('tts-lite constants expose the frozen contract values', () => {
   assert.equal(Object.isFrozen(TTS_LITE_DEFAULTS), true);
   assert.deepEqual({ ...TTS_LITE_DEFAULTS }, {
-    engine: 'auto', maxChars: 200, timeoutMs: 8000, maxAudioBytes: 1024 * 1024, rate: 0,
+    engine: 'auto', maxChars: 200, timeoutMs: 8000, maxAudioBytes: 2.5 * 1024 * 1024, rate: 0,
   });
   assert.equal(Object.isFrozen(TTS_LITE_CODES), true);
   assert.deepEqual({ ...TTS_LITE_CODES }, {
@@ -268,9 +268,9 @@ test('createLiteTts: timeout, oversize output, non-WAV headers, short files and 
   });
   assert.equal((await flagged.synthesize({ text: '超时标记' })).code, 'tts-lite-timeout');
 
-  // 超 1MiB 输出。
+  // 超 2.5MiB 输出。
   const dirLarge = tempDir(t);
-  const big = Buffer.concat([wavBuffer({ pcmBytes: 16 }), Buffer.alloc(1024 * 1024, 0)]);
+  const big = Buffer.concat([wavBuffer({ pcmBytes: 16 }), Buffer.alloc(Math.floor(2.5 * 1024 * 1024), 0)]);
   const largeLite = createLiteTts({ engine: 'lite-sapi' }, {
     platform: 'win32', runProcess: stubRunner(t, { buffer: big }), tmpDir: dirLarge,
   });

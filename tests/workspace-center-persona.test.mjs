@@ -150,7 +150,7 @@ function personaRoute(state) {
     }
     if (path === '/api/preset/sim-prompt/restore' && method === 'POST') {
       state.simContent = '已还原的仿真提示词内容';
-      return { status: 200, json: { ok: true, restoredFrom: 'qq-chat-v2.bak.yaml', requiresRestart: true } };
+      return { status: 200, json: { ok: true, restoredFrom: 'qq-chat.bak.yaml', requiresRestart: true } };
     }
     if (path.startsWith('/api/relationships?')) {
       return {
@@ -398,7 +398,7 @@ test('persona: sim-prompt edit/cancel/save-confirm/restore-confirm', async t => 
   await simPanel.getByText('保存会改写该代预设的源文件并同步到 DSH 的 preset 目录（新会话生效，进行中的会话需重置或重启 DSH）。确定继续？').waitFor();
   await simPanel.getByRole('button', { name: '确认执行' }).click();
   const saveCall = await ui.waitForCall(c => c.path === '/api/preset/sim-prompt' && c.method === 'POST');
-  assert.deepEqual(saveCall.body, { preset: 'qq-chat-v2', content: '更新后的仿真提示词' });
+  assert.deepEqual(saveCall.body, { preset: 'qq-chat', content: '更新后的仿真提示词' });
   await simPanel.getByText('✅ 已保存并同步到 DSH；重启 DSH 后生效').waitFor();
   assert.match(await simPanel.innerText(), /已保存，待重启 DSH/);
 
@@ -407,7 +407,7 @@ test('persona: sim-prompt edit/cancel/save-confirm/restore-confirm', async t => 
   await simPanel.getByText('还原到该代预设上一次保存前的备份？当前改动会丢失（原文件会先自动备份）。').waitFor();
   await simPanel.getByRole('button', { name: '确认执行' }).click();
   await ui.waitForCall(c => c.path === '/api/preset/sim-prompt/restore');
-  await simPanel.getByText('✅ 已还原（qq-chat-v2.bak.yaml）；重启 DSH 后生效').waitFor();
+  await simPanel.getByText('✅ 已还原（qq-chat.bak.yaml）；重启 DSH 后生效').waitFor();
   assert.equal(await simArea.inputValue(), '已还原的仿真提示词内容');
 
   assert.deepEqual(ui.errors, []);

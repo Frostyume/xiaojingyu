@@ -89,7 +89,7 @@ test('2. mobile.html 静态安全断言 + handleMobileRequest 单元行为', () 
   assert.ok(html.includes('<link rel="manifest" href="/mobile/manifest.json">'));
   assert.ok(html.includes("history.replaceState(null, '', '/mobile')"));
   assert.ok(html.includes("'serviceWorker' in navigator"));
-  assert.ok(html.includes("navigator.serviceWorker.register('/mobile/sw.js')"));
+  assert.ok(html.includes("navigator.serviceWorker.register('/mobile/sw.js', { scope: '/mobile' })"));
   assert.ok(html.includes("'x-console-token': token"));
   assert.ok(html.includes("'content-type': 'application/json'"));
   assert.ok(html.includes('textContent') && html.includes('document.createElement'));
@@ -136,6 +136,7 @@ test('2. mobile.html 静态安全断言 + handleMobileRequest 单元行为', () 
     const swRes = makeRes();
     assert.equal(handleMobileRequest({ req: { method: 'GET' }, res: swRes, url: new URL('/mobile/sw.js', 'http://127.0.0.1'), root: emptyRoot, headers, sendJson }), true);
     assert.match(swRes.headers['content-type'], /javascript/);
+    assert.equal(swRes.headers['service-worker-allowed'], '/mobile');
     assert.ok(swRes.body.includes("const SHELL_ASSETS = ['/mobile', '/live-assets/whale-pixel-idle.png'];"));
     assert.ok(swRes.body.includes("if (req.method !== 'GET') return;"));
     assert.ok(swRes.body.includes("if (parsed.origin !== self.location.origin) return;"));
@@ -171,6 +172,7 @@ test('3. 真起 harness 控制台：/mobile 静态壳免令牌、坏 Host 403、
     const swRes = await httpRequest(port, '/mobile/sw.js');
     assert.equal(swRes.status, 200);
     assert.match(swRes.headers['content-type'], /javascript/);
+    assert.equal(swRes.headers['service-worker-allowed'], '/mobile');
     assert.ok(swRes.body.includes("route.indexOf('/api/') === 0"));
     assert.ok(swRes.body.includes("req.method !== 'GET'"));
 

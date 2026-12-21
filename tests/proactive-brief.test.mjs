@@ -89,7 +89,7 @@ test('buildProactiveBrief: all five sources hit, caps at three cards sorted by p
   const expectedDrafts = [
     '帮我核对今天日程和提醒的冲突，并建议新的空闲时段（请先预览再让我确认）',
     '帮我列出今天已逾期和待确认的委托，方便我逐条处理',
-    '帮我整理今天需要关注的邮件重点，并草拟回复预览（未经我确认不要发送）',
+    '帮我整理今天需要关注的邮件重点，并先给出待确认的回复建议（未经我确认不要发送）',
   ];
   assert.deepEqual(result.actionCards.map((card) => card.chatDraft), expectedDrafts);
   for (const card of result.actionCards) {

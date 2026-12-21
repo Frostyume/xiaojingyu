@@ -18,7 +18,7 @@ const MOBILE_MANIFEST = Object.freeze({
 // 极简安全 Service Worker：只预缓存静态外壳；非 GET、跨源或 /api/* 请求一律直接跳过，
 // 绝不缓存任何 API 数据、响应或令牌。
 const MOBILE_SW_JS = `/* 小鲸鱼手机壳 Service Worker：只缓存静态外壳，绝不缓存 API 数据或令牌。 */
-const CACHE_NAME = 'whale-mobile-shell-v1';
+const CACHE_NAME = 'whale-mobile-shell-v2';
 const SHELL_ASSETS = ['/mobile', '/live-assets/whale-pixel-idle.png'];
 
 self.addEventListener('install', (event) => {
@@ -47,18 +47,16 @@ self.addEventListener('fetch', (event) => {
   if (parsed.origin !== self.location.origin) return;
   const route = parsed.pathname;
   if (route.indexOf('/api/') === 0) return;
+  if (parsed.search) return;
   if (SHELL_ASSETS.indexOf(route) === -1) return;
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
-        }
-        return res;
-      }).catch(() => caches.match('/mobile'));
-    })
+    fetch(req).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
+      }
+      return res;
+    }).catch(() => caches.match(req).then((cached) => cached || caches.match('/mobile')))
   );
 });
 `;
@@ -81,7 +79,11 @@ export function handleMobileRequest({ req, res, url, root, headers, sendJson }) 
     return true;
   }
   if (pathname === '/mobile/sw.js') {
-    res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', ...headers });
+    res.writeHead(200, {
+      'content-type': 'application/javascript; charset=utf-8',
+      'service-worker-allowed': '/mobile',
+      ...headers,
+    });
     res.end(MOBILE_SW_JS);
     return true;
   }

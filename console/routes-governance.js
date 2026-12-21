@@ -23,6 +23,7 @@ export function createGovernanceRouteHandler(deps = {}) {
   const getActionLedger = callback('getActionLedger', () => null);
   const getProviderSummary = callback('getProviderSummary', () => []);
   const getInstanceLockInfo = callback('getInstanceLockInfo', () => null);
+  const getDailyTokenCost = callback('getDailyTokenCost', () => 0);
   const skillToolRunner = typeof source.skillToolRunner === 'function' ? source.skillToolRunner : null;
 
   // 台账实例闭包内懒创建：优先用宿主注入；否则建内存台账（绝不往 state/ 写任何文件）。
@@ -86,8 +87,39 @@ export function createGovernanceRouteHandler(deps = {}) {
         sendJson({ ok: false, code: 'bundle-invalid' }, 400);
         return true;
       }
-      // 只读查验 .whale 元数据头：绝不解密、绝不写盘。
-      const inspected = inspectWhaleBundleHeader(Buffer.from(base64, 'base64'));
+      // 只读查验 .whale 元数据头：绝不解密、绝不写盘。兼容二进制主权包与桌面对话加密归档（whale-desktop JSON）。
+      const rawBuf = Buffer.from(base64, 'base64');
+      let inspected = inspectWhaleBundleHeader(rawBuf);
+      if (!inspected || inspected.ok !== true) {
+        try {
+          const text = rawBuf.toString('utf8');
+          if (text.trimStart().startsWith('{')) {
+            const parsed = JSON.parse(text);
+            const hasUnsafe = k => Object.prototype.hasOwnProperty.call(parsed, k);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+                !hasUnsafe('__proto__') && !hasUnsafe('constructor') && !hasUnsafe('prototype') &&
+                parsed.format === 'whale-desktop') {
+              inspected = {
+                ok: true,
+                header: {
+                  format: 'whale-desktop',
+                  kind: 'desktop-chat-archive',
+                  version: Number.isSafeInteger(parsed.version) ? parsed.version : 1,
+                  exportedAt: Number.isFinite(Number(parsed.exportedAt)) ? Number(parsed.exportedAt) : 0,
+                  cipher: typeof parsed.cipher === 'string' && parsed.cipher ? parsed.cipher : 'aes-256-gcm',
+                  kdf: {
+                    alg: typeof parsed.kdf === 'string' && parsed.kdf ? parsed.kdf : 'PBKDF2-SHA256',
+                    N: Number.isSafeInteger(parsed.iterations) ? parsed.iterations : 0,
+                    r: 0,
+                    p: 0,
+                  },
+                  counts: { memories: 0, relationships: 0, preferences: 0 },
+                },
+              };
+            }
+          }
+        } catch { /* 非 JSON 或结构不合法时保持原错误返回 */ }
+      }
       sendJson(inspected, inspected && inspected.ok === true ? 200 : 400);
       return true;
     }
@@ -104,7 +136,12 @@ export function createGovernanceRouteHandler(deps = {}) {
         sendJson({ ok: true, format: 'csv', dayKey: day, csv: ledger.exportReceiptCsv(day) });
         return true;
       }
-      sendJson(ledger.buildDailyReceipt({ dayKey: day }));
+      let extraTokenCostCny = 0;
+      try {
+        const rawCost = Number(getDailyTokenCost(day));
+        if (Number.isFinite(rawCost) && rawCost > 0) extraTokenCostCny = rawCost;
+      } catch { extraTokenCostCny = 0; }
+      sendJson(ledger.buildDailyReceipt({ dayKey: day, extraTokenCostCny }));
       return true;
     }
 

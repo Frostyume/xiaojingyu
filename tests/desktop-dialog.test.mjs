@@ -711,7 +711,7 @@ test('private memory: real encrypted mailbox rechecks before disclosure and agai
   const path = await import('node:path');
   const { randomBytes } = await import('node:crypto');
   for (const revoke of [0, 1, 2]) {
-    const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'whale-memory-dialog-'));
+    const temp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'whale-memory-dialog-'));
     const root = path.join(temp, 'bridge'), stateDir = path.join(root, 'state');
     const keyFile = path.join(temp, 'trial-memory.key');
     fs.mkdirSync(stateDir, { recursive: true });
@@ -790,7 +790,7 @@ test('private memory: owner question, host-bound answer and explicit single QQ a
   const { randomBytes } = await import('node:crypto');
   const nonce = () => randomBytes(16).toString('hex');
   for (const mode of ['approve', 'refresh', 'revoke', 'local']) {
-    const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'whale-inbox-'));
+    const temp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'whale-inbox-'));
     const root = path.join(temp, 'bridge'), stateDir = path.join(root, 'state');
     const keyFile = path.join(temp, 'trial-memory.key'), received = [];
     fs.mkdirSync(stateDir, { recursive: true });

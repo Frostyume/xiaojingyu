@@ -232,7 +232,7 @@ export function buildProactiveBrief(input = {}) {
       '高优邮件：' + first.subject + '（' + first.reason + '）',
       '高优未读 ' + mail.source.priorityCount + ' 封' + (first.time ? '，最近 ' + first.time : '') +
         (senders ? '，来自 ' + senders : '') + '；仅标题与原因，不含正文',
-      '帮我整理今天需要关注的邮件重点，并草拟回复预览（未经我确认不要发送）');
+      '帮我整理今天需要关注的邮件重点，并先给出待确认的回复建议（未经我确认不要发送）');
   }
   if (papers.source.enabled && papers.items.length > 0) {
     const first = papers.items[0];

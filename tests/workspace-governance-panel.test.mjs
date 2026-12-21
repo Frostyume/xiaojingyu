@@ -106,7 +106,7 @@ test('governance panel: 急停切换需二次确认，确认后刷新为「急�
 
   // 第一次点击：只展示确认文案，不发 POST
   await panel.getByRole('button', { name: '开启紧急急停' }).click();
-  const confirm = panel.locator('.wh-confirm', { hasText: '确定开启紧急急停？开启后将立即阻断所有 L3 自动动作，仅保留只读与人工确认操作。' });
+  const confirm = panel.locator('.wh-confirm', { hasText: '确定开启紧急急停？开启后将立即阻断自主外发与外部写动作，仅保留只读查验与急停控制。' });
   await confirm.waitFor({ state: 'visible' });
   assert.equal(stopCalls().length, 0, '首次点击不得发 POST');
   // 取消：不发 POST
@@ -125,11 +125,11 @@ test('governance panel: 急停切换需二次确认，确认后刷新为「急�
     const el = Array.from(document.querySelectorAll('.wh-center .wh-panel'))
       .find(node => (node.textContent || '').includes('信任治理与主权工具'));
     const text = el ? el.textContent || '' : '';
-    return text.includes('已开启（L3 自动动作全部阻断）') && text.includes('解除紧急急停');
+    return text.includes('已开启（自主/外部写动作已阻断，仅保留只读与急停控制）') && text.includes('解除紧急急停');
   });
   const refreshedText = await panel.innerText();
   assert.ok(refreshedText.includes('急停已开启'));
-  assert.ok(refreshedText.includes('已开启（L3 自动动作全部阻断）'));
+  assert.ok(refreshedText.includes('已开启（自主/外部写动作已阻断，仅保留只读与急停控制）'));
   assert.equal(await panel.getByRole('button', { name: '解除紧急急停' }).isVisible(), true);
   assert.equal(await panel.getByRole('button', { name: '开启紧急急停' }).count(), 0);
   assert.deepEqual(ui.errors, []);

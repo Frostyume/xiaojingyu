@@ -47,19 +47,23 @@
     border-bottom: 1px solid var(--line);
     backdrop-filter: blur(8px);
   }
-  .brand { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand-left { display: flex; flex-direction: column; min-width: 0; }
   .brand-name { font-size: 16px; font-weight: 700; letter-spacing: 0.5px; color: var(--accent-2); }
-  .brand-state { font-size: 11px; color: var(--muted); }
+  .brand-state { font-size: 12px; color: var(--muted); }
+  .brand-actions { display: flex; gap: 6px; flex: 0 0 auto; }
   .gate { display: flex; gap: 8px; margin-top: 8px; }
+  .gate[hidden] { display: none; }
   .token-input {
     flex: 1 1 auto;
     min-width: 0;
-    height: 40px;
+    height: 44px;
     padding: 0 12px;
     border-radius: 10px;
     border: 1px solid var(--line);
     background: var(--panel);
     color: var(--text);
+    font-size: 16px;
     outline: none;
   }
   .token-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(92, 200, 255, 0.22); }
@@ -67,7 +71,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 40px;
+    min-height: 44px;
     padding: 0 14px;
     border-radius: 10px;
     border: 1px solid var(--line);
@@ -77,6 +81,8 @@
     font-weight: 600;
     cursor: pointer;
   }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-compact { min-height: 44px; padding: 0 12px; font-size: 12px; }
   .btn:active { transform: translateY(1px); }
   .btn-primary { border-color: rgba(92, 200, 255, 0.55); background: #173a5c; color: var(--accent-2); }
   .btn-danger { border-color: rgba(248, 113, 113, 0.6); background: #471c24; color: #fecaca; }
@@ -115,7 +121,7 @@
     flex: none;
   }
   .headline { font-size: 14px; line-height: 1.6; color: var(--text); }
-  .meta { margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
   .note {
     font-size: 12px;
     color: var(--warn);
@@ -144,7 +150,7 @@
     height: 22px;
     padding: 0 8px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     border: 1px solid var(--line);
     white-space: nowrap;
@@ -231,8 +237,14 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <div class="brand-name">小鲸鱼伴侣</div>
-    <div class="brand-state" id="connState">未连接</div>
+    <div class="brand-left">
+      <div class="brand-name">小鲸鱼伴侣</div>
+      <div class="brand-state" id="connState">未连接</div>
+    </div>
+    <div class="brand-actions">
+      <button id="refreshBtn" class="btn btn-compact" type="button">刷新</button>
+      <button id="disconnectBtn" class="btn btn-compact" type="button" hidden>断开</button>
+    </div>
   </div>
   <form class="gate" id="gateForm" autocomplete="off">
     <input id="tokenInput" class="token-input" type="password" placeholder="输入控制台令牌" aria-label="控制台访问令牌" autocomplete="off">
@@ -267,16 +279,22 @@
   var tokenInput = document.getElementById('tokenInput');
   var gateForm = document.getElementById('gateForm');
   var connState = document.getElementById('connState');
+  var refreshBtn = document.getElementById('refreshBtn');
+  var disconnectBtn = document.getElementById('disconnectBtn');
   var confirmLayer = document.getElementById('confirmLayer');
+  var confirmText = document.getElementById('confirmText');
   var confirmApproveBtn = document.getElementById('confirmApproveBtn');
   var confirmCancelBtn = document.getElementById('confirmCancelBtn');
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
 
   var token = '';
+  var authState = 'idle'; // 'idle' | 'connected' | 'unauthorized' | 'offline'
   var currentTab = 'brief';
   var renderSeq = 0;
   var pendingConfirmId = '';
+  var decidingId = '';
   var reviewNotice = '';
+  var liveTimer = null;
 
   (function readTokenFromQuery() {
     var params = new URLSearchParams(window.location.search);
@@ -306,7 +324,54 @@
   }
 
   function connectState() {
-    connState.textContent = token ? '已连接（本次会话）' : '未连接';
+    if (authState === 'connected') {
+      connState.textContent = '已连接（本次会话）';
+      gateForm.hidden = true;
+      disconnectBtn.hidden = false;
+    } else if (authState === 'unauthorized') {
+      connState.textContent = '未连接';
+      gateForm.hidden = false;
+      disconnectBtn.hidden = true;
+    } else if (authState === 'offline') {
+      connState.textContent = '离线';
+      gateForm.hidden = false;
+      disconnectBtn.hidden = !token;
+    } else {
+      connState.textContent = '未连接';
+      gateForm.hidden = false;
+      disconnectBtn.hidden = !token;
+    }
+  }
+
+  function updateAuthFromRes(res) {
+    if (res && res.ok) authState = 'connected';
+    else if (res && (res.status === 401 || res.status === 403)) authState = 'unauthorized';
+    else if (res && res.status === 0) authState = 'offline';
+    connectState();
+  }
+
+  function retryButton(label) {
+    var btn = el('button', 'btn', label || '重试');
+    btn.type = 'button';
+    btn.style.marginTop = '10px';
+    btn.addEventListener('click', function () { refreshCurrentTab(); });
+    return btn;
+  }
+
+  function stopLivePolling() {
+    if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+  }
+
+  function scheduleLivePolling() {
+    stopLivePolling();
+    if (currentTab !== 'live' || document.visibilityState === 'hidden') return;
+    liveTimer = setTimeout(function () {
+      liveTimer = null;
+      if (currentTab === 'live' && document.visibilityState !== 'hidden') {
+        var seq = ++renderSeq;
+        renderLive(function () { return seq !== renderSeq; }, true);
+      }
+    }, 5000);
   }
 
   async function apiGet(path) {
@@ -343,9 +408,10 @@
     var card = el('section', 'card');
     card.appendChild(el('div', 'card-head', title));
     if (res.status === 401 || res.status === 403) {
-      card.appendChild(el('div', 'empty', '未授权：请在顶部输入控制台令牌后点「连接」'));
+      card.appendChild(el('div', 'empty', token ? '未授权：令牌无效或已轮换，请重新输入后点「连接」' : '未授权：请在顶部输入控制台令牌后点「连接」'));
     } else {
       card.appendChild(el('div', 'empty', '读取失败（' + (res.status ? 'HTTP ' + res.status : '网络不可用') + '），请稍后重试'));
+      card.appendChild(retryButton('重试'));
     }
     return card;
   }
@@ -354,6 +420,7 @@
     show(el('div', 'loading', '正在读取今日简报…'));
     var res = await apiGet('/api/brief/proactive');
     if (isStale()) return;
+    updateAuthFromRes(res);
     if (!res.ok || !res.data || res.data.ok !== true) {
       show(unauthorizedOrError(res, '今日简报'));
       return;
@@ -387,8 +454,9 @@
       var enabled = src.enabled === true;
       var row = el('div', 'row');
       row.appendChild(el('span', 'row-label', label));
-      var statusText = enabled ? (src.status === 'ok' ? '有更新' : '正常') : '未开启';
-      var statusClass = enabled ? (src.status === 'ok' ? 'pill-ok' : 'pill-muted') : 'pill-muted';
+      var hasConflict = key === 'agenda' && Number(src.conflictCount) > 0;
+      var statusText = enabled ? (hasConflict ? '有冲突' : (src.status === 'ok' ? '有更新' : '正常')) : '未开启';
+      var statusClass = enabled ? (hasConflict ? 'pill-warn' : (src.status === 'ok' ? 'pill-ok' : 'pill-muted')) : 'pill-muted';
       row.appendChild(el('span', 'pill ' + statusClass, statusText));
       if (src.summary) row.appendChild(el('div', 'row-detail', src.summary));
       sourceList.appendChild(row);
@@ -422,6 +490,7 @@
     if (isStale()) return;
     var proposalsRes = results[0];
     var statusRes = results[1];
+    updateAuthFromRes(statusRes.ok ? statusRes : proposalsRes);
     var nodes = [];
 
     if (reviewNotice) {
@@ -464,10 +533,13 @@
     } else if (propData.enabled !== true) {
       propCard.appendChild(el('div', 'empty', '睡眠巩固未启用，暂无待审提案'));
     } else {
-      var allPending = Array.isArray(propData.proposals) ? propData.proposals : [];
+      var allPending = Array.isArray(propData.pending)
+        ? propData.pending
+        : (Array.isArray(propData.proposals) ? propData.proposals : []);
       var pending = [];
       for (var k = 0; k < allPending.length; k += 1) {
-        if (allPending[k] && allPending[k].status === 'pending') pending.push(allPending[k]);
+        var rowItem = allPending[k];
+        if (rowItem && (!rowItem.status || rowItem.status === 'pending')) pending.push(rowItem);
       }
       if (!pending.length) {
         propCard.appendChild(el('div', 'empty', '暂无待审删除提案'));
@@ -475,16 +547,29 @@
         for (var m = 0; m < pending.length; m += 1) {
           (function (item) {
             var box = el('div', 'proposal');
-            box.appendChild(el('div', 'proposal-title', '待删除经历 · ' + String(item.id || '')));
+            var propId = String(item.id || '');
+            box.setAttribute('data-proposal-id', propId);
+            var targetLabel = [item.targetKind, item.targetId].filter(Boolean).join(' ') || propId;
+            box.appendChild(el('div', 'proposal-title', '待删除 · ' + targetLabel));
             if (item.evidence) box.appendChild(el('div', 'proposal-detail', item.evidence));
+            if (propId && targetLabel !== propId) box.appendChild(el('div', 'meta', '编号：' + propId));
             if (item.reason) box.appendChild(el('div', 'meta', '原因：' + item.reason));
+            if (item.createdAt) {
+              box.appendChild(el('div', 'meta', '提出于：' + new Date(Number(item.createdAt)).toLocaleString('zh-CN', { hour12: false })));
+            }
             var actions = el('div', 'proposal-actions');
             var approveBtn = el('button', 'btn btn-danger', '批准');
             approveBtn.type = 'button';
+            approveBtn.disabled = decidingId === String(item.id || '');
             approveBtn.addEventListener('click', function () { openConfirm(item); });
             var rejectBtn = el('button', 'btn', '拒绝');
             rejectBtn.type = 'button';
-            rejectBtn.addEventListener('click', function () { decideProposal(item && item.id, 'reject'); });
+            rejectBtn.disabled = decidingId === String(item.id || '');
+            rejectBtn.addEventListener('click', function () {
+              approveBtn.disabled = true;
+              rejectBtn.disabled = true;
+              decideProposal(item && item.id, 'reject');
+            });
             actions.appendChild(approveBtn);
             actions.appendChild(rejectBtn);
             box.appendChild(actions);
@@ -497,12 +582,14 @@
     show.apply(null, nodes);
   }
 
-  async function renderLive(isStale) {
-    show(el('div', 'loading', '正在读取实时状态…'));
+  async function renderLive(isStale, quiet) {
+    if (!quiet) show(el('div', 'loading', '正在读取实时状态…'));
     var res = await apiGet('/api/live/snapshot');
     if (isStale()) return;
+    updateAuthFromRes(res);
     if (!res.ok || !res.data || res.data.ok !== true) {
       show(unauthorizedOrError(res, '实时状态'));
+      if (res.status !== 401 && res.status !== 403) scheduleLivePolling();
       return;
     }
     var d = res.data;
@@ -532,15 +619,20 @@
     card.appendChild(rows);
     if (persona.mode && persona.mode.label) card.appendChild(el('div', 'meta', '当前人格模式：' + String(persona.mode.label)));
     if (d.ts) card.appendChild(el('div', 'meta', '快照时间：' + new Date(Number(d.ts)).toLocaleTimeString('zh-CN', { hour12: false })));
-    if (d.paused === true) card.appendChild(el('div', 'meta', '桥接当前处于暂停状态'));
+    if (d.paused === true) card.appendChild(el('div', 'meta', '⚠ 桥接当前处于暂停状态'));
     show(card);
+    scheduleLivePolling();
   }
 
   function openConfirm(item) {
+    if (decidingId) return;
     pendingConfirmId = item && item.id ? String(item.id) : '';
     if (!pendingConfirmId) return;
+    var label = [item.targetKind, item.targetId].filter(Boolean).join(' ') || pendingConfirmId;
+    var idHint = label !== pendingConfirmId ? '（' + pendingConfirmId + '）' : '';
+    confirmText.textContent = '批准后会真的删除「' + label + '」' + idHint + '，不可恢复。';
     confirmLayer.hidden = false;
-    try { confirmApproveBtn.focus(); } catch (err) { /* ignore */ }
+    try { confirmCancelBtn.focus(); } catch (err) { /* ignore */ }
   }
 
   function closeConfirm() {
@@ -549,17 +641,29 @@
   }
 
   async function decideProposal(id, decision) {
-    if (!id) return;
-    var res = await apiPost('/api/cognition/proposals/decide', { id: id, decision: decision });
-    if (res.ok && res.data && res.data.ok === true) {
-      if (decision === 'approve') {
-        reviewNotice = '已批准并删除对应经历（删除 ' + String(res.data.deleted || 0) + ' 段）';
-      } else {
-        reviewNotice = '已拒绝该提案';
+    if (!id || decidingId) return;
+    decidingId = String(id);
+    var cards = view.querySelectorAll('.proposal');
+    for (var i = 0; i < cards.length; i += 1) {
+      if (cards[i].getAttribute('data-proposal-id') === decidingId) {
+        var btns = cards[i].querySelectorAll('button');
+        for (var j = 0; j < btns.length; j += 1) btns[j].disabled = true;
       }
-    } else {
-      var reason = res.data && res.data.error ? String(res.data.error) : (res.status ? 'HTTP ' + res.status : '网络不可用');
-      reviewNotice = '操作失败：' + reason;
+    }
+    try {
+      var res = await apiPost('/api/cognition/proposals/decide', { id: id, decision: decision });
+      if (res.ok && res.data && res.data.ok === true) {
+        if (decision === 'approve') {
+          reviewNotice = '已批准并删除对应经历（删除 ' + String(res.data.deleted || 0) + ' 段）';
+        } else {
+          reviewNotice = '已拒绝该提案';
+        }
+      } else {
+        var reason = res.data && res.data.error ? String(res.data.error) : (res.status ? 'HTTP ' + res.status : '网络不可用');
+        reviewNotice = '操作失败：' + reason;
+      }
+    } finally {
+      decidingId = '';
     }
     if (currentTab === 'review') refreshCurrentTab();
   }
@@ -578,10 +682,11 @@
   });
 
   function refreshCurrentTab() {
+    stopLivePolling();
     var seq = ++renderSeq;
     var isStale = function () { return seq !== renderSeq; };
     if (currentTab === 'review') { renderReview(isStale); return; }
-    if (currentTab === 'live') { renderLive(isStale); return; }
+    if (currentTab === 'live') { renderLive(isStale, false); return; }
     renderBrief(isStale);
   }
 
@@ -604,16 +709,37 @@
 
   gateForm.addEventListener('submit', function (event) {
     event.preventDefault();
-    token = tokenInput.value.trim();
+    var next = tokenInput.value.trim();
+    if (!next && token) { refreshCurrentTab(); return; }
+    token = next;
     tokenInput.value = '';
+    authState = 'idle';
     connectState();
     refreshCurrentTab();
+  });
+
+  refreshBtn.addEventListener('click', function () {
+    refreshCurrentTab();
+  });
+
+  disconnectBtn.addEventListener('click', function () {
+    stopLivePolling();
+    token = '';
+    tokenInput.value = '';
+    authState = 'idle';
+    connectState();
+    refreshCurrentTab();
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') stopLivePolling();
+    else if (currentTab === 'live') scheduleLivePolling();
   });
 
   connectState();
   refreshCurrentTab();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/mobile/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/mobile/sw.js', { scope: '/mobile' }).catch(() => {});
   }
 })();
 </script>

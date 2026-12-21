@@ -53,7 +53,7 @@ test('Managed Web shares a pending exchange and does not repeat a prompt on 401'
 // Exercise the real launcher state machine. All three process/network
 // primitives are replaced before any connect call is permitted.
 test('Managed Web childLifetime survives login rotation but never a child exit or explicit close', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-lifetime-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'whale-lifetime-'));
   const cli = path.join(root, 'dsh', 'lib', 'bin.js');
   const home = path.join(root, 'sandbox');
   const previous = process.env.DSH_HOME;

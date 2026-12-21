@@ -13,6 +13,16 @@ const MAX_IMAGE = 1536 * 1024;
 const MAX_PATH = 96;
 const MAX_QUERY = 512;
 const TIMEOUT = 8000;
+const ROUTE_TIMEOUTS = new Map([
+  ['/api/voice/lite/preview', 12000],
+  ['/api/search/test', 45000],
+  ['/api/features/life-panel', 45000],
+  ['/api/stickers/sync', 45000],
+  ['/api/esports/refresh', 45000],
+  ['/api/slang/research', 45000],
+  ['/api/mode', 45000],
+]);
+const timeoutFor = pathname => ROUTE_TIMEOUTS.get(pathname) || TIMEOUT;
 const TOKEN_TTL = 10000;
 const QUERY = /^[A-Za-z0-9%._~!$&'()*+,;=:@/?-]*$/;
 const IMAGE_PATHS = [
@@ -39,9 +49,9 @@ const get = new Set([
   '/api/mood/history', '/api/voice-style', '/api/voice/list', '/api/voice/lite/status', '/api/signature', '/api/security',
   '/api/whitelist', '/api/blacklist', '/api/content', '/api/transport', '/api/mode', '/api/role', '/api/role-mode',
   '/api/config/schema', '/api/onboarding/status', '/api/brief/proactive', '/api/daily-report/preview', '/api/dsh/model', '/api/dsh/effort',
-  '/api/governance/status', '/api/governance/audit/receipt',
   '/api/inner-life/status', '/api/inner-life/candidates', '/api/inner-life/ai-tips',
   '/api/inner-life/owner-features', '/api/inner-life/share-modules', '/api/inner-life/qzone',
+  '/api/governance/status', '/api/governance/audit/receipt',
 ]);
 const post = new Set([
   '/api/features/control', '/api/features/advanced', '/api/features/reset-advanced', '/api/features/life-panel',
@@ -50,7 +60,6 @@ const post = new Set([
   '/api/config/validate', '/api/config/apply',
   '/api/onboarding/probe', '/api/onboarding/preset',
   '/api/doc/extract', '/api/media/sanitize-image', '/api/voice/lite/preview',
-  '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
   '/api/relationships/set', '/api/relationships/delete', '/api/relationships/group-toggle', '/api/relationships/reset',
   '/api/memory/personal', '/api/memory/personal/delete', '/api/memory/personal/clear', '/api/cognition/proposals/decide',
   '/api/signature/preview', '/api/signature/apply', '/api/signature/toggle', '/api/voice-style',
@@ -72,6 +81,7 @@ const post = new Set([
   '/api/simulation/activity', '/api/simulation/reset', '/api/simulation/context/compact', '/api/simulation/wake',
   '/api/simulation/initial-prompt', '/api/simulation/tool-log/clear', '/api/simulation/feedback-clear',
   '/api/simulation/memory-update', '/api/simulation/memory-remove', '/api/simulation/memory-clear',
+  '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
   '/api/simulation/person-dossier',
 ]);
 // 动态条目：黑话单条操作。方法逐条判定，未列出的方法一律拒绝。
@@ -132,7 +142,8 @@ export function createConsoleClient({ root, port, now = Date.now }) {
         }));
         response.on('error', () => reject(failure('unavailable')));
       });
-      request.setTimeout(TIMEOUT, () => request.destroy(failure('timeout')));
+      const pathname = target.split('?')[0];
+      request.setTimeout(timeoutFor(pathname), () => request.destroy(failure('timeout')));
       request.on('error', error => reject(ownFailure(error)));
       const abort = () => request.destroy(failure('forbidden'));
       signal?.addEventListener('abort', abort, { once: true });

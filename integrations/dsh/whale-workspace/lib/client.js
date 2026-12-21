@@ -327,8 +327,13 @@ window.__ModuleLoader__.load({
         const context = canvas.getContext('2d');
         context.imageSmoothingQuality = 'high';
         context.drawImage(bitmap, 0, 0, width, height);
-        const blob = await desktopFileRead(new Promise(resolve => canvas.toBlob(resolve, 'image/png')), signal);
-        if (signal?.aborted || !blob?.size || blob.type !== 'image/png') throw new Error();
+        const tryJpeg = () => new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+        let blob = await desktopFileRead(new Promise(resolve => canvas.toBlob(resolve, 'image/png')), signal);
+        if (!signal?.aborted && blob?.size > 1800000) {
+          const jpg = await desktopFileRead(tryJpeg(), signal);
+          if (jpg?.size && jpg.size < blob.size) blob = jpg;
+        }
+        if (signal?.aborted || !blob?.size || (blob.type !== 'image/png' && blob.type !== 'image/jpeg')) throw new Error();
         return { kind: 'image', name, blob, width, height, size };
       } catch {
         throw new Error(signal?.aborted ? '已取消读取文件。' : message);
@@ -1022,6 +1027,7 @@ window.__ModuleLoader__.load({
         page = key;
         notificationEntry = key === 'tasks' && preset === 'notifications';
         calendarQuestion = key === 'chat' ? preset : '';
+        desktopPresetDraft = key === 'chat' && preferDesktop && preset ? preset : '';
         let loading;
         if (current.state === 'expired') loading = load();
         else {
@@ -1203,6 +1209,9 @@ window.__ModuleLoader__.load({
           for (const [key, el] of buttons) {
             if (key === (page === 'activity' ? 'tasks' : page)) el.setAttribute('aria-current', 'page');
             else el.removeAttribute('aria-current');
+          }
+          if (simpleNav && moreBox && !SIMPLE_NAV_KEYS.has(page === 'activity' ? 'tasks' : page)) {
+            moreBox.open = true;
           }
         };
         const sizing = new doc.defaultView.ResizeObserver(syncSide);
@@ -2372,7 +2381,7 @@ window.__ModuleLoader__.load({
 
       // Desktop history lives in the owner-bound DSH connection. This view
       // never copies unpaired messages or a draft into an authorized channel.
-      let desktop, desktopFeedback = '', preferDesktop = false;
+      let desktop, desktopFeedback = '', preferDesktop = false, desktopPresetDraft = '';
       function leaveDesktop() {
         const old = desktop;
         if (!old) return;
@@ -2933,9 +2942,9 @@ window.__ModuleLoader__.load({
           const summary = typeof json.summaryText === 'string' ? json.summaryText : '';
           const fillDraft = (prefix, tip) => {
             if (!summary) { note.textContent = '没有可填入的摘录内容。'; return; }
-            const text = prefix + '\n' + summary;
-            if (text.length > 8192) { note.textContent = '摘录超出输入框上限，无法填入。'; return; }
-            if (field.value.trim() && field.value.trim() !== text) { note.textContent = '请先发送或清空当前草稿。'; return; }
+            const existing = field.value.trim();
+            const text = existing && !existing.includes(summary) ? existing + '\n\n' + prefix + '\n' + summary : prefix + '\n' + summary;
+            if (text.length > 8192) { note.textContent = '合并后超出输入框上限，请精简当前草稿。'; return; }
             field.value = text;
             update();
             if (live()) forgetDoc();
@@ -3115,9 +3124,14 @@ window.__ModuleLoader__.load({
               try {
                 const base64 = await blobToBase64(item.blob);
                 if (!open() || picked !== item) return;
+                const mime = item.blob.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+                if (item.blob.size > 2 * 1024 * 1024) {
+                  note.textContent = '预处理后图片仍超过 2 MiB 上限，请裁剪或降低分辨率后重试。';
+                  return;
+                }
                 const value = await consoleCall({
                   method: 'POST', path: '/api/media/sanitize-image',
-                  body: { dataBase64: base64, mime: 'image/png' },
+                  body: { dataBase64: base64, mime },
                 });
                 if (!open() || picked !== item) return;
                 const json = value?.json || {};
@@ -3140,6 +3154,7 @@ window.__ModuleLoader__.load({
                 if (!open()) return;
                 note.textContent = error?.code === 'forbidden' ? '仅限 DSH 主人使用本机图片预处理。'
                   : error?.code === 'timeout' ? '图片预处理超时，请稍后重试。'
+                  : error?.code === 'bad-request' ? '图片体积或格式超出限制（上限 2 MiB），请裁剪后重试。'
                   : '暂时无法完成图片预处理，请确认本机桥接正在运行后重试。';
               } finally {
                 sanitizing = false;
@@ -3157,7 +3172,7 @@ window.__ModuleLoader__.load({
               void request('send', question, undefined, { choice: model, online: false, imageAttachment: image });
             }
             box.append(canvas, help, confirmBox);
-            tools.append(zoom, optIn, action('移除图片', removeFile, 'wh-primary'));
+            tools.append(zoom, optIn, action('移除图片', removeFile));
           } else if (!sending) {
             const text = element('textarea', '', 'wh-file-raw');
             text.readOnly = true;
@@ -3266,7 +3281,12 @@ window.__ModuleLoader__.load({
           if (!dragFiles(event)) return;
           event.preventDefault();
           event.stopPropagation();
-          void takeFile(Array.from(event.dataTransfer.files));
+          const dropped = Array.from(event.dataTransfer.files);
+          if (dropped.length && dropped.every(f => /\.(pdf|docx)$/i.test(String(f?.name || '')))) {
+            void parseDocumentFile(dropped);
+          } else {
+            void takeFile(dropped);
+          }
         };
         field.onpaste = event => {
           if (!event.clipboardData?.files?.length) return;
@@ -3576,6 +3596,7 @@ window.__ModuleLoader__.load({
               hide.className = 'wh-desk-audio-close';
               hide.setAttribute('aria-label', '收起播放');
               box.append(audio, hide);
+              if (json.truncated === true) box.append(element('small', '内容较长，已截断为前 200 字试听。', 'wh-desk-speak-note'));
               item.append(box);
               if (live()) say('轻量语音已就绪，点播放即可试听（仅本机，不会发送到 QQ）。');
             } else {
@@ -3603,7 +3624,10 @@ window.__ModuleLoader__.load({
           session.frame = frame;
           api.noteDesktop(frame);
           const messages = frame.messages;
-          const cardsStamp = row => JSON.stringify(row?.cards || null);
+          const cardsStamp = row => JSON.stringify((row?.cards || []).map(card => ({
+            id: card?.id, kind: card?.kind, status: card?.status, title: card?.title,
+            detail: card?.detail, expired: Number.isFinite(Number(card?.expiresInMs)) ? Number(card.expiresInMs) <= 0 : false,
+          })));
           // Keep the compose field, selection and earlier messages stable as the last reply streams in.
           let first = 0;
           if (old?.messages.length && messages.length) {
@@ -4244,6 +4268,14 @@ window.__ModuleLoader__.load({
             if (desktopFeedback && op === 'read') {
               notices.prepend?.(element('span', desktopFeedback));
               desktopFeedback = '';
+            }
+            if (desktopPresetDraft && frame.state === 'ready' && !busy()) {
+              const queued = desktopPresetDraft;
+              desktopPresetDraft = '';
+              if (!field.value.trim() && queued.length <= 8192) {
+                field.value = queued;
+                say('已填入待预览草稿，核对后再点发送。');
+              }
             }
             update();
             if (op === 'send' || op === 'stop') field.focus();
@@ -12461,7 +12493,7 @@ window.__ModuleLoader__.load({
         const statusLine = element('p', '正在读取实时状态…', 'wh-note wh-live-status');
         statusLine.setAttribute('role', 'status');
         const head = element('div', '', 'wh-live-head');
-        head.append(connBadge, statusLine, button('立即刷新', () => { void tick(); }));
+        head.append(connBadge, statusLine, button('立即刷新', () => { refreshNow(); }));
         const body = element('div', '', 'wh-live-body');
         host.append(head, body);
         const ui = { open: new Set(), dossier: { filter: '', page: 0, expanded: new Set() }, graph: null, data: null, lastSuccessTs: 0, spriteCache: new Map(), spritePending: new Set() };
@@ -12510,7 +12542,8 @@ window.__ModuleLoader__.load({
           if (alive()) { void loop(); return; }
           if (host.isConnected !== false && !disposed) timer = setTimeout(() => { timer = null; start(); }, 1000);
         };
-        return { key: 'live', panel: host, start, stop() { stopped = true; clearTimeout(timer); flight?.abort(); } };
+        const refreshNow = () => { if (!stopped) { if (!timer && !flight && alive()) void loop(); else void tick(); } };
+        return { key: 'live', panel: host, start, refreshNow, stop() { stopped = true; clearTimeout(timer); flight?.abort(); } };
       }
 
       // ── 运行中心：与本机控制台同一套数据的十三个视图 ──
@@ -13371,7 +13404,7 @@ window.__ModuleLoader__.load({
           get('/api/simulation/activity'), get('/api/sessions'), get('/api/pending'),
         ]);
         const out = [];
-        const modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', reserved: '旧仿真模式' };
+        const modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
         const modeLabel = modeLabels[status.mode] || status.mode || '—';
         const roleModeLabel = status.roleMode === 'silent' ? '静默' : '正常';
         const waiting = (pending.pending || []).length;
@@ -13411,7 +13444,7 @@ window.__ModuleLoader__.load({
         for (const [value, label, sub] of [
           ['chat', '聊天模式', '白名单内，随时对话'],
           ['closed-agent', '封闭 Agent', '仅管理员，完整工具'],
-          ['reserved2', '群聊剧场', '自主阅读、发言与潜水'],
+          ['simulation', '群聊剧场', '自主阅读、发言与潜水'],
         ]) {
           const chip = button('', () => saveMode(value, label));
           chip.className = 'wh-ov-mode-chip';
@@ -13814,7 +13847,7 @@ window.__ModuleLoader__.load({
       async function cxViewPersona({ get, act, ui }) {
         const st = ui.persona || (ui.persona = {
           roleEditor: { mode: 'new', name: '', draftName: '', draftContent: '', msg: '', msgOk: undefined, warnings: '' },
-          simPrompt: { editing: false, draft: '', original: '', msg: '', msgOk: undefined, preset: 'qq-chat-v2', statusText: '', warnings: '' },
+          simPrompt: { editing: false, draft: '', original: '', msg: '', msgOk: undefined, preset: 'qq-chat', statusText: '', warnings: '' },
           dossier: { key: '', activePersonId: '', impressionDraft: '', noteDraft: '', visibility: 'group', dirtyImpression: false, dirtyNote: false },
         });
         const [mood, roles, status, sessionsRes, sim] = await Promise.all([
@@ -13822,7 +13855,7 @@ window.__ModuleLoader__.load({
           get('/api/roles'),
           get('/api/status'),
           get('/api/sessions'),
-          get('/api/preset/sim-prompt?preset=' + encodeURIComponent(st.simPrompt.preset || 'qq-chat-v2')),
+          get('/api/preset/sim-prompt?preset=' + encodeURIComponent(st.simPrompt.preset || 'qq-chat')),
         ]);
         const out = [];
         let currentRole = roles.current ?? status.role ?? null;
@@ -14433,7 +14466,9 @@ window.__ModuleLoader__.load({
             if (active) head.append(element('span', '启用中', 'wh-pe-badge'));
             if (role.truncated) {
               const badge = element('span', '超出上限', 'wh-pe-badge wh-warn');
-              badge.title = '按模式筛选后仍有超出：当前模式 ' + role.charsV2 + ' 字符 / 旧版 ' + role.charsV1 + ' 字符，上限 ' + injectMax;
+              const curChars = role.charsSimulation ?? role.charsV2;
+              const oldChars = role.charsLegacy ?? role.charsV1;
+              badge.title = '按模式筛选后仍有超出：当前模式 ' + curChars + ' 字符 / 旧版 ' + oldChars + ' 字符，上限 ' + injectMax;
               head.append(badge);
             }
             if (role.hasModeTags) {
@@ -14441,10 +14476,14 @@ window.__ModuleLoader__.load({
               badge.title = '该人格含旧版/当前模式专属小节，只在对应模式下注入';
               head.append(badge);
             }
-            const split = Number.isFinite(role.charsV1) && role.charsV1 !== role.charsV2;
+            const curChars = role.charsSimulation ?? role.charsV2;
+            const oldChars = role.charsLegacy ?? role.charsV1;
+            const curInj = role.injectedSimulation ?? role.injectedV2;
+            const oldInj = role.injectedLegacy ?? role.injectedV1;
+            const split = Number.isFinite(oldChars) && oldChars !== curChars;
             const injection = split
-              ? '按模式注入：当前 ' + role.injectedV2 + ' / 旧版 ' + role.injectedV1 + ' 字符'
-              : '注入 ' + (role.injectedV2 ?? role.chars) + ' 字符';
+              ? '按模式注入：当前 ' + curInj + ' / 旧版 ' + oldInj + ' 字符'
+              : '注入 ' + (curInj ?? role.chars) + ' 字符';
             const meta = element('small', '共 ' + cxInt(role.chars) + ' 字符 · ' + injection + (role.excerpt ? ' · ' + role.excerpt : ''), 'wh-note');
             card.append(head, meta);
 
@@ -14630,7 +14669,7 @@ window.__ModuleLoader__.load({
       }
 
       function cxPeSimSection({ sim, get, act, st }) {
-        const preset = st.preset || 'qq-chat-v2';
+        const preset = st.preset || 'qq-chat';
         if (!st.editing) {
           st.original = sim.ok !== false ? (sim.content || '') : '';
           st.draft = st.original;
@@ -14643,7 +14682,7 @@ window.__ModuleLoader__.load({
         const statusEl = element('p', st.statusText || '', 'wh-note');
         const presetSelect = cxField({
           label: '仿真代次', type: 'select', value: preset,
-          options: [{ value: 'qq-chat-v2', label: '群聊剧场' }],
+          options: [{ value: 'qq-chat', label: '群聊剧场' }],
           hint: '群聊剧场的提示词由预设内置；保存后需重启 DSH 或重置会话。',
         });
         const warnEl = element('p', st.warnings || '', 'wh-note wh-pe-warn');
@@ -15072,9 +15111,10 @@ window.__ModuleLoader__.load({
             proposalBox.replaceChildren(element('p', '睡眠期巩固未开启（simulation.cognition.sleepConsolidation.enabled=false），不会有提案。', 'wh-note'));
             return;
           }
-          const list = Array.isArray(data.proposals) ? data.proposals : [];
+          const list = Array.isArray(data.pending) ? data.pending : (Array.isArray(data.proposals) ? data.proposals : []);
           const counts = data.counts || {};
-          const nodes = [element('p', '待审 ' + list.length + ' 条 · 累计已审 ' + (Number(counts.audited) || 0) + ' 条（批准 ' +
+          const auditedCount = Number(counts.audited) || ((Number(counts.approved) || 0) + (Number(counts.rejected) || 0));
+          const nodes = [element('p', '待审 ' + list.length + ' 条 · 累计已审 ' + auditedCount + ' 条（批准 ' +
             (Number(counts.approved) || 0) + '／拒绝 ' + (Number(counts.rejected) || 0) + '）', 'wh-note')];
           nodes.push(cxTable([
             ['对象', row => String(row.targetKind || '') + ' ' + String(row.targetId || '')],
@@ -15088,7 +15128,10 @@ window.__ModuleLoader__.load({
                 const result = await act(decision === 'approve' ? '批准删除提案' : '拒绝提案', 'POST', '/api/cognition/proposals/decide',
                   { id, decision }, { refresh: false, describe: (json, ok) => !ok ? '失败：' + (json.error || '失败')
                     : decision === 'approve' ? '已批准并删除 ' + (Number(json.deleted) || 0) + ' 段经历' : '已拒绝（数据原样保留）' });
-                if (result.ok) drawProposals(result.json);
+                if (result.ok) {
+                  if (Array.isArray(result.json?.pending) || Array.isArray(result.json?.proposals)) drawProposals(result.json);
+                  else void loadProposals();
+                }
               };
               wrap.append(
                 cxConfirm('批准删除', '批准后会真的删除这一段经历，不可恢复。其余记忆不受影响。确认批准？', decide('approve')),
@@ -19081,7 +19124,7 @@ window.__ModuleLoader__.load({
             (lock.pid ? ' · PID ' + cxInt(lock.pid) : '')
           : '未持有（只读视图）';
         subStatus.append(cxRows([
-          ['紧急急停', emergencyOn ? '已开启（L3 自动动作全部阻断）' : '未开启（正常）'],
+          ['紧急急停', emergencyOn ? '已开启（自主/外部写动作已阻断，仅保留只读与急停控制）' : '未开启（正常）'],
           ['飞书渠道（三重防误发锁）', feishuText],
           ['推理提供方', providersText],
           ['单实例状态锁', lockText],
@@ -19091,7 +19134,7 @@ window.__ModuleLoader__.load({
           stopActions.append(cxConfirm('解除紧急急停', '确定解除紧急急停并恢复已配置的策略判定吗？',
             () => void act('解除紧急急停', 'POST', '/api/governance/audit/emergency-stop', { active: false })));
         } else {
-          stopActions.append(cxConfirm('开启紧急急停', '确定开启紧急急停？开启后将立即阻断所有 L3 自动动作，仅保留只读与人工确认操作。',
+          stopActions.append(cxConfirm('开启紧急急停', '确定开启紧急急停？开启后将立即阻断自主外发与外部写动作，仅保留只读查验与急停控制。',
             () => void act('开启紧急急停', 'POST', '/api/governance/audit/emergency-stop', { active: true })));
         }
         subStatus.append(stopActions);
@@ -19116,10 +19159,21 @@ window.__ModuleLoader__.load({
             return;
           }
           if (state.csv) {
-            receiptBox.append(
-              element('p', 'CSV 预览（' + (state.day || '今日') + '）', 'wh-note'),
-              element('pre', state.csv, 'wh-gov-pre'),
-            );
+            const downloadBtn = button('下载 CSV', () => {
+              try {
+                const url = URL.createObjectURL(new Blob([state.csv], { type: 'text/csv;charset=utf-8' }));
+                const a = element('a');
+                a.href = url;
+                a.download = 'whale-audit-receipt-' + (state.day || 'today') + '.csv';
+                doc.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch { /* ignore */ }
+            });
+            const headRow = element('div', '', 'wh-chips');
+            headRow.append(element('p', 'CSV 预览（' + (state.day || '今日') + '）', 'wh-note'), downloadBtn);
+            receiptBox.append(headRow, element('pre', state.csv, 'wh-gov-pre'));
             return;
           }
           const receipt = state.receipt;
@@ -19371,7 +19425,17 @@ window.__ModuleLoader__.load({
               }
               state.skillResult = null;
               renderSkillBox();
-              setSkillError(json.error || json.code || '干跑校验未通过');
+              const skillErrorLabel = code => ({
+                'skill-escalation-blocked': '检测到越权/自动执行声明，已由反提权锁拦截',
+                'skill-sensitive-blocked': '包含敏感字段或路径，已拦截',
+                'skill-invalid-spec': '微技能 JSON 结构不合法',
+                'skill-unsafe-step': '包含不在允许清单内的工具步骤，已拦截',
+                'skill-too-many-steps': '步骤数量超过上限',
+                'skill-step-failed': '干跑步骤执行失败',
+              }[code] || '');
+              const code = typeof json.code === 'string' ? json.code : '';
+              const friendly = skillErrorLabel(code);
+              setSkillError(friendly ? friendly + '（' + code + '）' : (json.error || code || '干跑校验未通过'));
             } catch (error) {
               state.skillResult = null;
               renderSkillBox();
@@ -20161,6 +20225,7 @@ window.__ModuleLoader__.load({
         suspended = false;
         showQQIssue();
         if (page === 'chat' && !content.children.length && current.state !== 'loading') render();
+        if ((page === 'live' || page === 'center') && cxPage?.start) cxPage.start();
         scheduleProbe(true);
         if (overviewExpired()) render();
         checkMemory();
@@ -22236,6 +22301,7 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more button{padding-inline-start:26px}
       .wh-workspace .wh-personal-side .wh-native-nav .wh-side-mode-btn{margin-top:10px;color:var(--wh-muted);font-size:13px;min-height:38px}
       .wh-workspace .wh-personal-side[data-folded] .wh-side-more{display:none}
+      .wh-workspace .wh-personal-side[data-folded] .wh-side-mode-btn{display:none}
       .wh-workspace .wh-dialog-review.wh-onboard-dialog{width:min(620px,calc(100vw - 24px));box-sizing:border-box;inset-block-start:var(--dsh-frame-chrome-top,0px);max-height:calc(100dvh - var(--dsh-frame-chrome-top,0px) - 24px);overscroll-behavior:contain;overflow:auto;padding:clamp(16px,4vw,24px);border-radius:18px;text-align:start;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
       .wh-workspace .wh-onboard-dialog h3{margin:0 0 2px;font-size:20px;font-weight:600}
       .wh-workspace .wh-onboard-dialog h4{margin:14px 0 6px;font-size:14px;font-weight:600;color:var(--wh-muted)}

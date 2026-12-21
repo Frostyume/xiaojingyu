@@ -6,6 +6,29 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.1.1
+
+v2.1.1 聚焦稳定性加固、CI 全绿与双端真实用户体检修复（全部向后兼容 v2.1.0）。
+
+### 修复与改进
+
+- **CI 稳定性（Windows / Node 24）**：
+  - 修复 `tests/governance-integration.test.mjs` 硬编码 PID 校验，改用真实 `process.pid` 锁文件验证单实例锁与治理路由状态。
+  - 统一 `tests/desktop-dialog.test.mjs`、`tests/managed-web.test.mjs` 与 `tests/document-library.test.mjs` 的临时目录规范化为 `fs.realpathSync.native(os.tmpdir())`，消除 GitHub Actions runner 8.3 短路径（`RUNNER~1`）不匹配。
+  - 补齐 `tests/bridge-harness.mjs` 导出 `action-envelope` 原语，对齐主应用实例。
+- **治理与急停真正生效（`app/whale.js`、`console/routes-governance.js`）**：
+  - 行动台账落地持久化 `state/db/action-ledger.db`（无锁或关闭持久化时回退内存台账），完整接线 `getInstanceLockInfo`、`getProviderSummary` 与 `getDailyTokenCost`。
+  - 紧急急停在 `/api/inner-life/{share,qzone,life-share,run}` 真正拦截并返回 HTTP `409` 同时落盘审计记录。
+  - `.whale` 查验接口补充只读识别 `whale-desktop` JSON 聊天归档头（不泄露正文）。
+- **手机端 PWA 伴侣壳（`console/mobile.js`、`web/mobile.html`）**：
+  - 修复静态页路径读取为 `web/mobile.html`；Service Worker 升级 `whale-mobile-shell-v2`，改为网络优先并跳过带 `?token=` 查询参数的请求，同时返回 `Service-Worker-Allowed: /mobile`（`register('/mobile/sw.js', { scope: '/mobile' })`），离线回退真正覆盖 `/mobile`。
+  - 修复未授权错误令牌仍显示已连接/断开按钮、空提交误清令牌、提案 `pending` 字段兼容、批准按钮进行中未禁用、提案编号展示与确认框默认聚焦取消按钮，并将 `.meta`/`.pill` 字号统一提升至 `≥ 12px`。
+- **桌面工作台体验修复（`integrations/dsh/whale-workspace/lib/*`）**：
+  - 主动晨报 `preferDesktop=true` 下将草稿预填至桌面输入框；引导向导 PKM 探针自动剥离外层双引号并展示实时配置摘要。
+  - 实时状态页恢复可见性切换后的自动轮询；拖放支持 `.pdf`/`.docx`；PNG 超过 `1.8MB` 自动回退 JPEG；轻量 TTS 上限提升至 `2.5MiB` 并显式请求 16kHz 单声道格式。
+  - 统一公仓命名（`simulation` / `qq-chat`），补齐 `console-transport.js` 按路由超时与 Skill Studio 全部错误码友好中文提示（`skill-unsafe-step` / `skill-too-many-steps` / `skill-step-failed`），以及每日回执 `下载 CSV`。
+  - 启动日志补充局域网手机伴侣入口提示 `/mobile`。
+
 ## 2.1.0
 
 v2.1.0 在 v2.0.0 双端 Personal Agent 架构上，按向后兼容原则补齐桌面日常易用性闭环、手机端轻量伴侣壳与本地信任治理/主权底座，并将全部治理接口语义化命名为 `/api/governance/*`（无版本号耦合）。

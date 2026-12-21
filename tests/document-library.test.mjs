@@ -10,9 +10,10 @@ import { documentCommand } from '../tools/whale-files.mjs';
 
 const owner = 'owner:7';
 function fixture(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-docs-'));
+  const tmp = fs.realpathSync.native(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(tmp, 'whale-docs-'));
   t.after(() => {
-    assert.equal(path.dirname(base), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(base), tmp);
     assert.match(path.basename(base), /^whale-docs-[a-z0-9]+$/i);
     fs.rmSync(base, { recursive: true });
   });

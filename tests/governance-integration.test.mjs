@@ -75,10 +75,14 @@ test('1. instance-lock：原子抢锁、活 PID 拒抢、死锁/损坏脏锁回�
     const second = acquireInstanceLock({ lockFile, ownerTag: 'dsh-plugin', pid: 5353, isPidAlive: (p) => p === 4242 });
     assert.deepEqual(second, { ok: false, code: 'instance-lock-held', holder: { pid: 4242, ownerTag: 'desktop-shell', acquiredAt: clock } });
     assert.deepEqual(first.inspect(), { pid: 4242, ownerTag: 'desktop-shell', acquiredAt: clock });
-    // 默认 isPidAlive（当前进程存活）同样拒绝抢占
-    const liveCheck = acquireInstanceLock({ lockFile, ownerTag: 'other' });
+    // 默认 isPidAlive（使用真实存活的当前进程 PID）同样拒绝抢占
+    const liveSelfFile = lockFile + '.self';
+    const liveSelf = acquireInstanceLock({ lockFile: liveSelfFile, ownerTag: 'self-proc' });
+    assert.equal(liveSelf.ok, true);
+    const liveCheck = acquireInstanceLock({ lockFile: liveSelfFile, ownerTag: 'other' });
     assert.equal(liveCheck.ok, false);
     assert.equal(liveCheck.code, 'instance-lock-held');
+    assert.equal(liveSelf.release(), true);
 
     // release 绝不误删他人锁：锁文件被另一进程接管后不得删除
     fs.writeFileSync(lockFile, JSON.stringify({ pid: 7777, ownerTag: 'other-proc', acquiredAt: clock + 1 }));
@@ -379,7 +383,7 @@ test('3. bridgeHarness 真起控制台：/api/governance/* 未带令牌一律 40
     assert.equal(statusJson.feishu.enabled, false);
     assert.equal(statusJson.emergencyStop, false);
     assert.ok(Array.isArray(statusJson.providers));
-    assert.equal(statusJson.instanceLock, null);
+    assert.deepEqual(statusJson.instanceLock, { held: true, ownerTag: 'whale-bridge', pid: process.pid });
     assert.equal(statusRes.body.includes('appSecret'), false);
     assert.equal(statusRes.body.includes('appId'), false);
 
