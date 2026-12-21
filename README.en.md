@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/Frostyume/xiaojingyu">GitHub</a> ·
+  <a href="https://frostyume.github.io/xiaojingyu/">Feature Handbook</a> ·
   <a href="https://gitee.com/frostyume/xiaojingyu">Gitee mirror</a> ·
   <a href="README.md">中文</a> ·
   <a href="docs/README.md">Docs</a> ·
