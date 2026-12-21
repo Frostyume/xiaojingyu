@@ -1919,6 +1919,7 @@ let ownsInstanceLock = false;
 const exitSavers = [];
 const inboundWriteBacklog = new Map();
 let tokenLedger = null;
+let activeActionLedger = null;
 let jobQueue = null; // The exit handlers must also see results awaiting durable storage.
 function acquireLock() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -9324,10 +9325,11 @@ async function main() {
       } else {
         actionLedger = createActionLedger({ dbPath: ':memory:' });
       }
-      exitSavers.push(() => { try { actionLedger?.close?.(); } catch {} });
+      activeActionLedger = actionLedger;
     } catch (error) {
       log(`[governance] 行动台账初始化失败，回退内存台账：${error?.message ?? error}`);
       try { actionLedger = createActionLedger({ dbPath: ':memory:' }); } catch { actionLedger = null; }
+      activeActionLedger = actionLedger;
     }
     const handleGovernanceRequest = createGovernanceRouteHandler({
       getCfg: () => cfg,
@@ -16079,7 +16081,7 @@ async function main() {
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
     });
-    server.on('close', () => { consoleBoundPort = 0; });
+    server.on('close', () => { consoleBoundPort = 0; try { actionLedger?.close?.(); } catch {} if (activeActionLedger === actionLedger) activeActionLedger = null; });
     server.listen(port, consoleLanAccess ? '0.0.0.0' : '127.0.0.1', () => {
       consoleBoundPort = server.address()?.port ?? port;
       if (consoleLanAccess) {
@@ -25888,7 +25890,7 @@ process.on('uncaughtException', (error) => {
   try { log('致命异常（进程即将退出）:', error?.stack ?? error?.message ?? error); } catch {}
   finishBridgeExit(true);
 });
-process.on('exit', () => releaseLock());
+process.on('exit', () => { try { activeActionLedger?.close?.(); } catch {} releaseLock(); });
 
 main().catch((error) => {
   console.error('[bridge] 启动失败:', error);

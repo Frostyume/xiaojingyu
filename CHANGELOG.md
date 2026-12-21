@@ -6,6 +6,16 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.1.2
+
+v2.1.2 修复 `v2.1.1` 中 `actionLedger` 关闭钩子误挂入 `exitSavers` 导致的退出保存契约回归，恢复 `test:reliability` 与 GitHub Actions CI 全绿（全部向后兼容 v2.1.0 / v2.1.1）。
+
+### 修复
+
+- **退出保存契约修复（`app/whale.js`）**：
+  - 将 `actionLedger.close()` 从 `exitSavers`（要求每项严格返回 `true`，否则 `saveExitState()` 返回 `false` 并导致正常退出码变为 `1`）移至模块级 `activeActionLedger`，在 `server.on('close')` 与 `process.on('exit')` 处安全关闭。
+  - 在 `tests/governance-integration.test.mjs` 新增回归断言 `assert.equal(h.saveExitState(), true)`，在 `tests/bridge-harness.mjs` 的 `closeStorage()` 补充清理 `activeActionLedger?.close?.()`。
+
 ## 2.1.1
 
 v2.1.1 聚焦稳定性加固、CI 全绿与双端真实用户体检修复（全部向后兼容 v2.1.0）。

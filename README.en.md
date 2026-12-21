@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.1.1-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.2-5B8DEF?style=flat-square">
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -28,7 +28,7 @@
 
 ---
 
-> **v2.1.1** brings together the **DSH Desktop Personal Agent Workspace**, **QQ Companion AI**, and a **lightweight mobile PWA companion shell (`/mobile`)** on one local SQLite core. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
+> **v2.1.2** brings together the **DSH Desktop Personal Agent Workspace**, **QQ Companion AI**, and a **lightweight mobile PWA companion shell (`/mobile`)** on one local SQLite core. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
 
 ## Surfaces at a Glance
 
@@ -147,7 +147,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 
 | Document | Summary |
 | --- | --- |
-| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.1.1` details included) |
+| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.1.2` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent-driven & manual 6-step deployment |

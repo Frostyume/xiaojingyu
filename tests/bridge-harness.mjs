@@ -309,6 +309,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
       try { outbox?.stop(); } catch {}
       try { jobQueue?.stop(); } catch {}
       try { reliabilityDb?.close(); } catch {}
+      try { activeActionLedger?.close?.(); } catch {}
     },
   };
   bot.onPrivateMessage(async (event) => {`);

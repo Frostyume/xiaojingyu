@@ -354,6 +354,7 @@ test('3. bridgeHarness 真起控制台：/api/governance/* 未带令牌一律 40
     });
     const port = server.address().port;
     const token = String(h.cfg.consoleToken);
+    assert.equal(h.saveExitState(), true, '启动控制台初始化 actionLedger 后不得破坏 saveExitState() 退出保存契约');
 
     const routes = [
       ['GET', '/api/governance/status'],

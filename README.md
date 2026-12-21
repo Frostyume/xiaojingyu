@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.1.1-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.2-5B8DEF?style=flat-square">
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -28,7 +28,7 @@
 
 ---
 
-> **v2.1.1** 统一了 **DSH 桌面 Personal Agent 工作台**、**QQ 长期陪伴 AI** 与 **手机端轻量 PWA 伴侣壳（`/mobile`）**，所有数据保存在本机 SQLite 与受控状态目录中；外部写入、飞书渠道与个人知识库检索出厂默认全部关闭（`enabled: false`）。
+> **v2.1.2** 统一了 **DSH 桌面 Personal Agent 工作台**、**QQ 长期陪伴 AI** 与 **手机端轻量 PWA 伴侣壳（`/mobile`）**，所有数据保存在本机 SQLite 与受控状态目录中；外部写入、飞书渠道与个人知识库检索出厂默认全部关闭（`enabled: false`）。
 
 ## 三端一览
 
@@ -147,7 +147,7 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 
 | 文档 | 说明 |
 | --- | --- |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.1.1` 完整记录） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.1.2` 完整记录） |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全量文档索引与目录/脚本地图 |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面工作台与主人委托指南 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent 自动部署与手动六步部署 |
