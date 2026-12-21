@@ -41,6 +41,11 @@ export function isLiveShell(method, pathname) {
   return method === 'GET' && (pathname === '/live' || pathname.startsWith('/live-assets/'));
 }
 
+/** 手机端轻量 PWA 伴侣壳静态外壳（不含数据，允许未带令牌先加载；/api/* 仍强鉴权）。 */
+export function isMobileShell(method, pathname) {
+  return method === 'GET' && (pathname === '/mobile' || pathname === '/mobile/manifest.json' || pathname === '/mobile/sw.js');
+}
+
 /** 实时状态页允许读取的图片资源。 */
 export const LIVE_ASSET_NAMES = new Set([
   'whale-pixel-wave.png',

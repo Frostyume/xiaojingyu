@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="color-scheme" content="dark">
+<title>小鲸鱼伴侣</title>
+<link rel="manifest" href="/mobile/manifest.json">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1220;
+    --panel: #101a2e;
+    --panel-2: #14213a;
+    --line: #223250;
+    --text: #e6edf7;
+    --muted: #8ea3c4;
+    --accent: #5cc8ff;
+    --accent-2: #7dd3fc;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --tab-h: 62px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  html { overflow-x: hidden; }
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    background:
+      radial-gradient(circle at 12% -10%, rgba(92, 200, 255, 0.16), transparent 46%),
+      radial-gradient(circle at 100% 0%, rgba(125, 211, 252, 0.08), transparent 40%),
+      var(--bg);
+  }
+  button, input { font: inherit; color: inherit; }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+    background: rgba(11, 18, 32, 0.92);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  .brand { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .brand-name { font-size: 16px; font-weight: 700; letter-spacing: 0.5px; color: var(--accent-2); }
+  .brand-state { font-size: 11px; color: var(--muted); }
+  .gate { display: flex; gap: 8px; margin-top: 8px; }
+  .token-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+    outline: none;
+  }
+  .token-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(92, 200, 255, 0.22); }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary { border-color: rgba(92, 200, 255, 0.55); background: #173a5c; color: var(--accent-2); }
+  .btn-danger { border-color: rgba(248, 113, 113, 0.6); background: #471c24; color: #fecaca; }
+  .view {
+    max-width: 430px;
+    margin: 0 auto;
+    padding: 12px 12px calc(var(--tab-h) + 26px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card {
+    background: linear-gradient(180deg, rgba(20, 33, 58, 0.92), rgba(16, 26, 46, 0.92));
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 12px 10px;
+    overflow-wrap: anywhere;
+  }
+  .card-head {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--accent-2);
+    letter-spacing: 0.4px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .card-head::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(92, 200, 255, 0.8);
+    flex: none;
+  }
+  .headline { font-size: 14px; line-height: 1.6; color: var(--text); }
+  .meta { margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .note {
+    font-size: 12px;
+    color: var(--warn);
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px dashed rgba(251, 191, 36, 0.35);
+    border-radius: 10px;
+    padding: 7px 10px;
+    margin-bottom: 8px;
+  }
+  .list { display: flex; flex-direction: column; }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    padding: 8px 0;
+    border-top: 1px dashed rgba(34, 50, 80, 0.9);
+  }
+  .row:first-child { border-top: 0; padding-top: 2px; }
+  .row-label { font-size: 13px; font-weight: 600; color: var(--text); }
+  .row-detail { flex: 1 1 100%; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .pill-ok { color: var(--ok); border-color: rgba(74, 222, 128, 0.4); background: rgba(74, 222, 128, 0.08); }
+  .pill-warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.08); }
+  .pill-muted { color: var(--muted); background: rgba(142, 163, 196, 0.08); }
+  .empty { padding: 6px 0 4px; font-size: 12px; color: var(--muted); }
+  .loading { padding: 22px 8px; text-align: center; font-size: 12px; color: var(--muted); }
+  .action-card, .proposal {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: rgba(11, 18, 32, 0.55);
+    padding: 9px 10px 8px;
+    margin-top: 8px;
+  }
+  .action-title, .proposal-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .action-detail, .proposal-detail { margin-top: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .proposal-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .proposal-actions .btn { flex: 1 1 0; }
+  .notice-card { border-color: rgba(92, 200, 255, 0.45); color: var(--accent-2); font-size: 12px; }
+  .tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+    background: rgba(11, 18, 32, 0.96);
+    border-top: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  .tab {
+    flex: 1 1 0;
+    max-width: 140px;
+    height: 46px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .tab[aria-selected="true"] {
+    color: var(--accent-2);
+    background: rgba(92, 200, 255, 0.12);
+    border-color: rgba(92, 200, 255, 0.45);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(2, 6, 16, 0.74);
+  }
+  .overlay[hidden] { display: none; }
+  .dialog {
+    width: 100%;
+    max-width: 330px;
+    background: var(--panel);
+    border: 1px solid rgba(248, 113, 113, 0.5);
+    border-radius: 16px;
+    padding: 16px 14px 14px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  }
+  .dialog-title { font-size: 15px; font-weight: 700; color: #fecaca; }
+  .dialog-text { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--text); }
+  .dialog-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .dialog-actions .btn { flex: 1 1 0; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-name">小鲸鱼伴侣</div>
+    <div class="brand-state" id="connState">未连接</div>
+  </div>
+  <form class="gate" id="gateForm" autocomplete="off">
+    <input id="tokenInput" class="token-input" type="password" placeholder="输入控制台令牌" aria-label="控制台访问令牌" autocomplete="off">
+    <button id="connectBtn" class="btn btn-primary" type="submit">连接</button>
+  </form>
+</header>
+
+<main id="view" class="view" aria-live="polite"></main>
+
+<nav class="tabbar" role="tablist" aria-label="小鲸鱼伴侣分区">
+  <button class="tab" type="button" role="tab" id="tab-brief" data-tab="brief" aria-selected="true" aria-controls="view">今日简报</button>
+  <button class="tab" type="button" role="tab" id="tab-review" data-tab="review" aria-selected="false" aria-controls="view">待审与自检</button>
+  <button class="tab" type="button" role="tab" id="tab-live" data-tab="live" aria-selected="false" aria-controls="view">实时状态</button>
+</nav>
+
+<div class="overlay" id="confirmLayer" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <div class="dialog-title" id="confirmTitle">确认删除</div>
+    <div class="dialog-text" id="confirmText">批准后会真的删除这一段经历，不可恢复</div>
+    <div class="dialog-actions">
+      <button class="btn btn-danger" id="confirmApproveBtn" type="button">确认删除</button>
+      <button class="btn" id="confirmCancelBtn" type="button">取消</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var view = document.getElementById('view');
+  var tokenInput = document.getElementById('tokenInput');
+  var gateForm = document.getElementById('gateForm');
+  var connState = document.getElementById('connState');
+  var confirmLayer = document.getElementById('confirmLayer');
+  var confirmApproveBtn = document.getElementById('confirmApproveBtn');
+  var confirmCancelBtn = document.getElementById('confirmCancelBtn');
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+
+  var token = '';
+  var currentTab = 'brief';
+  var renderSeq = 0;
+  var pendingConfirmId = '';
+  var reviewNotice = '';
+
+  (function readTokenFromQuery() {
+    var params = new URLSearchParams(window.location.search);
+    var fromQuery = params.get('token');
+    if (fromQuery) {
+      token = fromQuery;
+      history.replaceState(null, '', '/mobile');
+    }
+  })();
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function show() {
+    clear(view);
+    for (var i = 0; i < arguments.length; i += 1) {
+      if (arguments[i]) view.appendChild(arguments[i]);
+    }
+  }
+
+  function connectState() {
+    connState.textContent = token ? '已连接（本次会话）' : '未连接';
+  }
+
+  async function apiGet(path) {
+    try {
+      var res = await fetch(path, {
+        method: 'GET',
+        headers: { 'x-console-token': token },
+        cache: 'no-store'
+      });
+      var data = null;
+      try { data = await res.json(); } catch (err) { data = null; }
+      return { ok: res.ok, status: res.status, data: data };
+    } catch (err) {
+      return { ok: false, status: 0, data: null };
+    }
+  }
+
+  async function apiPost(path, payload) {
+    try {
+      var res = await fetch(path, {
+        method: 'POST',
+        headers: { 'x-console-token': token, 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      var data = null;
+      try { data = await res.json(); } catch (err) { data = null; }
+      return { ok: res.ok, status: res.status, data: data };
+    } catch (err) {
+      return { ok: false, status: 0, data: null };
+    }
+  }
+
+  function unauthorizedOrError(res, title) {
+    var card = el('section', 'card');
+    card.appendChild(el('div', 'card-head', title));
+    if (res.status === 401 || res.status === 403) {
+      card.appendChild(el('div', 'empty', '未授权：请在顶部输入控制台令牌后点「连接」'));
+    } else {
+      card.appendChild(el('div', 'empty', '读取失败（' + (res.status ? 'HTTP ' + res.status : '网络不可用') + '），请稍后重试'));
+    }
+    return card;
+  }
+
+  async function renderBrief(isStale) {
+    show(el('div', 'loading', '正在读取今日简报…'));
+    var res = await apiGet('/api/brief/proactive');
+    if (isStale()) return;
+    if (!res.ok || !res.data || res.data.ok !== true) {
+      show(unauthorizedOrError(res, '今日简报'));
+      return;
+    }
+    var data = res.data;
+    var nodes = [];
+
+    var head = el('section', 'card');
+    head.appendChild(el('div', 'card-head', '今日简报'));
+    head.appendChild(el('div', 'headline', data.headline || '今日暂无待处理冲突或高优事项'));
+    var metaBits = [];
+    if (data.date) metaBits.push(String(data.date));
+    if (data.quietActive === true) metaBits.push('夜间静默中');
+    if (metaBits.length) head.appendChild(el('div', 'meta', metaBits.join(' · ')));
+    nodes.push(head);
+
+    var sourceDefs = [
+      ['agenda', '日程'],
+      ['commitments', '委托'],
+      ['mail', '邮件'],
+      ['papers', '论文'],
+      ['pkm', '笔记']
+    ];
+    var sourcesCard = el('section', 'card');
+    sourcesCard.appendChild(el('div', 'card-head', '5 源状态'));
+    var sourceList = el('div', 'list');
+    for (var i = 0; i < sourceDefs.length; i += 1) {
+      var key = sourceDefs[i][0];
+      var label = sourceDefs[i][1];
+      var src = (data.sources && data.sources[key]) || {};
+      var enabled = src.enabled === true;
+      var row = el('div', 'row');
+      row.appendChild(el('span', 'row-label', label));
+      var statusText = enabled ? (src.status === 'ok' ? '有更新' : '正常') : '未开启';
+      var statusClass = enabled ? (src.status === 'ok' ? 'pill-ok' : 'pill-muted') : 'pill-muted';
+      row.appendChild(el('span', 'pill ' + statusClass, statusText));
+      if (src.summary) row.appendChild(el('div', 'row-detail', src.summary));
+      sourceList.appendChild(row);
+    }
+    sourcesCard.appendChild(sourceList);
+    nodes.push(sourcesCard);
+
+    var cards = Array.isArray(data.actionCards) ? data.actionCards.slice(0, 3) : [];
+    var cardsCard = el('section', 'card');
+    cardsCard.appendChild(el('div', 'card-head', '行动卡（最多 3 张）'));
+    cardsCard.appendChild(el('div', 'note', '请在桌面端发起执行，本页仅只读查看'));
+    if (!cards.length) {
+      cardsCard.appendChild(el('div', 'empty', '今日暂无行动卡'));
+    } else {
+      for (var j = 0; j < cards.length; j += 1) {
+        var card = cards[j] || {};
+        var box = el('div', 'action-card');
+        box.appendChild(el('div', 'action-title', card.title || '待处理事项'));
+        if (card.detail) box.appendChild(el('div', 'action-detail', card.detail));
+        if (card.source) box.appendChild(el('div', 'meta', '来源：' + card.source));
+        cardsCard.appendChild(box);
+      }
+    }
+    nodes.push(cardsCard);
+    show.apply(null, nodes);
+  }
+
+  async function renderReview(isStale) {
+    show(el('div', 'loading', '正在读取待审与自检…'));
+    var results = await Promise.all([apiGet('/api/cognition/proposals'), apiGet('/api/onboarding/status')]);
+    if (isStale()) return;
+    var proposalsRes = results[0];
+    var statusRes = results[1];
+    var nodes = [];
+
+    if (reviewNotice) {
+      nodes.push(el('section', 'card notice-card', reviewNotice));
+      reviewNotice = '';
+    }
+
+    var checkCard = el('section', 'card');
+    checkCard.appendChild(el('div', 'card-head', '开箱自检（6 项 · 只读）'));
+    var summary = statusRes.ok && statusRes.data && statusRes.data.summary ? statusRes.data.summary : null;
+    if (!summary || !Array.isArray(summary.checks)) {
+      checkCard.appendChild(el('div', 'empty', statusRes.status === 401 || statusRes.status === 403
+        ? '未授权：请在顶部输入控制台令牌后点「连接」'
+        : '未能读取自检状态，请稍后重试'));
+    } else {
+      var checks = summary.checks.slice(0, 6);
+      var checkList = el('div', 'list');
+      for (var i = 0; i < checks.length; i += 1) {
+        var check = checks[i] || {};
+        var row = el('div', 'row');
+        row.appendChild(el('span', 'row-label', check.label || check.id || '检查项'));
+        var levelText = check.level === 'ok' ? '正常' : (check.level === 'warn' ? '需处理' : '提示');
+        var levelClass = check.level === 'ok' ? 'pill-ok' : (check.level === 'warn' ? 'pill-warn' : 'pill-muted');
+        row.appendChild(el('span', 'pill ' + levelClass, levelText));
+        if (check.detail) row.appendChild(el('div', 'row-detail', check.detail));
+        checkList.appendChild(row);
+      }
+      checkCard.appendChild(checkList);
+      if (summary.mode) checkCard.appendChild(el('div', 'meta', '当前模式：' + summary.mode));
+    }
+    nodes.push(checkCard);
+
+    var propCard = el('section', 'card');
+    propCard.appendChild(el('div', 'card-head', '睡眠巩固 · 待审删除提案'));
+    var propData = proposalsRes.ok && proposalsRes.data ? proposalsRes.data : null;
+    if (!propData || propData.ok !== true) {
+      propCard.appendChild(el('div', 'empty', proposalsRes.status === 401 || proposalsRes.status === 403
+        ? '未授权：请在顶部输入控制台令牌后点「连接」'
+        : '未能读取待审提案，请稍后重试'));
+    } else if (propData.enabled !== true) {
+      propCard.appendChild(el('div', 'empty', '睡眠巩固未启用，暂无待审提案'));
+    } else {
+      var allPending = Array.isArray(propData.proposals) ? propData.proposals : [];
+      var pending = [];
+      for (var k = 0; k < allPending.length; k += 1) {
+        if (allPending[k] && allPending[k].status === 'pending') pending.push(allPending[k]);
+      }
+      if (!pending.length) {
+        propCard.appendChild(el('div', 'empty', '暂无待审删除提案'));
+      } else {
+        for (var m = 0; m < pending.length; m += 1) {
+          (function (item) {
+            var box = el('div', 'proposal');
+            box.appendChild(el('div', 'proposal-title', '待删除经历 · ' + String(item.id || '')));
+            if (item.evidence) box.appendChild(el('div', 'proposal-detail', item.evidence));
+            if (item.reason) box.appendChild(el('div', 'meta', '原因：' + item.reason));
+            var actions = el('div', 'proposal-actions');
+            var approveBtn = el('button', 'btn btn-danger', '批准');
+            approveBtn.type = 'button';
+            approveBtn.addEventListener('click', function () { openConfirm(item); });
+            var rejectBtn = el('button', 'btn', '拒绝');
+            rejectBtn.type = 'button';
+            rejectBtn.addEventListener('click', function () { decideProposal(item && item.id, 'reject'); });
+            actions.appendChild(approveBtn);
+            actions.appendChild(rejectBtn);
+            box.appendChild(actions);
+            propCard.appendChild(box);
+          })(pending[m]);
+        }
+      }
+    }
+    nodes.push(propCard);
+    show.apply(null, nodes);
+  }
+
+  async function renderLive(isStale) {
+    show(el('div', 'loading', '正在读取实时状态…'));
+    var res = await apiGet('/api/live/snapshot');
+    if (isStale()) return;
+    if (!res.ok || !res.data || res.data.ok !== true) {
+      show(unauthorizedOrError(res, '实时状态'));
+      return;
+    }
+    var d = res.data;
+    var health = d.health && typeof d.health === 'object' ? d.health : {};
+    var dshOk = !!(health.dsh && health.dsh.ok === true);
+    var snowOn = !!(health.snowluma && health.snowluma.connected === true);
+    var persona = d.persona && typeof d.persona === 'object' ? d.persona : {};
+    var moodLabel = persona.mood && persona.mood.label ? String(persona.mood.label) : '未知';
+    var flow = d.flow && typeof d.flow === 'object' ? d.flow : {};
+    var unread = Number.isFinite(Number(flow.unreadTotal)) ? Number(flow.unreadTotal) : 0;
+    var waking = Number.isFinite(Number(flow.pendingWakes)) ? Number(flow.pendingWakes) : 0;
+
+    var card = el('section', 'card');
+    card.appendChild(el('div', 'card-head', '实时状态'));
+    var rows = el('div', 'list');
+    var addRow = function (label, value, cls) {
+      var row = el('div', 'row');
+      row.appendChild(el('span', 'row-label', label));
+      row.appendChild(el('span', 'pill ' + (cls || 'pill-muted'), value));
+      rows.appendChild(row);
+    };
+    addRow('模式', String(d.mode || '未知'), 'pill-ok');
+    addRow('DSH', dshOk ? '就绪' : '未就绪', dshOk ? 'pill-ok' : 'pill-warn');
+    addRow('SnowLuma', snowOn ? '已连接' : '未连接', snowOn ? 'pill-ok' : 'pill-muted');
+    addRow('心情', moodLabel, 'pill-ok');
+    addRow('队列数', '未读 ' + unread + ' · 待唤醒 ' + waking, (unread + waking) > 0 ? 'pill-warn' : 'pill-muted');
+    card.appendChild(rows);
+    if (persona.mode && persona.mode.label) card.appendChild(el('div', 'meta', '当前人格模式：' + String(persona.mode.label)));
+    if (d.ts) card.appendChild(el('div', 'meta', '快照时间：' + new Date(Number(d.ts)).toLocaleTimeString('zh-CN', { hour12: false })));
+    if (d.paused === true) card.appendChild(el('div', 'meta', '桥接当前处于暂停状态'));
+    show(card);
+  }
+
+  function openConfirm(item) {
+    pendingConfirmId = item && item.id ? String(item.id) : '';
+    if (!pendingConfirmId) return;
+    confirmLayer.hidden = false;
+    try { confirmApproveBtn.focus(); } catch (err) { /* ignore */ }
+  }
+
+  function closeConfirm() {
+    pendingConfirmId = '';
+    confirmLayer.hidden = true;
+  }
+
+  async function decideProposal(id, decision) {
+    if (!id) return;
+    var res = await apiPost('/api/cognition/proposals/decide', { id: id, decision: decision });
+    if (res.ok && res.data && res.data.ok === true) {
+      if (decision === 'approve') {
+        reviewNotice = '已批准并删除对应经历（删除 ' + String(res.data.deleted || 0) + ' 段）';
+      } else {
+        reviewNotice = '已拒绝该提案';
+      }
+    } else {
+      var reason = res.data && res.data.error ? String(res.data.error) : (res.status ? 'HTTP ' + res.status : '网络不可用');
+      reviewNotice = '操作失败：' + reason;
+    }
+    if (currentTab === 'review') refreshCurrentTab();
+  }
+
+  confirmApproveBtn.addEventListener('click', function () {
+    var id = pendingConfirmId;
+    closeConfirm();
+    if (id) decideProposal(id, 'approve');
+  });
+  confirmCancelBtn.addEventListener('click', closeConfirm);
+  confirmLayer.addEventListener('click', function (event) {
+    if (event.target === confirmLayer) closeConfirm();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !confirmLayer.hidden) closeConfirm();
+  });
+
+  function refreshCurrentTab() {
+    var seq = ++renderSeq;
+    var isStale = function () { return seq !== renderSeq; };
+    if (currentTab === 'review') { renderReview(isStale); return; }
+    if (currentTab === 'live') { renderLive(isStale); return; }
+    renderBrief(isStale);
+  }
+
+  function setActiveTab(tabId) {
+    currentTab = tabId;
+    for (var i = 0; i < tabButtons.length; i += 1) {
+      var selected = tabButtons[i].getAttribute('data-tab') === tabId;
+      tabButtons[i].setAttribute('aria-selected', selected ? 'true' : 'false');
+    }
+    refreshCurrentTab();
+  }
+
+  for (var ti = 0; ti < tabButtons.length; ti += 1) {
+    (function (btn) {
+      btn.addEventListener('click', function () {
+        setActiveTab(btn.getAttribute('data-tab') || 'brief');
+      });
+    })(tabButtons[ti]);
+  }
+
+  gateForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    token = tokenInput.value.trim();
+    tokenInput.value = '';
+    connectState();
+    refreshCurrentTab();
+  });
+
+  connectState();
+  refreshCurrentTab();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/mobile/sw.js').catch(() => {});
+  }
+})();
+</script>
+</body>
+</html>

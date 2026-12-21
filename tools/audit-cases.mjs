@@ -239,4 +239,22 @@ export const auditCases = [
   // 局域网访问（consoleLanAccess）安全不变量：默认只回环；开启后 bind 0.0.0.0
   // 且强制令牌，Host 只额外放行本机真实网卡 IP，evil 域名/DNS-rebinding 仍拒。
   'console-lan.test.mjs',
+  // Stage 1 (V2.5): 开箱向导 / 跨源主动简报 / 文档与图片净化 / 零显卡轻量语音。
+  'onboarding.test.mjs',
+  'workspace-onboarding.test.mjs',
+  'proactive-brief.test.mjs',
+  'workspace-brief.test.mjs',
+  'doc-image-ingest.test.mjs',
+  'workspace-multimodal.test.mjs',
+  'tts-lite.test.mjs',
+  'workspace-voice-lite.test.mjs',
+  'console-routes-modular.test.mjs',
+  'feishu-channel.test.mjs',
+  'providers.test.mjs',
+  'mobile-pwa.test.mjs',
+  'memory-sovereignty.test.mjs',
+  'action-envelope.test.mjs',
+  'skill-studio.test.mjs',
+  'governance-integration.test.mjs',
+  'workspace-governance-panel.test.mjs',
 ];

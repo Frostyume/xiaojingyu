@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import {
   hostHeaderAllowed, originAllowed, isAgentSurface, tokenlessAgentAllowed,
-  agentTokenAllowedPath, isAdminOnlyRequest, isStickerConsoleOnly, readonlyStoreFor, isLiveShell
+  agentTokenAllowedPath, isAdminOnlyRequest, isStickerConsoleOnly, readonlyStoreFor, isLiveShell, isMobileShell
 } from './policy.js';
 
 export const CONSOLE_SECURITY_HEADERS = {
@@ -56,8 +56,8 @@ export function evaluateConsoleGate({ method, headers, pathname, searchParams, b
     if (method === 'GET' && pathname === '/') {
       return { action: 'respond', status: 401, html: CONSOLE_TOKEN_PROMPT_HTML };
     }
-    // 实时状态页的静态外壳和角色图不含数据，允许先加载；数据和 SSE 仍要求 consoleToken。
-    if (!isLiveShell(method, pathname)) {
+    // 实时状态页与手机伴侣壳的静态外壳不含数据，允许先加载；数据和 SSE 仍要求 consoleToken。
+    if (!isLiveShell(method, pathname) && !isMobileShell(method, pathname)) {
       return json(401, '未授权：请提供控制台访问令牌');
     }
   }

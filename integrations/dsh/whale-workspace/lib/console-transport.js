@@ -5,6 +5,9 @@ import path from 'node:path';
 import { smallFile } from './task-link.js';
 
 const MAX_BODY = 64 * 1024;
+// 仅这两条本地媒体处理路径允许 ≤3MB 请求体（文档/图片 base64），其余路径维持 64KB。
+const MAX_MEDIA_BODY = 3 * 1024 * 1024;
+const MEDIA_BODY_PATHS = new Set(['/api/doc/extract', '/api/media/sanitize-image']);
 const MAX_RESPONSE = 4 * 1024 * 1024;
 const MAX_IMAGE = 1536 * 1024;
 const MAX_PATH = 96;
@@ -33,9 +36,10 @@ const get = new Set([
   '/api/tokens/summary', '/api/tokens/series', '/api/tokens/recent', '/api/tokens/turns',
   '/api/outer-world/status', '/api/outer-world/notes', '/api/esports/broadcasts',
   '/api/relationships', '/api/relationships/summary', '/api/relationships/timeline',
-  '/api/mood/history', '/api/voice-style', '/api/voice/list', '/api/signature', '/api/security',
+  '/api/mood/history', '/api/voice-style', '/api/voice/list', '/api/voice/lite/status', '/api/signature', '/api/security',
   '/api/whitelist', '/api/blacklist', '/api/content', '/api/transport', '/api/mode', '/api/role', '/api/role-mode',
-  '/api/config/schema', '/api/daily-report/preview', '/api/dsh/model', '/api/dsh/effort',
+  '/api/config/schema', '/api/onboarding/status', '/api/brief/proactive', '/api/daily-report/preview', '/api/dsh/model', '/api/dsh/effort',
+  '/api/governance/status', '/api/governance/audit/receipt',
   '/api/inner-life/status', '/api/inner-life/candidates', '/api/inner-life/ai-tips',
   '/api/inner-life/owner-features', '/api/inner-life/share-modules', '/api/inner-life/qzone',
 ]);
@@ -44,6 +48,9 @@ const post = new Set([
   '/api/blacklist', '/api/whitelist', '/api/security',
   '/api/reliability/outbox/retry', '/api/reliability/outbox/discard', '/api/reliability/jobs/retry', '/api/reliability/jobs/acknowledge',
   '/api/config/validate', '/api/config/apply',
+  '/api/onboarding/probe', '/api/onboarding/preset',
+  '/api/doc/extract', '/api/media/sanitize-image', '/api/voice/lite/preview',
+  '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
   '/api/relationships/set', '/api/relationships/delete', '/api/relationships/group-toggle', '/api/relationships/reset',
   '/api/memory/personal', '/api/memory/personal/delete', '/api/memory/personal/clear', '/api/cognition/proposals/decide',
   '/api/signature/preview', '/api/signature/apply', '/api/signature/toggle', '/api/voice-style',
@@ -152,7 +159,8 @@ export function createConsoleClient({ root, port, now = Date.now }) {
     if (method !== 'GET') {
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw failure('bad-request');
       data = Buffer.from(JSON.stringify(body), 'utf8');
-      if (data.length > MAX_BODY) throw failure('bad-request');
+      const limit = MEDIA_BODY_PATHS.has(pathname) ? MAX_MEDIA_BODY : MAX_BODY;
+      if (data.length > limit) throw failure('bad-request');
     }
     const raw = await call(method, target, data, signal, MAX_RESPONSE);
     // A rotated token takes effect at once on the console. Never keep sending the old one.

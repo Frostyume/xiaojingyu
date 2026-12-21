@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Xiaojingyu 2.0 · Local-first Personal Agent and QQ companion AI" width="100%">
+  <img src="assets/banner.png" alt="Xiaojingyu 2.1 · Local-first Personal Agent and QQ companion AI" width="100%">
 </p>
 
-<h1 align="center">Xiaojingyu 2.0</h1>
+<h1 align="center">Xiaojingyu 2.1</h1>
 
 <p align="center">
   <b>A local-first, human-gated Personal Agent: manage your schedule, notes, drafts and approvals inside DeepSeek Harness on desktop, and live in QQ as a long-term companion with persistent memory and a life of her own.</b>
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.0.0-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.0-5B8DEF?style=flat-square">
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -28,7 +28,7 @@
 
 ---
 
-> **v2.0.0** evolves the project into a **dual-surface Personal Agent + QQ Companion AI** running on one local Windows core. Both surfaces share local SQLite storage and strict approval guardrails, while high-risk external write actions and local knowledge indexing ship disabled by default (`enabled: false`).
+> **v2.1.0** builds on the dual-surface Personal Agent architecture with a 3-step onboarding wizard and layered sidebar, cross-source proactive daily brief, local document extraction and opt-in EXIF-stripped image vision, zero-GPU lite TTS, a mobile PWA companion shell, optional Feishu (default-off with triple outbound lock) and loopback Ollama adapters, `.whale` encrypted memory sovereignty bundles, and a trust governance panel (`/api/governance/*`). All data stays local in SQLite, with external writes and PKM indexing disabled by default.
 
 ### Dual-Surface Overview in 30 Seconds
 

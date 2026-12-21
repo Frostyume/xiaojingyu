@@ -6,6 +6,32 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.1.0
+
+v2.1.0 在 v2.0.0 双端 Personal Agent 架构上，按向后兼容原则补齐桌面日常易用性闭环、手机端轻量伴侣壳与本地信任治理/主权底座，并将全部治理接口语义化命名为 `/api/governance/*`（无版本号耦合）。
+
+### 新增与改进
+
+- **桌面体验闭环（`integrations/dsh/whale-workspace`）**：
+  - **3 步开箱向导与侧栏简洁/专家分层**：支持预设一键预览与应用、PKM/日历/邮箱只读试检与 6 项自检卡片；默认完整展示 11 项侧栏，可一键折叠为简洁模式。
+  - **跨源主动晨报与行动建议卡**：聚合本地日程、委托、记忆、邮件与论文摘要，仅生成预览草稿并由主人显式发送。
+  - **文档速读与去 EXIF 入模确认 + 零显卡轻量语音**：支持本地文档分段摘录与图片清洗后显式确认入模；桌面助手回复支持按需本机试听朗读（无独立显卡可用）。
+- **多端与推理层底座（默认关闭 / 零外部 npm 依赖）**：
+  - **控制台路由模块化**：拆出 `console/routes-personal.js`、`console/routes-memory.js` 与 `console/routes-governance.js`，端点清单自动扫描生成。
+  - **飞书官方渠道适配器（`channels/contract.js`、`channels/feishu/index.js`）**：保留 QQ 渠道不变；飞书默认 `enabled: false`、`dryRun: true`、`outboundArmed: false`、`allowRealEndpoint: false` 三重防误发硬锁。
+  - **推理 Provider 抽象与本地 Ollama 路由（`runtime/kernel/providers.js`、`runtime/kernel/model-routing.js`）**：`local-only` 模式下硬隔离，绝不回退云端。
+  - **手机端轻量 PWA 伴侣壳（`console/mobile.js`、`web/mobile.html`）**：`/mobile` 390px 三页签（今日简报 / 待审与自检 / 实时状态），仅放行 3 个 GET 静态外壳，`/api/*` 强令牌鉴权不变。
+- **记忆主权与信任治理工具（`/api/governance/*`）**：
+  - **三域隐私隔离与 `.whale` 加密迁移包（`runtime/kernel/memory-sovereignty.js`）**：`L-Private` / `L-DM` / `L-Social:<id>` 失败关闭隔离，`scrypt + AES-256-GCM + AAD` 容器。
+  - **L0–L3 分级信任策略与 SQLite 每日账单（`runtime/kernel/action-envelope.js`）**：持久化紧急急停、敏感脱敏、6 位小数精确对账与 CSV 防公式注入。
+  - **微技能干跑沙箱与单实例状态锁（`runtime/kernel/skill-studio.js`、`runtime/kernel/instance-lock.js`）**：零动态代码求值、反提权硬锁、纯离线预览卡片。
+  - **治理面板**：内嵌于「运行中心 → 可靠性与配置」底部「信任治理与主权工具」（保持 13 中心视图与 11 侧栏项不变）。
+
+### 安全与兼容性
+
+- 所有外部写、飞书渠道与本地知识库索引保持默认关闭；调试与验收全程 100% 离线，零真实外发。
+- 全量向后兼容 v2.0.0 配置与数据格式。
+
 ## 2.0.0
 
 v2.0.0 正式将项目从「住在 QQ 里的陪伴型 AI」升级为 **「QQ 陪伴伙伴 + DeepSeek Harness（DSH）桌面 Personal Agent 工作台」双端一体个人助理**：同一套本地内核同时服务 QQ 群聊/私聊陪伴、代码提案与 DSH 桌面个人助手工作流。

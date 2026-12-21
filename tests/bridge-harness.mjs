@@ -38,12 +38,25 @@ import * as coreOutbox from '../runtime/kernel/outbox.js';
 import * as coreJobs from '../runtime/kernel/jobs.js';
 import * as coreInbox from '../runtime/kernel/inbox.js';
 import * as coreConfigSchema from '../runtime/kernel/config-schema.js';
+import * as coreOnboarding from '../runtime/kernel/onboarding.js';
+import * as coreProactiveBrief from '../runtime/kernel/proactive-brief.js';
+import * as coreDocIngest from '../runtime/kernel/doc-ingest.js';
+import * as coreImageIngest from '../runtime/kernel/image-ingest.js';
+import * as coreTtsLite from '../runtime/kernel/tts-lite.js';
+import * as coreTodayPlan from '../runtime/kernel/today-plan.js';
+import * as coreMailBrief from '../runtime/kernel/mail-brief.js';
+import * as coreMailVault from '../runtime/kernel/mail-vault.js';
+import * as corePkmIndex from '../runtime/kernel/pkm-index.js';
 import * as coreConfigStore from '../runtime/kernel/config-store.js';
 import * as coreStateFile from '../runtime/kernel/state-file.js';
 import * as coreControllerCli from '../runtime/control/controller-cli.js';
 import * as consoleAuth from '../console/auth.js';
 import * as consolePolicy from '../console/policy.js';
 import * as consoleLive from '../console/live.js';
+import * as consoleMobile from '../console/mobile.js';
+import * as consoleRoutesPersonal from '../console/routes-personal.js';
+import * as consoleRoutesMemory from '../console/routes-memory.js';
+import * as consoleRoutesGovernance from '../console/routes-governance.js';
 import * as coreLogger from '../runtime/kernel/logger.js';
 import * as coreHealth from '../runtime/kernel/health.js';
 import * as corePromptBudget from '../runtime/kernel/prompt-budget.js';
@@ -322,12 +335,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     discoverDshLaunchToken: () => '', workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...imageLib, ...corePixelStickers, ...coreSceneStickers, ...coreMoodVoice, ...coreLifeShare, ...stateAcl, ...presetPrompt, ...quietHours, ...roleCard,
-    ...supervisor, ...reminderStorage, ...coreDb, ...lifePauseControl, ...projectPaperControls, ...delegations, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreConfigStore, ...coreStateFile, ...coreLogger,
+    ...supervisor, ...reminderStorage, ...coreDb, ...lifePauseControl, ...projectPaperControls, ...delegations, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreOnboarding, ...coreProactiveBrief, ...coreDocIngest, ...coreImageIngest, ...coreTtsLite, ...coreTodayPlan, ...coreMailBrief, ...coreMailVault, ...corePkmIndex, ...coreConfigStore, ...coreStateFile, ...coreLogger,
     ...coreControllerCli,
     // 离线桥接默认不唤醒任何代理，专门的路由测试可显式注入记录桩。
     requestWake: () => null,
     wakeControllerViaCli: () => ({ ok: false, skipped: true, reason: 'offline-fixture' }),
-    ...consoleAuth, ...consolePolicy, ...consoleLive,
+    ...consoleAuth, ...consolePolicy, ...consoleLive, ...consoleMobile, ...consoleRoutesPersonal, ...consoleRoutesMemory, ...consoleRoutesGovernance,
     coreAtomicWriteJson: coreStateFile.atomicWriteJson,
     coreAtomicWriteText: coreStateFile.atomicWriteText,
     coreReadJsonSafe: coreStateFile.readJsonSafe,

@@ -9,7 +9,7 @@
  *   node tools/gen-console-api.mjs           # 重新生成 golden
  *   node tools/gen-console-api.mjs --check   # 只校验（verify 里跑这个）
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,8 @@ const bridgePath = resolve(root, 'app/whale.js');
 const policyPath = resolve(root, 'console/policy.js');
 // 实时状态页的四个分支也在 P3 外提了。
 const livePath = resolve(root, 'console/live.js');
+// V3.0 起控制台路由陆续拆进 console/routes-*.js：自动扫描该目录下全部 *.js（按字典序）。
+const consoleDir = resolve(root, 'console');
 const goldenPath = resolve(root, 'tests/fixtures/console-endpoints.golden.json');
 
 function extract(source) {
@@ -60,10 +62,10 @@ function merge(...sets) {
   return { exact: [...out.exact].sort(), prefix: [...out.prefix].sort() };
 }
 
+const consoleFiles = readdirSync(consoleDir).filter(name => name.endsWith('.js')).sort();
 const current = merge(
   extract(readFileSync(bridgePath, 'utf8').replace(/^\uFEFF/, '')),
-  extract(readFileSync(policyPath, 'utf8').replace(/^\uFEFF/, '')),
-  extract(readFileSync(livePath, 'utf8').replace(/^\uFEFF/, '')),
+  ...consoleFiles.map(name => extract(readFileSync(resolve(consoleDir, name), 'utf8').replace(/^\uFEFF/, ''))),
   extractLists(readFileSync(policyPath, 'utf8').replace(/^\uFEFF/, ''))
 );
 

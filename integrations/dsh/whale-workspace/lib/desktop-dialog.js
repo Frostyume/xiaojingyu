@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createDesktopModel, desktopAttachment } from './workspace-dialog-model.js';
+import { createDesktopModel, desktopAttachment, desktopImageAttachment } from './workspace-dialog-model.js';
 import { createWhaleTools } from './whale-tools.js';
 import { answerFile, createIdentity, desktopProposalTools, desktopReadTools, isPublicKey, maxAge,
   postRequest, smallFile, validDesktopToolBody, validDesktopToolFields } from './task-link.js';
@@ -222,12 +222,15 @@ function valid(body) {
   if (typeof op !== 'string' || !Object.hasOwn(keys, op) || !opaque(view)) return false;
   const expected = op === 'read' && body.archive === true ? 'archive,op,view' :
     op === 'send' ? (Object.hasOwn(body, 'attachment') ? 'attachment,' : '') + 'epoch,' +
+      (Object.hasOwn(body, 'imageAttachment') ? 'imageAttachment,' : '') +
       (Object.hasOwn(body, 'model') ? 'model,' : '') + (Object.hasOwn(body, 'network') ? 'network,' : '') +
       'op,text,turn,view' : keys[op];
   if (op === 'send' && ((Object.hasOwn(body, 'model') &&
       !['auto', 'deepseek-flash', 'deepseek-pro'].includes(body.model)) ||
       (Object.hasOwn(body, 'network') && body.network !== networkConsent) ||
-      (Object.hasOwn(body, 'attachment') && (body.network || body.model === 'deepseek-pro')))) return false;
+      ((Object.hasOwn(body, 'attachment') || Object.hasOwn(body, 'imageAttachment')) &&
+        (body.network || body.model === 'deepseek-pro')) ||
+      (Object.hasOwn(body, 'attachment') && Object.hasOwn(body, 'imageAttachment')))) return false;
   if (Object.keys(body).sort().join(',') !== expected ||
       (['send', 'stop', 'resume', 'decide'].includes(op) && !opaque(turn))) return false;
   if (op === 'decide' && (!opaque(body.id) || typeof body.accept !== 'boolean')) return false;
@@ -336,7 +339,7 @@ function frame(epoch, page, state = page.state, archive = false) {
     // Only a terminal stop from the provider marks a full pair. Even when a
     // later question succeeds, a previously interrupted answer stays partial.
     if (archive && row.complete && row.answer) completed.push(messages.length, messages.length + 1);
-    messages.push({ role: 'user', text: row.question, ...(row.attached && { attachment: 'text' }) });
+    messages.push({ role: 'user', text: row.question, ...(row.attached && { attachment: row.attached === 'image' ? 'image' : 'text' }) });
     if (row.answer) {
       const now = Date.now();
       const rowCards = archive ? [] : cards.filter(card => card.turn === row.turn).map(card => ({
@@ -546,17 +549,18 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     for (const connection of peers.keys()) forget(connection);
   }
 
-  async function run(page, active, current, text, attachment, choice, network, epoch) {
+  async function run(page, active, current, text, attachment, choice, network, epoch, imageAttachment) {
     let receipt;
     const history = [];
     for (const row of page.rows) {
       if (row.complete) history.push({ role: 'user', text: row.question }, { role: 'assistant', text: row.answer });
     }
-    const row = { question: text, answer: '', complete: false, attached: attachment !== undefined, turn: active.turn };
+    const row = { question: text, answer: '', complete: false,
+      attached: imageAttachment !== undefined ? 'image' : attachment !== undefined ? 'text' : '', turn: active.turn };
     page.rows.push(row);
     if (page.rows.length > 20) page.rows.shift();
     try {
-      const result = await model.ask({ text, history, attachment, model: choice, network, signal: active.abort.signal, current,
+      const result = await model.ask({ text, history, attachment, imageAttachment, model: choice, network, signal: active.abort.signal, current,
         onProposal(proposal) {
           if (!current()) return null;
           return registerProposal(page, active.turn, epoch, proposal, current);
@@ -591,6 +595,13 @@ export function createDesktopDialog(ctx, bridgeRoot) {
         }
       });
       if (!current()) return;
+      if (result && result.ok === false) {
+        // 视觉能力不满足等明确拒绝：以一条不可信到后续上下文的普通回复呈现提示，不计入完整问答历史。
+        row.answer = typeof result.message === 'string' && cardText(result.message, 200) ? result.message : '当前无法完成对话，请稍后再试。';
+        row.complete = false;
+        page.state = result.code === 'vision-unsupported' ? 'ready' : 'error';
+        return;
+      }
       row.answer = result.text;
       if (!result.truncated && receipt && page.trace.tools.some(tool =>
         tool.name === 'clock' && tool.returned && tool.state === 'done')) {
@@ -642,7 +653,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     }
     const choice = Object.hasOwn(body, 'model') ? body.model : undefined;
     const network = Object.hasOwn(body, 'network') && body.network === networkConsent;
-    let attachment;
+    let attachment, imageAttachment;
     if (op === 'send' && Object.hasOwn(body, 'attachment')) {
       attachment = desktopAttachment(Object.getOwnPropertyDescriptor(body, 'attachment')?.value);
       if (attachment === null) return fail('bad-request');
@@ -650,7 +661,11 @@ export function createDesktopDialog(ctx, bridgeRoot) {
         return fail('private-input');
       }
     }
-    if (op === 'send' && sensitive(text, attachment !== undefined)) return fail('private-input');
+    if (op === 'send' && Object.hasOwn(body, 'imageAttachment')) {
+      imageAttachment = desktopImageAttachment(Object.getOwnPropertyDescriptor(body, 'imageAttachment')?.value);
+      if (imageAttachment === null) return fail('bad-request');
+    }
+    if (op === 'send' && sensitive(text, attachment !== undefined || imageAttachment !== undefined)) return fail('private-input');
     if (!entry) {
       // An opaque continuity marker for in-memory drafts, never a grant.
       entry = { pages: new Map(), seen: new Set(), visited: new Set(), restoring: new Map(),
@@ -753,7 +768,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     }
     // The HTTP call ends now. The model stream belongs to the authenticated
     // Peer and its turn, not to any one of the short-lived read requests.
-    void run(page, active, current, text, attachment, choice, network, entry.epoch);
+    void run(page, active, current, text, attachment, choice, network, entry.epoch, imageAttachment);
     return snapshot(page);
   }
   return { request, forget, dispose };

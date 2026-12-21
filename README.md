@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="assets/banner.png" alt="小鲸鱼 2.0 · 本地优先 Personal Agent 与 QQ 陪伴 AI" width="100%">
+  <img src="assets/banner.png" alt="小鲸鱼 2.1 · 本地优先 Personal Agent 与 QQ 陪伴 AI" width="100%">
 </p>
 
-<h1 align="center">小鲸鱼 Xiaojingyu 2.0</h1>
+<h1 align="center">小鲸鱼 Xiaojingyu 2.1</h1>
 
 <p align="center">
   <b>本地优先、可控安全的双端 Personal Agent：在 DeepSeek Harness 桌面工作台里管日程、查笔记、起草与审批，也在 QQ 里做有长期记忆与自己生活的陪伴伙伴。</b>
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.0.0-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.0-5B8DEF?style=flat-square">
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -28,7 +28,7 @@
 
 ---
 
-> **v2.0.0** 正式将项目升级为 **「DSH 桌面 Personal Agent 工作台 + QQ 长期陪伴 AI」双端一体本地个人助理**：同一套本地内核与记忆底座，同时驱动桌面端效率工作流与 QQ 端长期陪伴，全部数据保存在本机 SQLite 与受控状态目录中，外部写入与个人知识库检索默认全部关闭。
+> **v2.1.0** 在双端 Personal Agent 架构之上补齐开箱向导与分层导航、跨源今日主动简报、本地文档抽取与去 EXIF 图片入模确认、零显卡轻量语音、手机端轻量 PWA 伴侣壳，以及可选的飞书官方渠道适配器（默认关闭与三重防误发硬锁）、Ollama 本地隐私路由、`.whale` 加密主权包与信任治理面板（`/api/governance/*`）。全部数据保存在本机 SQLite 与受控状态目录中，外部写入与个人知识库检索默认全部关闭。
 
 ### 30 秒看懂双端体验
 

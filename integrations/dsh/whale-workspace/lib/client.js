@@ -917,6 +917,7 @@ window.__ModuleLoader__.load({
       dev.className = 'wh-dev';
       refresh.prepend?.(glyph('reload'));
       let dismissDiagnostics;
+      let dismissOnboarding;
       const diagnostics = button('诊断中心', openDiagnostics);
       diagnostics.setAttribute('aria-haspopup', 'dialog');
       options.list.append(status, refresh, diagnostics);
@@ -1002,6 +1003,7 @@ window.__ModuleLoader__.load({
         if (disposed) return;
         // A click on the initial chat tab is still a choice while the
         dismissDiagnostics?.();
+        dismissOnboarding?.();
         // previous section is waiting for its bridge and owner checks.
         navigationRevision++;
         if (page === key) return;
@@ -1103,6 +1105,9 @@ window.__ModuleLoader__.load({
         toggle.append(group);
         const items = element('div', '', 'wh-native-items');
         const buttons = new Map();
+        const SIMPLE_NAV_KEYS = new Set(['chat', 'home', 'tasks', 'memory']);
+        // 纯内存状态，默认 false = 专家模式（11 项全显），不落任何存储。
+        let simpleNav = false;
         for (const [key, [label]] of Object.entries(routes)) {
           if (key === 'activity') continue;
           const choice = button('', () => {
@@ -1138,6 +1143,13 @@ window.__ModuleLoader__.load({
             links.push(link);
             shortcuts.append(link);
           }
+          const wizard = button('', () => {
+            if (!wizard.disabled && !disposed && !doc.hidden && side.isConnected) openOnboardingWizard();
+          });
+          wizard.append(glyph('bulb'), element('span', '配置向导'));
+          wizard.title = '打开配置向导';
+          wizard.setAttribute('aria-label', '打开配置向导');
+          shortcuts.append(wizard);
           syncDeskLinks = blocked => {
             for (const link of links) {
               link.disabled = !!blocked;
@@ -1147,6 +1159,42 @@ window.__ModuleLoader__.load({
           side.append(shortcuts);
         }
         side.append(items);
+        let moreBox = null, modeBtn = null;
+        const applyNavMode = () => {
+          if (!personal || !modeBtn) return;
+          modeBtn.textContent = simpleNav ? '切回完整导航' : '切到简洁导航';
+          const collapsed = [];
+          for (const key of buttons.keys()) if (!SIMPLE_NAV_KEYS.has(key)) collapsed.push(key);
+          if (!simpleNav) {
+            if (moreBox) { moreBox.remove(); moreBox = null; }
+            for (const el of buttons.values()) items.append(el);
+            return;
+          }
+          for (const key of buttons.keys()) {
+            if (SIMPLE_NAV_KEYS.has(key)) items.append(buttons.get(key));
+          }
+          if (!moreBox) {
+            moreBox = element('details', '', 'wh-side-more');
+            moreBox.append(element('summary', '更多与运维'));
+          }
+          for (const key of collapsed) moreBox.append(buttons.get(key));
+          side.insertBefore(moreBox, modeBtn);
+          // 当前所在页被收纳时自动展开分组，保持高亮可见。
+          const active = page === 'activity' ? 'tasks' : page;
+          if (collapsed.includes(active)) moreBox.open = true;
+        };
+        if (personal) {
+          modeBtn = button('', () => {
+            if (disposed || !side.isConnected) return;
+            simpleNav = !simpleNav;
+            applyNavMode();
+            syncSide();
+          });
+          modeBtn.className = 'wh-side-mode-btn';
+          modeBtn.setAttribute('aria-label', '切换导航视图模式');
+          side.append(modeBtn);
+          applyNavMode();
+        }
         host.replaceChildren(side);
         syncSide = () => {
           const shown = host.isConnected && !items.hidden && side.getBoundingClientRect().width >= (personal ? 48 : 145);
@@ -2330,6 +2378,7 @@ window.__ModuleLoader__.load({
         if (!old) return;
         desktop = null;
         clearTimeout(old.returnExpiry);
+        for (const audio of old.panel.querySelectorAll?.('audio') || []) { try { audio.pause?.(); } catch { /* ignore */ } }
         old.forgetFile?.();
         old.dismissAgent?.();
         old.closeLibrary?.();
@@ -2462,6 +2511,7 @@ window.__ModuleLoader__.load({
         else renderMarkdown(message, entry.text);
         item.append(message);
         if (entry.attachment === 'text') item.append(element('small', '附带文本 · 仅本轮', 'wh-file-sent'));
+        if (entry.attachment === 'image') item.append(element('small', '附带图片 · 已去 EXIF · 仅本轮', 'wh-file-sent'));
         if (typeof cardAction === 'function' && Array.isArray(entry.cards) && entry.cards.length) {
           const cards = element('div', '', 'wh-desk-cards');
           for (const card of entry.cards) cards.append(desktopCard(card, cardAction));
@@ -2482,7 +2532,7 @@ window.__ModuleLoader__.load({
               (row.name === 'read' && Number.isInteger(row.source) && row.source >= 1 && row.source <= 5 ? 'name,source,state' : 'name,state') ||
               !Object.hasOwn(desktopToolNames, row.name) || !['running', 'done', 'error'].includes(row.state)))) return false;
         return frame.messages.every(row => row && ['user', 'assistant'].includes(row.role) &&
-          (!Object.hasOwn(row, 'attachment') || (row.role === 'user' && row.attachment === 'text')) &&
+          (!Object.hasOwn(row, 'attachment') || (row.role === 'user' && (row.attachment === 'text' || row.attachment === 'image'))) &&
           (!Object.hasOwn(row, 'cards') || (row.role === 'assistant' && Array.isArray(row.cards) &&
             row.cards.length > 0 && row.cards.length <= 3 && row.cards.every(validDesktopCard))) &&
           typeof row.text === 'string' && row.text.length <= (row.role === 'user' ? 8192 : 16384) &&
@@ -2746,6 +2796,17 @@ window.__ModuleLoader__.load({
         tray.hidden = true;
         const fileHint = element('span', '', 'wh-file-hint');
         fileHint.setAttribute('role', 'status');
+        // 本地文档速读抽取入口（仅显示分段摘录，不改变既有文本/图片附件通道）。
+        const docPicker = element('input');
+        docPicker.type = 'file';
+        docPicker.accept = '.pdf,.docx,.md,.markdown,.txt';
+        docPicker.hidden = true;
+        docPicker.setAttribute('aria-label', '选择文档文件');
+        const docChoose = button('解析文档', pickDoc);
+        docChoose.className = 'wh-file-doc';
+        docChoose.setAttribute('aria-label', '解析文档');
+        docChoose.title = '在本机解析 PDF / DOCX / Markdown / TXT，只显示分段摘录';
+        let docReview = null, docAbort = null, docRequest = 0;
         function fileBusy() { return !!(reading || picked || ownerCheck); }
         function allowFile() {
           return live() && session.frame && !session.call && !busy() && !session.unconfirmed &&
@@ -2767,8 +2828,20 @@ window.__ModuleLoader__.load({
           if (prior.open) prior.close();
           prior.remove();
         }
+        function forgetDoc() {
+          docAbort?.abort();
+          docAbort = null;
+          docRequest += 1;
+          if (!docReview) return;
+          const prior = docReview;
+          docReview = null;
+          prior.replaceChildren();
+          if (prior.open) prior.close();
+          prior.remove();
+        }
         function forgetFile() {
           dismissFile();
+          forgetDoc();
           reading?.abort();
           reading = picked = null;
           if (localUrl) window.URL.revokeObjectURL(localUrl);
@@ -2818,6 +2891,126 @@ window.__ModuleLoader__.load({
           fileHint.textContent = reading ? '正在检查文件…' : media
             ? '图片仅在本机查看，不会上传。切页或隐藏后移除。'
             : '附件只在本页保留，发送前需确认。切页或隐藏后移除。';
+        }
+        function consoleReady() {
+          return api.local === true && Number.isInteger(current.consolePort) &&
+            current.consolePort > 0 && current.consolePort <= 65535;
+        }
+        async function blobToBase64(blob, signal) {
+          const bytes = new Uint8Array(await desktopFileRead(blob.arrayBuffer(), signal));
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          }
+          return window.btoa(binary);
+        }
+        function pickDoc() {
+          if (!live() || docReview || !session.frame || session.closeLibrary || confirm.open) return;
+          if (session.call || busy() || session.unconfirmed || agentPrompt) {
+            say('请等当前操作完成后再解析文档。');
+            return;
+          }
+          if (fileBusy()) { say('请先移除当前附件，再解析文档。'); return; }
+          docPicker.value = '';
+          docPicker.click();
+        }
+        function renderDocResult(box, meta, list, note, json) {
+          const kindLabel = { markdown: 'Markdown', text: '纯文本', docx: 'Word DOCX', pdf: 'PDF' }[json.kind] || '文档';
+          const sections = Array.isArray(json.sections) ? json.sections.filter(item => item && typeof item === 'object').slice(0, 24) : [];
+          const total = Number.isSafeInteger(json.totalChars) ? json.totalChars : 0;
+          meta.textContent = String(json.safeName || '文档') + ' · ' + kindLabel + ' · 共 ' + total + ' 字 · ' +
+            sections.length + ' 段' + (json.truncated ? ' · 已按上限截断' : '');
+          list.replaceChildren();
+          for (const section of sections) {
+            const card = element('article', '', 'wh-doc-section');
+            const head = element('div', '', 'wh-doc-section-head');
+            head.append(element('strong', String(section.heading || '正文')),
+              element('small', String(Number(section.chars) || 0) + ' 字'));
+            card.append(head, element('p', String(section.excerpt || '')));
+            list.append(card);
+          }
+          if (!sections.length) list.append(element('p', '未提取到分段内容。', 'wh-note'));
+          const summary = typeof json.summaryText === 'string' ? json.summaryText : '';
+          const fillDraft = (prefix, tip) => {
+            if (!summary) { note.textContent = '没有可填入的摘录内容。'; return; }
+            const text = prefix + '\n' + summary;
+            if (text.length > 8192) { note.textContent = '摘录超出输入框上限，无法填入。'; return; }
+            if (field.value.trim() && field.value.trim() !== text) { note.textContent = '请先发送或清空当前草稿。'; return; }
+            field.value = text;
+            update();
+            if (live()) forgetDoc();
+            field.focus();
+            say(tip);
+          };
+          const actions = element('div', '', 'wh-task-tools wh-doc-actions');
+          const attach = button('附到本轮提问', () => fillDraft('请依据以下本机文档摘录回答问题：', '已把文档摘录填入提问框，核对后再发送。'));
+          const readingChip = button('填入阅读清单草稿', () => fillDraft('请把以下本机文档摘录整理为阅读清单草稿（先预览，不要直接写入）：', '已填入阅读清单草稿，核对后再发送。'));
+          const followChip = button('填入跟进委托草稿', () => fillDraft('请根据以下本机文档摘录拟一条跟进委托草稿（先预览，不要直接创建）：', '已填入跟进委托草稿，核对后再发送。'));
+          attach.className = 'wh-primary';
+          actions.append(attach, readingChip, followChip);
+          box.append(actions, element('small', '仅在本机解析，不上传原文件；快捷芯片只把摘录填入输入框草稿，不会自动发送或直接写入。', 'wh-doc-scope'));
+          note.textContent = '已在本机抽取 ' + sections.length + ' 段，可选择下方动作填入草稿。';
+        }
+        async function parseDocumentFile(files) {
+          if (!live() || docReview) return;
+          if (files?.length !== 1) { say('请一次选择一个 PDF、DOCX、Markdown 或 TXT 文件。'); return; }
+          const file = files[0];
+          if (!file) return;
+          if (!file.size) { say('文件为空，请重新选择。'); return; }
+          if (file.size > 2 * 1024 * 1024) { say('文档不能超过 2 MiB。'); return; }
+          const epoch = session.frame?.epoch;
+          docAbort?.abort();
+          const task = docAbort = new AbortController();
+          const seq = ++docRequest;
+          const box = docReview = element('dialog', '', 'wh-dialog-review wh-doc-dialog');
+          box.setAttribute('aria-label', '文档速读抽取');
+          const head = element('div', '', 'wh-review-head');
+          const close = button('关闭', () => { if (live()) forgetDoc(); });
+          close.className = 'wh-review-close';
+          head.append(element('h3', '文档速读抽取'), close);
+          const meta = element('p', '', 'wh-doc-meta');
+          meta.textContent = '正在本机读取并解析文档…';
+          const note = element('p', '', 'wh-doc-note');
+          note.setAttribute('role', 'status');
+          const list = element('div', '', 'wh-doc-sections');
+          box.append(head, meta, list, note);
+          box.oncancel = event => { event.preventDefault(); if (live()) forgetDoc(); };
+          panel.append(box);
+          box.showModal();
+          close.focus();
+          try {
+            const base64 = await blobToBase64(file, task.signal);
+            if (task.signal.aborted || task !== docAbort || docReview !== box || seq !== docRequest || disposed) return;
+            if (session.frame?.epoch !== epoch) return;
+            if (!consoleReady()) {
+              meta.textContent = file.name;
+              note.textContent = '本机控制台未连接（仅本机回环可用），无法在本机解析文档。';
+              return;
+            }
+            note.textContent = '正在本机解析（不上传原文件）…';
+            const value = await consoleCall({
+              method: 'POST', path: '/api/doc/extract',
+              body: { name: file.name, mime: file.type || '', dataBase64: base64 },
+            }, task.signal);
+            if (task.signal.aborted || task !== docAbort || docReview !== box || seq !== docRequest || disposed) return;
+            const json = value?.json || {};
+            if (value?.status !== 200 || json.ok !== true) {
+              meta.textContent = '解析已拦截';
+              list.replaceChildren();
+              note.textContent = (json.code ? '[' + json.code + '] ' : '') + (json.message || '未能解析这份文档。');
+              return;
+            }
+            renderDocResult(box, meta, list, note, json);
+          } catch (error) {
+            if (task.signal.aborted || task !== docAbort || docReview !== box || seq !== docRequest || disposed) return;
+            meta.textContent = '解析失败';
+            list.replaceChildren();
+            note.textContent = error?.code === 'forbidden' ? '仅限 DSH 主人使用本机文档解析。'
+              : error?.code === 'timeout' ? '文档解析超时，请稍后重试。'
+              : '暂时无法连接本机控制台解析文档，请确认桥接正在运行。';
+          } finally {
+            if (docAbort === task) docAbort = null;
+          }
         }
         async function takeFile(files) {
           if (!live() || fileConflict()) return;
@@ -2892,8 +3085,79 @@ window.__ModuleLoader__.load({
             });
             help.textContent = '本机预览 ' + item.width + ' × ' + item.height +
               '。当前对话不上传图片。请移除图片后再发送文字。';
-            box.append(canvas, help);
-            tools.append(zoom, action('移除图片', removeFile, 'wh-primary'));
+            // 显式 opt-in：先去 EXIF 清洗，再点「确认附带图片发送」才携带 imageAttachment。
+            const optIn = action('去 EXIF 入模分析', () => { void optInImage(); });
+            optIn.setAttribute('aria-label', '去 EXIF 入模分析');
+            optIn.setAttribute('aria-haspopup', 'dialog');
+            const confirmBox = element('div', '', 'wh-exif-confirm');
+            confirmBox.hidden = true;
+            const confirmNote = element('p', '', 'wh-exif-note');
+            confirmNote.setAttribute('role', 'status');
+            const confirmSend = action('确认附带图片发送', () => { void sendImage(); }, 'wh-primary');
+            confirmSend.setAttribute('aria-label', '确认附带图片发送');
+            confirmBox.append(confirmNote, confirmSend);
+            let sanitizing = false, sanitized = item.sanitized || null;
+            if (sanitized) {
+              confirmBox.hidden = false;
+              confirmNote.textContent = '已剥离 EXIF，仅本轮发送（' + sanitized.width + ' × ' + sanitized.height + '）。';
+              optIn.disabled = true;
+            }
+            async function optInImage() {
+              if (!open() || ownerCheck || sanitizing || sanitized) return;
+              if (!consoleReady()) {
+                note.textContent = '本机控制台未连接（仅本机回环可用），无法执行去 EXIF 入模预处理。';
+                return;
+              }
+              if (!item.blob) { note.textContent = '图片数据不可用，请重新选择。'; return; }
+              sanitizing = true;
+              optIn.disabled = true;
+              note.textContent = '正在本机剥离 EXIF 与元数据…';
+              try {
+                const base64 = await blobToBase64(item.blob);
+                if (!open() || picked !== item) return;
+                const value = await consoleCall({
+                  method: 'POST', path: '/api/media/sanitize-image',
+                  body: { dataBase64: base64, mime: 'image/png' },
+                });
+                if (!open() || picked !== item) return;
+                const json = value?.json || {};
+                if (value?.status !== 200 || json.ok !== true || json.exifStripped !== true) {
+                  note.textContent = '无法入模：' + (json.message || '图片预处理未通过。');
+                  return;
+                }
+                sanitized = {
+                  kind: 'sanitized-image', mime: json.mime, dataBase64: json.dataBase64,
+                  width: json.width, height: json.height, exifStripped: true,
+                };
+                item.sanitized = sanitized;
+                help.textContent = '本机预览 ' + item.width + ' × ' + item.height +
+                  '。已生成去 EXIF 副本，仅在你点击「确认附带图片发送」后才随本轮提问发送。';
+                confirmBox.hidden = false;
+                confirmNote.textContent = '已剥离 EXIF，仅本轮发送（' + json.width + ' × ' + json.height + ' · ' +
+                  String(json.mime || '').replace('image/', '').toUpperCase() + ' · ' + Number(json.sanitizedBytes || 0) + ' 字节）。';
+                note.textContent = '核对输入框中的问题后，点「确认附带图片发送」才会发送，不会自动发送。';
+              } catch (error) {
+                if (!open()) return;
+                note.textContent = error?.code === 'forbidden' ? '仅限 DSH 主人使用本机图片预处理。'
+                  : error?.code === 'timeout' ? '图片预处理超时，请稍后重试。'
+                  : '暂时无法完成图片预处理，请确认本机桥接正在运行后重试。';
+              } finally {
+                sanitizing = false;
+                if (open() && !sanitized) optIn.disabled = false;
+              }
+            }
+            async function sendImage() {
+              if (!open() || ownerCheck || !sanitized) return;
+              const question = field.value.trim();
+              if (!question) { note.textContent = '请先在输入框写下问题，再确认附带图片发送。'; field.focus(); return; }
+              if (field.value.length > 8192) { note.textContent = '问题过长，请精简后再发送。'; return; }
+              if (protectedDraft(question)) { note.textContent = '请先移除问题里的敏感指令或凭据，再发送图片。'; return; }
+              const image = sanitized;
+              close();
+              void request('send', question, undefined, { choice: model, online: false, imageAttachment: image });
+            }
+            box.append(canvas, help, confirmBox);
+            tools.append(zoom, optIn, action('移除图片', removeFile, 'wh-primary'));
           } else if (!sending) {
             const text = element('textarea', '', 'wh-file-raw');
             text.readOnly = true;
@@ -3010,7 +3274,12 @@ window.__ModuleLoader__.load({
           event.stopPropagation();
           void takeFile(Array.from(event.clipboardData.files));
         };
-        draft.append(tray, field, foot, picker);
+        docPicker.onchange = () => {
+          const files = Array.from(docPicker.files || []);
+          docPicker.value = '';
+          if (files.length) void parseDocumentFile(files);
+        };
+        draft.append(tray, field, foot, picker, docPicker);
         const handoffBar = element('div', '', 'wh-handoff');
         const hint = element('span');
         hint.setAttribute('role', 'status');
@@ -3187,7 +3456,7 @@ window.__ModuleLoader__.load({
         }
         function sync() {
           const tools = quickTools(pickFile, fill);
-          left.replaceChildren(tools.wrap, choose, mode);
+          left.replaceChildren(tools.wrap, docChoose, choose, mode);
           if (dialogAccess() || dialogView) {
             const connect = async dual => {
               if (!live() || busy() || fileBusy() || !returnBar.hidden || session.call || dialogCall) return;
@@ -3245,6 +3514,7 @@ window.__ModuleLoader__.load({
           send.disabled = !session.frame || busy() || !!session.call || !field.value.trim() || field.value.length > 8192 || session.unconfirmed;
           choose.disabled = !session.frame || busy() || !!session.call || session.unconfirmed || fileBusy();
           mode.disabled = choose.disabled;
+          docChoose.disabled = choose.disabled;
           if (reading) send.disabled = true;
           if (session.paired) session.paired.disabled = busy() || !!blocked || fileBusy();
           if (session.dual) {
@@ -3266,6 +3536,64 @@ window.__ModuleLoader__.load({
           if (field.value.trim() && field.value !== text) say('请先发送或清空当前草稿。');
           else { field.value = text; update(); }
           field.focus();
+        }
+        // 桌面端按需朗读：仅在用户点击「朗读」后调用轻量语音试听接口；不自动播放、不发送到 QQ。
+        let speakCall = null;
+        async function speakReply(item, entry, frame) {
+          if (!live() || busy() || session.call || !item || !item.isConnected) return;
+          if (!frame || frame.epoch !== session.frame?.epoch) return;
+          if (!entry || entry.role !== 'assistant' || typeof entry.text !== 'string' || !entry.text.trim()) return;
+          const trigger = item.querySelector?.('.wh-desk-speak');
+          if (trigger && trigger.disabled) return;
+          speakCall?.abort();
+          const controller = speakCall = new AbortController();
+          if (trigger) { trigger.disabled = true; trigger.textContent = '合成中…'; }
+          for (const old of item.querySelectorAll?.('.wh-desk-audio-box, .wh-desk-speak-note') || []) old.remove();
+          const finish = () => {
+            if (speakCall === controller) speakCall = null;
+            if (trigger?.isConnected) { trigger.disabled = false; trigger.textContent = '朗读'; }
+          };
+          try {
+            const result = await api.console({
+              method: 'POST', path: '/api/voice/lite/preview', body: { text: entry.text },
+            }, controller.signal);
+            if (!live() || controller !== speakCall || !item.isConnected) return;
+            const value = result?.ok === true ? result.value : null;
+            const json = value && value.json && typeof value.json === 'object' ? value.json : {};
+            const dataUrl = typeof json.dataUrl === 'string' ? json.dataUrl : '';
+            if (value && value.status === 200 && json.ok === true && dataUrl.startsWith('data:audio/wav;base64,')) {
+              const box = element('div', '', 'wh-desk-audio-box');
+              const audio = element('audio', '', 'wh-desk-audio');
+              audio.controls = true;
+              audio.preload = 'none';
+              audio.src = dataUrl;
+              const hide = button('收起播放', () => {
+                if (!box.isConnected) return;
+                try { audio.pause?.(); } catch { /* ignore */ }
+                box.remove();
+                if (trigger?.isConnected) trigger.focus();
+              });
+              hide.className = 'wh-desk-audio-close';
+              hide.setAttribute('aria-label', '收起播放');
+              box.append(audio, hide);
+              item.append(box);
+              if (live()) say('轻量语音已就绪，点播放即可试听（仅本机，不会发送到 QQ）。');
+            } else {
+              const note = element('p', '', 'wh-desk-speak-note');
+              note.setAttribute('role', 'status');
+              note.textContent = typeof json.message === 'string' && json.message.trim()
+                ? json.message : '轻量语音暂不可用，已保持纯文字展示。';
+              item.append(note);
+            }
+          } catch {
+            if (!live() || controller !== speakCall || !item.isConnected) return;
+            const note = element('p', '', 'wh-desk-speak-note');
+            note.setAttribute('role', 'status');
+            note.textContent = '轻量语音暂不可用，已保持纯文字展示。';
+            item.append(note);
+          } finally {
+            finish();
+          }
         }
         function history(frame) {
           const old = session.frame;
@@ -3298,11 +3626,17 @@ window.__ModuleLoader__.load({
               return;
             }
           }
-          if (!first) log.replaceChildren();
-          else {
+          if (!first) {
+            for (const audio of log.querySelectorAll?.('audio') || []) { try { audio.pause?.(); } catch { /* ignore */ } }
+            log.replaceChildren();
+          } else {
             if (first === messages.length) first--;
             if (typeof log.lastElementChild?.remove === 'function') {
-              while (log.children.length > first) log.lastElementChild.remove();
+              while (log.children.length > first) {
+                const gone = log.lastElementChild;
+                for (const audio of gone?.querySelectorAll?.('audio') || []) { try { audio.pause?.(); } catch { /* ignore */ } }
+                gone.remove();
+              }
             } else { log.replaceChildren(); first = 0; }
           }
           if (!messages.length) log.append(welcome(fill));
@@ -3320,6 +3654,12 @@ window.__ModuleLoader__.load({
                 } catch { if (live()) say('复制失败，请选中文字后手动复制。'); }
               }), 'copy', '复制消息');
               actions.append(copy);
+            }
+            if (!mine && !busy() && typeof entry.text === 'string' && entry.text.trim()) {
+              const speak = button('朗读', () => { void speakReply(item, entry, frame); });
+              speak.className = 'wh-desk-speak';
+              speak.setAttribute('aria-label', '朗读这条回复');
+              actions.append(speak);
             }
             if (i === messages.length - 1 && !busy()) {
               const ask = messages.findLast(row => row.role === 'user');
@@ -3812,11 +4152,13 @@ window.__ModuleLoader__.load({
           clearTimeout(session.poll);
           const call = session.call = new AbortController();
           const data = op === 'read' ? { op } : { op, epoch };
+          const imageAttachment = op === 'send' && opts?.imageAttachment ? opts.imageAttachment : undefined;
           session.op = op;
           if (op === 'send') {
             data.turn = randomId();
             data.text = text;
             if (attachment) data.attachment = attachment;
+            else if (imageAttachment) data.imageAttachment = imageAttachment;
             else if (opts) {
               if (opts.choice !== 'auto') data.model = opts.choice;
               // Boolean consent did not cover weather queries. Never retry with the old scope.
@@ -3881,7 +4223,7 @@ window.__ModuleLoader__.load({
               const draft = api.restore(frame.epoch);
               if (draft) field.value = draft;
             } else api.restore();
-            if (attachment && frame.state !== 'offline') forgetFile();
+            if ((attachment || imageAttachment) && frame.state !== 'offline') forgetFile();
             if (op === 'send' && frame.state !== 'offline' && field.value.trim() === text &&
                 frame.messages.findLast(row => row.role === 'user')?.text === text) field.value = '';
             history(frame);
@@ -10306,6 +10648,124 @@ window.__ModuleLoader__.load({
         content.append(panel);
       }
 
+      // ── 跨源「今日主动简报」：只读聚合面板 + 最多 3 张行动建议卡 ──────────
+      function drawProactiveBrief() {
+        const panel = element('section', '', 'wh-proactive-brief');
+        panel.setAttribute('aria-label', '跨源行动简报');
+        const top = element('div', '', 'wh-proactive-head');
+        const dateBadge = element('span', '', 'wh-proactive-date');
+        const quietBadge = element('span', '夜间静默中', 'wh-proactive-quiet');
+        quietBadge.hidden = true;
+        const refreshBtn = button('刷新简报', () => { void refreshBrief(); });
+        refreshBtn.className = 'wh-proactive-refresh';
+        top.append(element('h3', '跨源行动简报'), dateBadge, quietBadge, refreshBtn);
+        const note = element('p', '', 'wh-proactive-status');
+        note.setAttribute('role', 'status');
+        const body = element('div', '', 'wh-proactive-body');
+        panel.append(top, note, body);
+        content.append(panel);
+        let call = null;
+
+        const localPermitted = () => api.local === true && Number.isInteger(current.consolePort) &&
+          current.consolePort > 0 && current.consolePort <= 65535;
+        const alive = () => !disposed && panel.isConnected && page === 'home';
+        const sourceSpecs = [
+          ['agenda', '日程', source => source.count],
+          ['commitments', '委托', source => (Number(source.overdueCount) || 0) + (Number(source.todayCount) || 0) + (Number(source.waitingCount) || 0)],
+          ['mail', '邮件', source => source.priorityCount],
+          ['papers', '论文', source => source.count],
+          ['pkm', '知识库', source => source.hitCount],
+        ];
+        const units = { agenda: '个忙段', commitments: '项', mail: '封', papers: '篇', pkm: '条命中' };
+
+        function paintBrief(data) {
+          const sources = data.sources && typeof data.sources === 'object' ? data.sources : {};
+          const cards = Array.isArray(data.actionCards) ? data.actionCards.slice(0, 3) : [];
+          dateBadge.textContent = typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : '';
+          quietBadge.hidden = data.quietActive !== true;
+          const headline = typeof data.headline === 'string' && data.headline.trim() ? data.headline : '今日暂无待处理冲突或高优事项';
+          const pills = element('div', '', 'wh-proactive-sources');
+          let enabledSources = 0;
+          for (const [key, label, countOf] of sourceSpecs) {
+            const source = sources[key] && typeof sources[key] === 'object' ? sources[key] : {};
+            const on = source.enabled === true;
+            if (on) enabledSources += 1;
+            const pill = element('span', '', 'wh-proactive-source ' + (on ? 'wh-on' : 'wh-off'));
+            pill.dataset.source = key;
+            pill.dataset.enabled = on ? 'true' : 'false';
+            const count = Math.max(0, Math.trunc(Number(countOf(source)) || 0));
+            pill.textContent = on ? label + ' · ' + count + ' ' + units[key] : label + ' · 未开启';
+            if (typeof source.summary === 'string' && source.summary) pill.title = source.summary;
+            pills.append(pill);
+          }
+          const meta = element('p', '', 'wh-proactive-sources-meta');
+          meta.textContent = '数据源已开启 ' + enabledSources + ' / ' + sourceSpecs.length;
+          body.replaceChildren(element('p', headline, 'wh-proactive-headline'), meta, pills);
+          const list = element('div', '', 'wh-proactive-cards');
+          let rendered = 0;
+          for (const card of cards) {
+            if (!card || typeof card !== 'object') continue;
+            const title = typeof card.title === 'string' ? card.title.trim() : '';
+            const detail = typeof card.detail === 'string' ? card.detail : '';
+            const draft = typeof card.chatDraft === 'string' ? card.chatDraft.trim() : '';
+            if (!title || !draft) continue;
+            const item = element('article', '', 'wh-brief-action-card');
+            if (typeof card.kind === 'string') item.dataset.kind = card.kind;
+            const head = element('div', '', 'wh-brief-action-head');
+            head.append(element('strong', title), element('span', '需确认才执行', 'wh-brief-action-tag'));
+            const go = button('带去对话预览', () => {
+              if (!go.isConnected || disposed || doc.hidden || page !== 'home') return;
+              navigate('chat', draft);
+            });
+            go.className = 'wh-primary wh-brief-action-go';
+            item.append(head, element('p', detail, 'wh-brief-action-detail'), go);
+            list.append(item);
+            rendered += 1;
+          }
+          if (rendered) body.append(list);
+          else body.append(element('p', '当前没有需要转入对话处理的行动建议。', 'wh-note wh-proactive-empty'));
+          body.append(element('small', '简报只读汇总本地数据；行动卡仅预填对话草稿，不会自动发送或直接写入。', 'wh-proactive-foot'));
+        }
+
+        async function refreshBrief() {
+          if (!alive()) return;
+          if (!localPermitted()) {
+            refreshBtn.disabled = true;
+            body.replaceChildren();
+            dateBadge.textContent = '';
+            quietBadge.hidden = true;
+            note.textContent = '本机控制台未连接（仅本机回环与已核对端口可用），跨源简报暂不可用。';
+            return;
+          }
+          call?.abort();
+          const controller = call = new AbortController();
+          refreshBtn.disabled = true;
+          note.textContent = '正在汇总今日跨源简报…';
+          try {
+            const value = await consoleCall({ method: 'GET', path: '/api/brief/proactive' }, controller.signal);
+            if (!alive() || controller !== call) return;
+            const json = value?.json;
+            if (!json || json.ok !== true || typeof json.headline !== 'string' ||
+                !json.sources || typeof json.sources !== 'object' || Array.isArray(json.sources)) {
+              throw Object.assign(new Error('brief'), { code: 'bad-response' });
+            }
+            paintBrief(json);
+            note.textContent = '已汇总 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+          } catch (error) {
+            if (!alive() || controller !== call) return;
+            body.replaceChildren();
+            dateBadge.textContent = '';
+            quietBadge.hidden = true;
+            note.textContent = error?.code === 'forbidden' ? '仅限 DSH 主人查看跨源行动简报。'
+              : error?.code === 'timeout' ? '跨源简报读取超时，请稍后点「刷新简报」重试。'
+              : '跨源简报暂不可用，请确认本机桥接正在运行后重试。';
+          } finally {
+            if (controller === call) { call = null; refreshBtn.disabled = false; }
+          }
+        }
+        void refreshBrief();
+      }
+
       // Only render the current desktop view's typed, redacted receipt. A
       // healthy QQ bridge or the presence of a tool never identifies the driver.
       function diagnosticFields(value, panel) {
@@ -10427,6 +10887,383 @@ window.__ModuleLoader__.load({
         root.append(box);
         box.showModal();
         void read();
+      }
+
+      // ── 开箱向导：3 步弹窗（选使用场景 / 试检数据源 / 运行自检） ──────
+      function openOnboardingWizard() {
+        if (disposed || doc.hidden || dismissOnboarding) return;
+        shutMenus();
+        const box = element('dialog', '', 'wh-dialog-review wh-onboard-dialog');
+        box.setAttribute('aria-label', '配置向导');
+        let closed = false;
+        const inflight = new Set();
+        const close = () => {
+          if (dismissOnboarding !== close) return;
+          dismissOnboarding = null;
+          closed = true;
+          for (const controller of inflight) controller.abort();
+          inflight.clear();
+          if (box.open) box.close();
+          box.replaceChildren();
+          box.remove();
+        };
+        dismissOnboarding = close;
+        box.oncancel = event => { event.preventDefault(); close(); };
+        box.onclose = () => close();
+
+        const callConsole = async payload => {
+          const controller = new AbortController();
+          inflight.add(controller);
+          try {
+            const value = await consoleCall(payload, controller.signal);
+            if (closed || disposed) return null;
+            return { status: Number(value?.status) || 0, json: value?.json || {}, failed: false, code: '' };
+          } catch (error) {
+            if (closed || disposed) return null;
+            return { status: 0, json: {}, failed: true, code: error?.code || 'failed' };
+          } finally {
+            inflight.delete(controller);
+          }
+        };
+        const failureText = result => {
+          if (result.failed) {
+            if (result.code === 'forbidden') return '仅限 DSH 主人访问本机控制台。';
+            if (result.code === 'timeout') return '本机控制台响应超时，请稍后重试。';
+            if (result.code === 'bad-response') return '本机控制台返回了无法解析的数据。';
+            return '无法连接本机控制台，请确认桥接正在运行后重试。';
+          }
+          const json = result.json || {};
+          if (json.error) return String(json.error);
+          if (Array.isArray(json.errors) && json.errors.length) return json.errors.map(String).join('；');
+          if (json.message) return String(json.message);
+          if (json.code) return String(json.code);
+          return 'HTTP ' + result.status;
+        };
+
+        const heading = element('h3', '配置向导');
+        heading.tabIndex = -1;
+        const head = element('div', '', 'wh-onboard-head');
+        head.append(heading, element('small', '三步完成开箱：选场景 → 试检数据源 → 运行自检。试检全程只读，不修改文件、不发送消息。'));
+        const stepper = element('div', '', 'wh-onboard-steps');
+        stepper.setAttribute('aria-label', '向导步骤');
+        const statusLine = element('p', '', 'wh-onboard-status');
+        statusLine.setAttribute('role', 'status');
+
+        let step = 1, selectedPreset = '', preview = null;
+        const stepButtons = new Map();
+        for (const [num, caption] of [[1, '1. 选使用场景'], [2, '2. 试检数据源'], [3, '3. 运行自检']]) {
+          const chip = button(caption, () => showStep(num));
+          chip.className = 'wh-onboard-step';
+          chip.dataset.step = String(num);
+          stepButtons.set(num, chip);
+          stepper.append(chip);
+        }
+
+        // Step 1 · 选使用场景
+        const pane1 = element('section', '', 'wh-onboard-pane wh-onboard-scenes');
+        pane1.dataset.step = '1';
+        const presetList = element('div', '', 'wh-onboard-presets');
+        presetList.setAttribute('aria-label', '使用场景预设');
+        const previewBtn = button('预览变更', () => { void previewPreset(); });
+        const applyBtn = button('确认应用预设', () => { void applyPreset(); });
+        applyBtn.className = 'wh-primary';
+        previewBtn.disabled = true;
+        applyBtn.disabled = true;
+        const presetActions = element('div', '', 'wh-task-tools wh-onboard-preset-actions');
+        presetActions.append(previewBtn, applyBtn);
+        const previewBox = element('div', '', 'wh-onboard-preview');
+        previewBox.setAttribute('role', 'status');
+        pane1.append(element('h4', '选择使用场景'),
+          element('p', '先预览将修改的配置项，确认后才会写入 config.json；之后随时可以切换其他场景。', 'wh-note'),
+          presetList, presetActions, previewBox);
+
+        // Step 2 · 数据源安全试检（纯只读干跑）
+        const pane2 = element('section', '', 'wh-onboard-pane wh-onboard-probes');
+        pane2.dataset.step = '2';
+        pane2.hidden = true;
+        const pkmBox = element('div', '', 'wh-onboard-probe');
+        pkmBox.dataset.probe = 'pkm';
+        const pkmInput = element('input');
+        pkmInput.type = 'text';
+        pkmInput.placeholder = '输入本地绝对目录路径，试检只读不改文件';
+        pkmInput.setAttribute('aria-label', '本地知识库绝对目录路径');
+        const pkmBtn = button('安全试检', () => { void probePkm(); });
+        const pkmOut = element('p', '', 'wh-onboard-probe-result');
+        pkmOut.setAttribute('role', 'status');
+        pkmBox.append(element('h4', '本地知识库（PKM）目录试检'), pkmInput, pkmBtn, pkmOut);
+        const calBox = element('div', '', 'wh-onboard-probe');
+        calBox.dataset.probe = 'calendar';
+        const calKind = element('select');
+        calKind.setAttribute('aria-label', '日历源类型');
+        for (const [value, caption] of [['ics', 'ICS 只读订阅'], ['caldav', 'CalDAV 写入源']]) {
+          const option = element('option', caption);
+          option.value = value;
+          calKind.append(option);
+        }
+        const calUrl = element('input');
+        calUrl.type = 'text';
+        calUrl.placeholder = 'https://日历源地址（可带订阅 token 的 query）';
+        calUrl.setAttribute('aria-label', '日历源地址');
+        const calBtn = button('校验边界', () => { void probeCalendar(); });
+        const calOut = element('p', '', 'wh-onboard-probe-result');
+        calOut.setAttribute('role', 'status');
+        calBox.append(element('h4', '日历源地址校验'), calKind, calUrl, calBtn, calOut);
+        const mailBox = element('div', '', 'wh-onboard-probe');
+        mailBox.dataset.probe = 'mail';
+        const mailRecipients = element('input');
+        mailRecipients.type = 'text';
+        mailRecipients.placeholder = '收件白名单：逗号分隔的邮箱或 @domain';
+        mailRecipients.setAttribute('aria-label', '收件白名单');
+        const mailLimit = element('input');
+        mailLimit.type = 'number';
+        mailLimit.min = '1';
+        mailLimit.max = '50';
+        mailLimit.step = '1';
+        mailLimit.value = '10';
+        mailLimit.setAttribute('aria-label', '每日发送上限');
+        const mailBtn = button('校验规则', () => { void probeMail(); });
+        const mailOut = element('p', '', 'wh-onboard-probe-result');
+        mailOut.setAttribute('role', 'status');
+        mailBox.append(element('h4', '邮件白名单规则校验'), mailRecipients, mailLimit, mailBtn, mailOut);
+        pane2.append(element('h4', '数据源安全试检'),
+          element('p', '三块试检均为离线只读校验：不读写个人文件、不发起外网连接、不发送邮件。', 'wh-note'),
+          pkmBox, calBox, mailBox);
+
+        // Step 3 · 运行自检摘要
+        const pane3 = element('section', '', 'wh-onboard-pane wh-onboard-checks-pane');
+        pane3.dataset.step = '3';
+        pane3.hidden = true;
+        const checksBox = element('div', '', 'wh-onboard-checks');
+        const recheckBtn = button('重新检测', () => { void loadStatus({ silent: true }); });
+        const finishBtn = button('完成并关闭', () => close());
+        const step3Actions = element('div', '', 'wh-task-tools wh-onboard-recheck');
+        step3Actions.append(recheckBtn, finishBtn);
+        pane3.append(element('h4', '运行自检'), element('p', '只读汇总当前运行状态；随时可以重新检测。', 'wh-note'),
+          checksBox, step3Actions);
+
+        const prevBtn = button('上一步', () => showStep(step - 1));
+        const nextBtn = button('下一步', () => showStep(step + 1));
+        const closeBtn = button('关闭', () => close());
+        const actions = element('div', '', 'wh-task-tools wh-onboard-actions');
+        actions.append(prevBtn, nextBtn, closeBtn);
+        const panes = [pane1, pane2, pane3];
+
+        function showStep(next) {
+          if (closed || disposed) return;
+          step = Math.min(3, Math.max(1, Number(next) || 1));
+          for (const node of panes) node.hidden = Number(node.dataset.step) !== step;
+          for (const [num, chip] of stepButtons) {
+            if (num === step) chip.setAttribute('aria-current', 'step');
+            else chip.removeAttribute('aria-current');
+          }
+          prevBtn.disabled = step === 1;
+          nextBtn.disabled = step === 3;
+        }
+
+        const presetMeta = new Map();
+        const presetCards = new Map();
+        function renderPresets(presets) {
+          presetList.replaceChildren();
+          presetCards.clear();
+          presetMeta.clear();
+          let stillSelected = false;
+          for (const preset of presets) {
+            if (!preset || typeof preset.id !== 'string' || !preset.id) continue;
+            const id = preset.id;
+            presetMeta.set(id, { name: String(preset.name || id) });
+            const card = button('', () => selectPreset(id));
+            card.className = 'wh-onboard-preset';
+            card.dataset.preset = id;
+            card.setAttribute('aria-pressed', String(id === selectedPreset));
+            card.append(element('strong', String(preset.name || id)),
+              element('span', String(preset.badge || ''), 'wh-onboard-badge'),
+              element('p', String(preset.summary || '')));
+            presetCards.set(id, card);
+            presetList.append(card);
+            if (id === selectedPreset) stillSelected = true;
+          }
+          if (!stillSelected) selectedPreset = '';
+          previewBtn.disabled = !selectedPreset;
+          applyBtn.disabled = !(preview && preview.presetId === selectedPreset);
+        }
+        function selectPreset(id) {
+          if (closed || disposed || !presetCards.has(id)) return;
+          selectedPreset = id;
+          preview = null;
+          previewBox.replaceChildren();
+          applyBtn.disabled = true;
+          previewBtn.disabled = false;
+          for (const [key, card] of presetCards) card.setAttribute('aria-pressed', String(key === id));
+          statusLine.textContent = '已选择场景「' + (presetMeta.get(id)?.name || id) + '」。点击「预览变更」查看将修改的配置项（预览不会写入配置）。';
+        }
+        async function previewPreset() {
+          if (closed || disposed || !selectedPreset) return;
+          previewBtn.disabled = true;
+          applyBtn.disabled = true;
+          statusLine.textContent = '正在预览变更（仅校验，不写入配置）…';
+          const result = await callConsole({ method: 'POST', path: '/api/onboarding/preset', body: { presetId: selectedPreset, dryRun: true } });
+          if (!result) return;
+          const json = result.json || {};
+          if (result.failed || result.status !== 200 || json.ok !== true) {
+            previewBtn.disabled = false;
+            statusLine.textContent = '预览失败：' + failureText(result);
+            return;
+          }
+          const changes = Array.isArray(json.changes) ? json.changes : [];
+          preview = { presetId: selectedPreset, count: changes.length };
+          previewBox.replaceChildren();
+          previewBox.append(element('h4', '预览：将修改 ' + changes.length + ' 项配置（尚未写入）'));
+          const list = element('ul', '', 'wh-onboard-changes');
+          for (const item of changes) {
+            const key = String(item?.key || '');
+            const flag = typeof item?.value === 'boolean' ? (item.value ? '开启' : '关闭') : String(item?.value);
+            list.append(element('li', key + ' → ' + flag));
+          }
+          if (!changes.length) list.append(element('li', '没有需要修改的配置项（当前配置已符合该预设）'));
+          previewBox.append(list);
+          const cautions = Array.isArray(json.cautions) ? json.cautions : [];
+          if (cautions.length) {
+            previewBox.append(element('h4', '注意事项'));
+            const notes = element('ul', '', 'wh-onboard-cautions');
+            for (const caution of cautions) notes.append(element('li', String(caution)));
+            previewBox.append(notes);
+          }
+          previewBtn.disabled = false;
+          applyBtn.disabled = false;
+          statusLine.textContent = '预览完成：确认后将写入 ' + changes.length + ' 项配置（尚未落盘）。';
+        }
+        async function applyPreset() {
+          if (closed || disposed || !preview || preview.presetId !== selectedPreset) return;
+          const presetId = selectedPreset;
+          const presetName = presetMeta.get(presetId)?.name || presetId;
+          applyBtn.disabled = true;
+          previewBtn.disabled = true;
+          statusLine.textContent = '正在应用预设并写入配置…';
+          const result = await callConsole({ method: 'POST', path: '/api/onboarding/preset', body: { presetId, dryRun: false } });
+          if (!result) return;
+          const json = result.json || {};
+          if (result.failed || result.status !== 200 || json.ok !== true) {
+            previewBtn.disabled = false;
+            applyBtn.disabled = !(preview && preview.presetId === selectedPreset);
+            statusLine.textContent = '应用失败：' + failureText(result);
+            return;
+          }
+          const applied = Array.isArray(json.applied) ? json.applied.length : 0;
+          preview = null;
+          previewBtn.disabled = false;
+          applyBtn.disabled = true;
+          previewBox.append(element('p', '已写入配置；可切到第 3 步查看最新运行自检。', 'wh-onboard-ok'));
+          statusLine.textContent = '已应用预设「' + presetName + '」：' + applied + ' 项配置已写入并热更新。';
+          void loadStatus({ silent: true });
+        }
+        function renderChecks(summary) {
+          checksBox.replaceChildren();
+          const checks = Array.isArray(summary?.checks) ? summary.checks : [];
+          for (const item of checks) {
+            const level = item?.level === 'ok' ? 'ok' : item?.level === 'warn' ? 'warn' : 'info';
+            const card = element('div', '', 'wh-onboard-check wh-onboard-check-' + level);
+            card.dataset.check = String(item?.id || '');
+            card.dataset.level = level;
+            const caption = level === 'ok' ? '正常' : level === 'warn' ? '需留意' : '未启用';
+            card.append(element('strong', String(item?.label || item?.id || '')),
+              element('span', caption, 'wh-onboard-state wh-onboard-state-' + level),
+              element('p', String(item?.detail || '')));
+            checksBox.append(card);
+          }
+          if (!checks.length) checksBox.append(element('p', '尚未读取到自检项。', 'wh-note'));
+        }
+        async function loadStatus({ silent = false } = {}) {
+          if (closed || disposed) return;
+          if (!silent) statusLine.textContent = '正在读取向导状态…';
+          const result = await callConsole({ method: 'GET', path: '/api/onboarding/status' });
+          if (!result) return;
+          const json = result.json || {};
+          if (result.failed || result.status !== 200 || json.ok !== true) {
+            statusLine.textContent = '读取向导状态失败：' + failureText(result);
+            return;
+          }
+          renderPresets(Array.isArray(json.presets) ? json.presets : []);
+          renderChecks(json.summary || {});
+          if (!silent) statusLine.textContent = '向导已就绪：试检全程只读，只有点击「确认应用预设」才会写入配置。';
+        }
+        async function probePkm() {
+          if (closed || disposed) return;
+          const dirPath = pkmInput.value.trim();
+          pkmBtn.disabled = true;
+          pkmOut.textContent = '正在只读试检目录…';
+          pkmOut.dataset.state = 'pending';
+          const result = await callConsole({ method: 'POST', path: '/api/onboarding/probe', body: { kind: 'pkm', dirPath } });
+          if (!result) return;
+          pkmBtn.disabled = false;
+          const json = result.json || {};
+          if (!result.failed && result.status === 200 && json.ok === true) {
+            const stats = json.stats || {};
+            const samples = Array.isArray(stats.sampleNames) ? stats.sampleNames.map(String) : [];
+            pkmOut.textContent = '通过：' + String(json.message || '目录安全可读') +
+              ' · 可索引文件 ' + Number(stats.eligibleFiles || 0) + ' 个' +
+              ' · 已跳过敏感项 ' + Number(stats.skippedSensitive || 0) + ' 个' +
+              ' · 已跳过软链 ' + Number(stats.skippedSymlinks || 0) + ' 个' +
+              (stats.truncated ? ' · 条目较多已截断' : '') +
+              (samples.length ? ' · 示例：' + samples.join('、') : '');
+            pkmOut.dataset.state = 'ok';
+          } else {
+            pkmOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
+            pkmOut.dataset.state = 'blocked';
+          }
+        }
+        async function probeCalendar() {
+          if (closed || disposed) return;
+          calBtn.disabled = true;
+          calOut.textContent = '正在校验地址边界（不发起外网连接）…';
+          calOut.dataset.state = 'pending';
+          const result = await callConsole({
+            method: 'POST', path: '/api/onboarding/probe',
+            body: { kind: 'calendar', calendarKind: calKind.value, url: calUrl.value.trim() }
+          });
+          if (!result) return;
+          calBtn.disabled = false;
+          const json = result.json || {};
+          if (!result.failed && result.status === 200 && json.ok === true) {
+            calOut.textContent = '通过：' + String(json.message || '地址校验通过') + ' · 主机 ' + String(json.host || '');
+            calOut.dataset.state = 'ok';
+          } else {
+            calOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
+            calOut.dataset.state = 'blocked';
+          }
+        }
+        async function probeMail() {
+          if (closed || disposed) return;
+          mailBtn.disabled = true;
+          mailOut.textContent = '正在校验白名单规则（不发送邮件）…';
+          mailOut.dataset.state = 'pending';
+          const limitText = mailLimit.value.trim();
+          const result = await callConsole({
+            method: 'POST', path: '/api/onboarding/probe',
+            body: {
+              kind: 'mail',
+              allowedRecipients: mailRecipients.value,
+              dailyLimit: limitText === '' ? 10 : Number(limitText)
+            }
+          });
+          if (!result) return;
+          mailBtn.disabled = false;
+          const json = result.json || {};
+          if (!result.failed && result.status === 200 && json.ok === true) {
+            mailOut.textContent = '通过：' + String(json.message || '白名单规则校验通过') +
+              ' · 共 ' + Number(json.normalizedCount || 0) + ' 条（精确邮箱 ' + Number(json.exactCount || 0) +
+              ' 个、域名通配 ' + Number(json.domainCount || 0) + ' 个）· 每日上限 ' + Number(json.dailyLimit || 0) + ' 封';
+            mailOut.dataset.state = 'ok';
+          } else {
+            mailOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
+            mailOut.dataset.state = 'blocked';
+          }
+        }
+
+        box.append(head, stepper, statusLine, pane1, pane2, pane3, actions);
+        root.append(box);
+        box.showModal();
+        showStep(1);
+        void loadStatus();
       }
 
       function drawDshHelp() {
@@ -18182,14 +19019,388 @@ window.__ModuleLoader__.load({
         if (!res.status) await refresh();
       }
 
+      const GOVERNANCE_DEFAULT_SKILL_JSON = [
+        '{',
+        '  "id": "skill-demo",',
+        '  "name": "微技能干跑演示",',
+        '  "trigger": { "kind": "manual" },',
+        '  "steps": [',
+        '    { "id": "agenda", "tool": "query_agenda", "args": { "days": 1 } },',
+        '    { "id": "sum", "tool": "summarize_template", "args": { "template": "日程：{{agenda}}" } },',
+        '    { "id": "draft", "tool": "propose_commitment", "args": { "title": "跟进 {{agenda}}" } }',
+        '  ]',
+        '}',
+      ].join('\n');
+
+      function cxGovernancePanel({ gov, get, act, ui, refresh }) {
+        const state = ui.governance ??= {
+          day: '',
+          dayError: '',
+          receipt: null,
+          receiptError: '',
+          csv: '',
+          bundleBase64: '',
+          bundleError: '',
+          bundleResult: null,
+          skillJson: GOVERNANCE_DEFAULT_SKILL_JSON,
+          skillError: '',
+          skillResult: null,
+        };
+        const info = gov && typeof gov === 'object' ? gov : {};
+        const failed = info.ok === false;
+        const panel = cxPanel('信任治理与主权工具',
+          failed ? '读取失败' : info.emergencyStop === true ? '急停已开启' : '正常运行');
+        if (failed) {
+          panel.append(element('p', '治理状态暂不可用：' + (info.error || '读取失败'), 'wh-note wh-alert-line'));
+          return panel;
+        }
+        const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
+
+        // ── 子区 1：运行与安全锁状态 + 急停开关 ──
+        const subStatus = element('div', '', 'wh-gov-sub');
+        subStatus.append(element('h4', '运行与安全锁状态', 'wh-gov-head'));
+        const emergencyOn = info.emergencyStop === true;
+        const feishu = info.feishu && typeof info.feishu === 'object' ? info.feishu : null;
+        const feishuText = feishu
+          ? [
+            feishu.enabled === true ? '已开启' : '默认关闭',
+            feishu.dryRun !== false ? '演练模式' : '非演练',
+            feishu.outboundArmed === true ? '已武装' : '未武装',
+            feishu.allowRealEndpoint === true ? '允许真实端点' : '锁定离线',
+            feishu.configured === true ? '已配置凭据' : '未配置凭据',
+          ].join(' · ')
+          : '默认关闭（只读演练锁生效）';
+        const providersText = Array.isArray(info.providers) && info.providers.length
+          ? info.providers.map(p => cxText(p?.id, 'provider') + '（' + (p?.local ? '本地' : '云端') + ' · ' +
+            (p?.configured ? '已配置' : '未配置') + '）').join('；')
+          : '默认 DSH（未配置额外 Provider）';
+        const lock = info.instanceLock && typeof info.instanceLock === 'object' ? info.instanceLock : null;
+        const lockText = lock
+          ? (lock.held ? '已持有' : '未持有') +
+            (lock.ownerTag ? ' · ' + cxText(lock.ownerTag) : '') +
+            (lock.pid ? ' · PID ' + cxInt(lock.pid) : '')
+          : '未持有（只读视图）';
+        subStatus.append(cxRows([
+          ['紧急急停', emergencyOn ? '已开启（L3 自动动作全部阻断）' : '未开启（正常）'],
+          ['飞书渠道（三重防误发锁）', feishuText],
+          ['推理提供方', providersText],
+          ['单实例状态锁', lockText],
+        ]));
+        const stopActions = element('div', '', 'wh-chips');
+        if (emergencyOn) {
+          stopActions.append(cxConfirm('解除紧急急停', '确定解除紧急急停并恢复已配置的策略判定吗？',
+            () => void act('解除紧急急停', 'POST', '/api/governance/audit/emergency-stop', { active: false })));
+        } else {
+          stopActions.append(cxConfirm('开启紧急急停', '确定开启紧急急停？开启后将立即阻断所有 L3 自动动作，仅保留只读与人工确认操作。',
+            () => void act('开启紧急急停', 'POST', '/api/governance/audit/emergency-stop', { active: true })));
+        }
+        subStatus.append(stopActions);
+        panel.append(subStatus);
+
+        // ── 子区 2：每日行动与花费回执 ──
+        const subReceipt = element('div', '', 'wh-gov-sub');
+        subReceipt.append(element('h4', '每日行动与花费回执', 'wh-gov-head'));
+        const dayField = cxField({ label: '回执日期（YYYY-MM-DD，留空为今日）', value: state.day, placeholder: '例如 2026-12-21' });
+        const dayNote = element('p', state.dayError, 'wh-note wh-alert-line');
+        dayNote.hidden = !state.dayError;
+        const setDayError = text => {
+          state.dayError = text || '';
+          dayNote.textContent = state.dayError;
+          dayNote.hidden = !state.dayError;
+        };
+        const receiptBox = element('div', '', 'wh-gov-result');
+        const renderReceiptBox = () => {
+          receiptBox.replaceChildren();
+          if (state.receiptError) {
+            receiptBox.append(element('p', state.receiptError, 'wh-note wh-alert-line'));
+            return;
+          }
+          if (state.csv) {
+            receiptBox.append(
+              element('p', 'CSV 预览（' + (state.day || '今日') + '）', 'wh-note'),
+              element('pre', state.csv, 'wh-gov-pre'),
+            );
+            return;
+          }
+          const receipt = state.receipt;
+          if (!receipt || typeof receipt !== 'object') return;
+          const byLevel = receipt.byLevel && typeof receipt.byLevel === 'object' ? receipt.byLevel : {};
+          const totalCost = Number(receipt.totalCostCny);
+          const summary = '日期 ' + cxText(receipt.dayKey, '—') +
+            ' · 动作 ' + cxInt(receipt.totalActions ?? 0) +
+            ' · Token ' + cxInt(receipt.totalTokens ?? 0) +
+            ' · 费用 ¥' + (Number.isFinite(totalCost) ? totalCost.toFixed(6) : '0.000000') +
+            ' · 级别分布 L0 ' + cxInt(byLevel.L0 ?? 0) +
+            ' / L1 ' + cxInt(byLevel.L1 ?? 0) +
+            ' / L2 ' + cxInt(byLevel.L2 ?? 0) +
+            ' / L3 ' + cxInt(byLevel.L3 ?? 0);
+          const entries = Array.isArray(receipt.entries) ? receipt.entries : [];
+          receiptBox.append(
+            element('p', summary, 'wh-note'),
+            cxTable([
+              ['时间', row => cxClock(row?.at)],
+              ['级别', row => cxText(row?.level)],
+              ['动作', row => cxText(row?.actionType)],
+              ['判定', row => cxText(row?.decision)],
+              ['摘要', row => cxCut(row?.targetSummary || '', 80)],
+              ['费用', row => '¥' + Number(row?.costCny || 0).toFixed(6)],
+            ], entries, '当日暂无行动记录。'),
+          );
+        };
+        const dayActions = element('div', '', 'wh-chips');
+        dayActions.append(
+          button('查看回执', async () => {
+            const day = String(dayField.read() ?? '').trim();
+            state.day = day;
+            if (day && !dayPattern.test(day)) { setDayError('日期格式须为 YYYY-MM-DD'); return; }
+            setDayError('');
+            try {
+              const res = await get('/api/governance/audit/receipt' + (day ? '?day=' + encodeURIComponent(day) : ''));
+              if (!res || res.ok === false) {
+                state.receipt = null;
+                state.csv = '';
+                state.receiptError = (res && (res.error || res.code)) || '回执读取失败';
+              } else {
+                state.receipt = res;
+                state.receiptError = '';
+                state.csv = '';
+              }
+            } catch {
+              state.receipt = null;
+              state.csv = '';
+              state.receiptError = '回执读取失败';
+            }
+            renderReceiptBox();
+          }),
+          button('预览 CSV', async () => {
+            const day = String(dayField.read() ?? '').trim();
+            state.day = day;
+            if (day && !dayPattern.test(day)) { setDayError('日期格式须为 YYYY-MM-DD'); return; }
+            setDayError('');
+            try {
+              const res = await get('/api/governance/audit/receipt?' + (day ? 'day=' + encodeURIComponent(day) + '&' : '') + 'format=csv');
+              if (!res || res.ok === false || typeof res.csv !== 'string') {
+                state.receipt = null;
+                state.csv = '';
+                state.receiptError = (res && (res.error || res.code)) || 'CSV 读取失败';
+              } else {
+                state.csv = res.csv;
+                state.receipt = null;
+                state.receiptError = '';
+              }
+            } catch {
+              state.receipt = null;
+              state.csv = '';
+              state.receiptError = 'CSV 读取失败';
+            }
+            renderReceiptBox();
+          }),
+        );
+        subReceipt.append(dayField, dayNote, dayActions, receiptBox);
+        renderReceiptBox();
+        panel.append(subReceipt);
+
+        // ── 子区 3：.whale 加密主权包头查验（只读，绝不解密） ──
+        const subBundle = element('div', '', 'wh-gov-sub');
+        subBundle.append(element('h4', '加密主权包头查验（只读，绝不解密）', 'wh-gov-head'));
+        const bundleField = cxField({
+          label: '.whale 包 Base64（只读查验元数据头）',
+          type: 'textarea',
+          rows: 3,
+          value: state.bundleBase64,
+          placeholder: '粘贴 .whale 文件 Base64 内容，或从下方选择本地文件',
+        });
+        const fileInput = element('input', '', 'wh-gov-file');
+        fileInput.type = 'file';
+        fileInput.accept = '.whale,application/octet-stream';
+        fileInput.setAttribute('aria-label', '选择 .whale 文件');
+        const bundleNote = element('p', state.bundleError, 'wh-note wh-alert-line');
+        bundleNote.hidden = !state.bundleError;
+        const setBundleError = text => {
+          state.bundleError = text || '';
+          bundleNote.textContent = state.bundleError;
+          bundleNote.hidden = !state.bundleError;
+        };
+        const bundleBox = element('div', '', 'wh-gov-result');
+        const bundleErrorLabel = code => ({
+          'bundle-invalid': '不是有效的 .whale 文件头',
+          'tampered-header': '包头元数据已损坏或被篡改',
+          'bundle-tampered-header': '包头元数据已损坏或被篡改',
+          'bundle-too-large': '包体超过大小上限',
+        }[code] || '');
+        const renderBundleBox = () => {
+          bundleBox.replaceChildren();
+          const header = state.bundleResult;
+          if (!header || typeof header !== 'object') return;
+          const kdf = header.kdf && typeof header.kdf === 'object' ? header.kdf : {};
+          const counts = header.counts && typeof header.counts === 'object' ? header.counts : {};
+          const exportedAt = Number(header.exportedAt);
+          const exportedText = Number.isFinite(exportedAt) && exportedAt > 0
+            ? new Date(exportedAt).toLocaleString('zh-CN', { hour12: false })
+            : cxText(header.exportedAt === undefined || header.exportedAt === null ? '' : String(header.exportedAt), '—');
+          bundleBox.append(cxRows([
+            ['格式', cxText(header.format)],
+            ['版本', header.version === undefined || header.version === null ? '—' : String(header.version)],
+            ['导出时间', exportedText],
+            ['加密算法', cxText(header.cipher)],
+            ['KDF', cxText(kdf.alg) + ' (N=' + cxInt(kdf.N) + ', r=' + cxInt(kdf.r) + ', p=' + cxInt(kdf.p) + ')'],
+            ['条目统计', '记忆 ' + cxInt(counts.memories) + ' · 关系 ' + cxInt(counts.relationships) + ' · 偏好 ' + cxInt(counts.preferences)],
+          ]));
+        };
+        fileInput.addEventListener('change', () => {
+          void (async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            try {
+              const slice = typeof file.slice === 'function' ? file.slice(0, 44000) : file;
+              const bytes = new Uint8Array(await slice.arrayBuffer());
+              let binary = '';
+              const chunkSize = 0x8000;
+              for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+              }
+              const base64 = btoa(binary).replace(/\s+/g, '');
+              state.bundleBase64 = base64;
+              bundleField.input.value = base64;
+              setBundleError('');
+            } catch (error) {
+              setBundleError('本地文件读取失败：' + (error && error.message ? error.message : '未知错误'));
+            }
+          })();
+        });
+        const inspectBundleBtn = button('查验包头', async () => {
+          const dataBase64 = String(bundleField.read() ?? '').replace(/\s+/g, '');
+          state.bundleBase64 = dataBase64;
+          bundleField.input.value = dataBase64;
+          if (!dataBase64) { setBundleError('请先粘贴 .whale Base64 或选择本地文件'); return; }
+          if (dataBase64.length > 60000) { setBundleError('内容超过 60,000 字符（受宿主 64KB 限制），请仅截取包头部分'); return; }
+          setBundleError('');
+          try {
+            const result = await act('查验 .whale 包头', 'POST', '/api/governance/memory/inspect-bundle', { dataBase64 }, { refresh: false });
+            const json = (result && result.json) || {};
+            if (result && result.ok && json.ok === true && json.header && typeof json.header === 'object') {
+              state.bundleResult = json.header;
+              setBundleError('');
+              renderBundleBox();
+              return;
+            }
+            state.bundleResult = null;
+            renderBundleBox();
+            const code = typeof json.code === 'string' ? json.code : '';
+            const friendly = bundleErrorLabel(code);
+            setBundleError(friendly ? friendly + (code ? '（' + code + '）' : '') : (json.error || code || '包头查验未通过'));
+          } catch (error) {
+            state.bundleResult = null;
+            renderBundleBox();
+            setBundleError('包头查验失败：' + (error && error.message ? error.message : '网络不可用'));
+          }
+        });
+        const bundleActions = element('div', '', 'wh-chips');
+        bundleActions.append(inspectBundleBtn);
+        subBundle.append(bundleField, fileInput, bundleActions, bundleNote, bundleBox);
+        renderBundleBox();
+        panel.append(subBundle);
+
+        // ── 子区 4：Skill Studio 微技能干跑沙箱（纯离线预演，绝不真实写入） ──
+        const subSkill = element('div', '', 'wh-gov-sub');
+        subSkill.append(element('h4', 'Skill Studio 微技能干跑沙箱（纯离线预演，绝不真实写入）', 'wh-gov-head'));
+        const skillField = cxField({ label: '微技能声明 JSON', type: 'textarea', rows: 8, value: state.skillJson });
+        const skillNote = element('p', state.skillError, 'wh-note wh-alert-line');
+        skillNote.hidden = !state.skillError;
+        const setSkillError = text => {
+          state.skillError = text || '';
+          skillNote.textContent = state.skillError;
+          skillNote.hidden = !state.skillError;
+        };
+        const skillBox = element('div', '', 'wh-gov-result');
+        const renderSkillBox = () => {
+          skillBox.replaceChildren();
+          const res = state.skillResult;
+          if (!res || typeof res !== 'object' || res.ok !== true) return;
+          const perms = res.permissions && typeof res.permissions === 'object' ? res.permissions : {};
+          const reads = Array.isArray(perms.reads) ? perms.reads : [];
+          const proposals = Array.isArray(perms.proposals) ? perms.proposals : [];
+          const permText = 'maxLevel ' + cxText(perms.maxLevel, '—') +
+            ' · reads ' + (reads.length ? reads.join(', ') : '无') +
+            ' · proposals ' + (proposals.length ? proposals.join(', ') : '无');
+          skillBox.append(cxRows([
+            ['skillHash', cxText(res.skillHash)],
+            ['permissions', permText],
+          ]));
+          const steps = Array.isArray(res.executedSteps) ? res.executedSteps : [];
+          skillBox.append(cxTable([
+            ['步骤', row => cxText(row?.id)],
+            ['工具', row => cxText(row?.tool)],
+            ['级别', row => cxText(row?.level)],
+            ['输出', row => cxCut(typeof row?.output === 'string' ? row.output : JSON.stringify(row?.output ?? ''), 160)],
+          ], steps, '没有已执行步骤。'));
+          const previews = Array.isArray(res.previews) ? res.previews : [];
+          for (const item of previews) {
+            const card = element('div', '', 'wh-gov-card');
+            card.append(element('strong', cxText(item?.id, 'preview') + ' · ' + cxText(item?.tool, 'proposal')));
+            if (item && item.requiresConfirmation) card.append(element('span', '需人工确认（L2 预览卡）', 'wh-note'));
+            let argsText = '{}';
+            try { argsText = JSON.stringify(item?.args ?? {}, null, 2); } catch { argsText = '{}'; }
+            card.append(element('pre', argsText, 'wh-gov-pre'));
+            skillBox.append(card);
+          }
+        };
+        const skillActions = element('div', '', 'wh-chips');
+        skillActions.append(
+          button('干跑校验', async () => {
+            const raw = String(skillField.read() ?? '');
+            state.skillJson = raw;
+            let spec;
+            try {
+              spec = JSON.parse(raw);
+            } catch (error) {
+              state.skillResult = null;
+              renderSkillBox();
+              setSkillError('JSON 语法错误：' + (error && error.message ? error.message : '解析失败'));
+              return;
+            }
+            setSkillError('');
+            try {
+              const result = await act('微技能干跑校验', 'POST', '/api/governance/skills/dry-run', { spec }, { refresh: false });
+              const json = (result && result.json) || {};
+              if (result && result.ok && json.ok === true) {
+                state.skillResult = json;
+                setSkillError('');
+                renderSkillBox();
+                return;
+              }
+              state.skillResult = null;
+              renderSkillBox();
+              setSkillError(json.error || json.code || '干跑校验未通过');
+            } catch (error) {
+              state.skillResult = null;
+              renderSkillBox();
+              setSkillError('干跑校验失败：' + (error && error.message ? error.message : '网络不可用'));
+            }
+          }),
+          button('恢复示例', () => {
+            state.skillJson = GOVERNANCE_DEFAULT_SKILL_JSON;
+            skillField.input.value = GOVERNANCE_DEFAULT_SKILL_JSON;
+            state.skillResult = null;
+            setSkillError('');
+            renderSkillBox();
+          }),
+        );
+        subSkill.append(skillField, skillActions, skillNote, skillBox);
+        renderSkillBox();
+        panel.append(subSkill);
+
+        return panel;
+      }
+
       async function cxViewReliability({ get, act, ui, refresh }) {
         const state = ui.reliability ??= { review: false, outboxBefore: 0, jobBefore: 0, filter: '', advanced: false };
         const query = state.review
           ? '?review=1' + (state.outboxBefore ? '&outboxBefore=' + state.outboxBefore : '') +
             (state.jobBefore ? '&jobBefore=' + state.jobBefore : '')
           : '';
-        const [board, dead, schema] = await Promise.all([
-          get('/api/reliability' + query), get('/api/outbox/dead'), get('/api/config/schema'),
+        const [board, dead, schema, gov] = await Promise.all([
+          get('/api/reliability' + query), get('/api/outbox/dead'), get('/api/config/schema'), get('/api/governance/status'),
         ]);
         if (board.ok === false) return [element('p', board.error || '读取失败。', 'wh-initial')];
         const out = [];
@@ -18436,6 +19647,7 @@ window.__ModuleLoader__.load({
           if ((schema.validationErrors || []).length) configPanel.append(element('p', '配置校验：' + schema.validationErrors.join('；'), 'wh-note wh-alert-line'));
         }
         out.push(configPanel);
+        out.push(cxGovernancePanel({ gov, get, act, ui, refresh }));
         return out;
       }
 
@@ -18682,6 +19894,7 @@ window.__ModuleLoader__.load({
             }
           }
         }
+        if (page === 'home') drawProactiveBrief();
         if (page !== 'system') return;
         if (!permitted) {
           content.append(element('p', api.local ? '未核对本机控制台端口，已隐藏快捷入口。' : '远程工作台不提供本机控制台入口。'));
@@ -18963,6 +20176,7 @@ window.__ModuleLoader__.load({
       function hidePrivateView() {
         if (disposed) return;
         dismissDiagnostics?.();
+        dismissOnboarding?.();
         stopOverview();
         pauseProbe();
         checkMemory(true);
@@ -19014,6 +20228,7 @@ window.__ModuleLoader__.load({
         panelWindow?.removeEventListener?.('blur', pauseProbe);
         panelWindow?.removeEventListener?.('offline', connectionLost);
         unsubscribe?.();
+        dismissOnboarding?.();
         releasePrivateViews();
         pending?.abort();
         clearTimeout(timer);
@@ -20699,6 +21914,11 @@ window.__ModuleLoader__.load({
       .wh-workspace :is(.wh-live,.wh-center) .wh-sl-add{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:8px 0}
       .wh-workspace :is(.wh-live,.wh-center) .wh-sl-add .wh-field{margin:0}
       /* PARITY-CSS ops: add rules for usage/access/operations/reliability after this line */
+      .wh-workspace :is(.wh-live,.wh-center) .wh-gov-sub{margin-top:10px;padding-top:10px;border-top:1px dashed var(--wh-line)}
+      .wh-workspace :is(.wh-live,.wh-center) .wh-gov-head{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--wh-text)}
+      .wh-workspace :is(.wh-live,.wh-center) .wh-gov-pre{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;padding:8px;border-radius:6px;background:rgba(127,127,127,.08)}
+      .wh-workspace :is(.wh-live,.wh-center) .wh-gov-card{border:1px solid var(--wh-line);border-radius:8px;padding:8px;margin-top:8px;display:flex;flex-direction:column;gap:4px}
+      .wh-workspace :is(.wh-live,.wh-center) .wh-gov-file{font-size:12px;max-width:100%}
       .wh-workspace :is(.wh-live,.wh-center) .wh-us-chart-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 12px;margin:8px 0 4px}
       .wh-workspace :is(.wh-live,.wh-center) .wh-us-chart-head strong{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
       .wh-workspace :is(.wh-live,.wh-center) .wh-us-legend{display:flex;flex-wrap:wrap;gap:14px;margin:6px 0}
@@ -21006,6 +22226,115 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-desk-card-done{border-color:color-mix(in srgb,var(--wh-brand) 45%,var(--wh-line))}
       .wh-workspace .wh-desk-card-failed,.wh-workspace .wh-desk-card-expired{border-color:color-mix(in srgb,var(--wh-attention) 30%,var(--wh-line))}
       .wh-workspace .wh-desk-card-cancelled{opacity:.82}
+      /* 侧边栏简洁/专家分层与开箱向导 */
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more{margin-top:4px}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more summary{display:flex;align-items:center;gap:8px;min-height:42px;padding:8px 13px;border-radius:12px;cursor:pointer;list-style:none;color:var(--wh-muted);font-size:14px;font-weight:500}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more summary::-webkit-details-marker{display:none}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more summary::after{content:'▾';margin-inline-start:auto;font-size:12px}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more[open] summary::after{transform:rotate(180deg)}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more summary:hover{background:var(--wh-hairline)}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-more button{padding-inline-start:26px}
+      .wh-workspace .wh-personal-side .wh-native-nav .wh-side-mode-btn{margin-top:10px;color:var(--wh-muted);font-size:13px;min-height:38px}
+      .wh-workspace .wh-personal-side[data-folded] .wh-side-more{display:none}
+      .wh-workspace .wh-dialog-review.wh-onboard-dialog{width:min(620px,calc(100vw - 24px));box-sizing:border-box;inset-block-start:var(--dsh-frame-chrome-top,0px);max-height:calc(100dvh - var(--dsh-frame-chrome-top,0px) - 24px);overscroll-behavior:contain;overflow:auto;padding:clamp(16px,4vw,24px);border-radius:18px;text-align:start;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+      .wh-workspace .wh-onboard-dialog h3{margin:0 0 2px;font-size:20px;font-weight:600}
+      .wh-workspace .wh-onboard-dialog h4{margin:14px 0 6px;font-size:14px;font-weight:600;color:var(--wh-muted)}
+      .wh-workspace .wh-onboard-head small{display:block;color:var(--wh-muted);font-size:13px;opacity:1}
+      .wh-workspace .wh-onboard-steps{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 10px}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-step{flex:1 1 130px;min-height:38px;padding:6px 10px;border:1px solid var(--wh-line);border-radius:10px;background:transparent;color:var(--wh-text);font-size:13px;font-weight:500}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-step[aria-current=step]{background:var(--wh-soft);border-color:currentColor;color:var(--wh-accent);font-weight:600}
+      .wh-workspace .wh-onboard-status{margin:6px 0 10px;padding:8px 12px;border-radius:10px;background:var(--wh-soft);font-size:13px;min-height:1em}
+      .wh-workspace .wh-onboard-pane[hidden]{display:none}
+      .wh-workspace .wh-onboard-dialog .wh-note{opacity:1;margin:4px 0 10px;color:var(--wh-muted);font-size:13px;line-height:1.6}
+      .wh-workspace .wh-onboard-presets{display:grid;gap:8px}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:4px 10px;width:100%;box-sizing:border-box;padding:12px 14px;border:1px solid var(--wh-line);border-radius:12px;background:transparent;color:var(--wh-text);text-align:start;font-size:14px;font-weight:400;line-height:1.55}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset strong{font-size:15px;font-weight:600}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset p{grid-column:1 / -1;margin:2px 0 0;font-size:13px;color:var(--wh-muted)}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset[aria-pressed=true]{border-color:var(--wh-accent);background:var(--wh-soft);box-shadow:inset 0 0 0 1px var(--wh-accent)}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset:hover{border-color:var(--wh-accent)}
+      .wh-workspace .wh-onboard-badge{display:inline-block;justify-self:end;padding:2px 8px;border-radius:999px;background:var(--wh-soft);color:var(--wh-muted);font-size:12px;white-space:nowrap}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-preset-actions{margin:10px 0 4px;justify-content:flex-start}
+      .wh-workspace .wh-onboard-dialog .wh-task-tools button{min-height:40px}
+      .wh-workspace .wh-onboard-dialog .wh-task-tools button:disabled{opacity:.5;cursor:not-allowed}
+      .wh-workspace .wh-onboard-dialog button.wh-primary{background:var(--wh-action);color:var(--wh-on-action);font-weight:550}
+      .wh-workspace .wh-onboard-preview:not(:empty){margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--wh-soft)}
+      .wh-workspace .wh-onboard-preview h4{margin:6px 0 4px;font-size:13px;color:var(--wh-text)}
+      .wh-workspace .wh-onboard-changes,.wh-workspace .wh-onboard-cautions{margin:0;padding-inline-start:18px;font-size:13px;line-height:1.7}
+      .wh-workspace .wh-onboard-cautions{color:var(--wh-attention)}
+      .wh-workspace .wh-onboard-ok{margin:8px 0 0;font-size:13px;font-weight:600;color:var(--wh-accent)}
+      .wh-workspace .wh-onboard-probes{display:grid;gap:10px}
+      .wh-workspace .wh-onboard-probe{display:grid;gap:8px;padding:12px 14px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-paper)}
+      .wh-workspace .wh-onboard-probe h4{margin:0;font-size:14px;color:var(--wh-text)}
+      .wh-workspace .wh-onboard-probe input,.wh-workspace .wh-onboard-probe select{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:40px;padding:7px 10px;border:1px solid var(--wh-line);border-radius:9px;background:transparent;color:inherit;font:inherit;font-size:14px}
+      .wh-workspace .wh-onboard-probe input[type=number]{width:110px}
+      .wh-workspace .wh-onboard-probe button{justify-self:start;min-height:38px}
+      .wh-workspace .wh-onboard-probe-result{margin:0;font-size:13px;line-height:1.6;color:var(--wh-muted)}
+      .wh-workspace .wh-onboard-probe-result[data-state=ok]{color:var(--wh-accent);font-weight:600}
+      .wh-workspace .wh-onboard-probe-result[data-state=blocked]{color:var(--wh-attention);font-weight:600}
+      .wh-workspace .wh-onboard-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px}
+      .wh-workspace .wh-onboard-check{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:4px 8px;padding:10px 12px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-paper)}
+      .wh-workspace .wh-onboard-check strong{font-size:14px;font-weight:600}
+      .wh-workspace .wh-onboard-check p{grid-column:1 / -1;margin:0;font-size:12px;line-height:1.55;color:var(--wh-muted)}
+      .wh-workspace .wh-onboard-state{justify-self:end;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+      .wh-workspace .wh-onboard-state-ok{background:color-mix(in srgb,#2f9e6e 16%,transparent);color:#2f9e6e}
+      .wh-workspace .wh-onboard-state-warn{background:color-mix(in srgb,#bd8634 18%,transparent);color:#a36a1f}
+      .wh-workspace .wh-onboard-state-info{background:var(--wh-soft);color:var(--wh-muted)}
+      .wh-workspace .wh-onboard-recheck{margin:12px 0 0;justify-content:flex-start}
+      .wh-workspace .wh-onboard-actions{margin:14px 0 0;justify-content:flex-end;gap:8px}
+      @media(max-width:520px){
+        .wh-workspace .wh-onboard-dialog .wh-onboard-step{flex-basis:100%}
+        .wh-workspace .wh-onboard-badge{justify-self:start}
+      }
+      /* 跨源行动简报（今日概览底部） */
+      .wh-workspace .wh-proactive-brief{box-sizing:border-box;max-width:none;border:1px solid var(--wh-line);border-radius:16px;margin-block:14px 20px;padding:clamp(14px,3.5cqi,22px);background:var(--wh-paper)}
+      .wh-workspace .wh-proactive-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+      .wh-workspace .wh-proactive-head h3{margin:0;margin-inline-end:auto;font-size:19px;font-weight:600}
+      .wh-workspace .wh-proactive-date{font-size:13px;color:var(--wh-muted);font-variant-numeric:tabular-nums}
+      .wh-workspace .wh-proactive-quiet{padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--wh-accent) 14%,transparent);color:var(--wh-accent);font-size:12px;font-weight:600}
+      .wh-workspace .wh-proactive-refresh{min-height:36px;padding:6px 12px;font-size:13px}
+      .wh-workspace .wh-proactive-status{margin:8px 0 4px;font-size:13px;color:var(--wh-muted)}
+      .wh-workspace .wh-proactive-headline{margin:8px 0 6px;font-size:16px;font-weight:600;line-height:1.55}
+      .wh-workspace .wh-proactive-sources-meta{margin:0 0 6px;font-size:12px;color:var(--wh-muted)}
+      .wh-workspace .wh-proactive-sources{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+      .wh-workspace .wh-proactive-source{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;background:var(--wh-soft);color:var(--wh-muted);white-space:nowrap}
+      .wh-workspace .wh-proactive-source.wh-on{background:color-mix(in srgb,#2f9e6e 16%,transparent);color:#1f7a53}
+      .wh-workspace .wh-proactive-cards{display:grid;gap:8px;margin:10px 0 8px}
+      .wh-workspace .wh-brief-action-card{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-soft)}
+      .wh-workspace .wh-brief-action-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+      .wh-workspace .wh-brief-action-head strong{font-size:15px;font-weight:600;min-width:0}
+      .wh-workspace .wh-brief-action-tag{margin-inline-start:auto;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--wh-attention) 14%,transparent);color:var(--wh-attention);font-size:12px;font-weight:600;white-space:nowrap}
+      .wh-workspace .wh-brief-action-detail{margin:0;font-size:13px;line-height:1.6;color:var(--wh-muted)}
+      .wh-workspace .wh-brief-action-go{justify-self:start;min-height:38px;padding:6px 14px;border-radius:10px;background:var(--wh-action);color:var(--wh-on-action);font-weight:550}
+      .wh-workspace .wh-brief-action-go:hover{background:var(--wh-accent)}
+      .wh-workspace .wh-proactive-empty{margin:6px 0;font-size:13px;color:var(--wh-muted)}
+      .wh-workspace .wh-proactive-foot{display:block;margin-top:4px;font-size:12px;color:var(--wh-muted)}
+      /* 文档速读抽取与去 EXIF 入模显式确认 */
+      .wh-workspace .wh-dialog .wh-file-doc{min-height:34px;padding:5px 10px;border-radius:10px;background:transparent;color:var(--wh-muted);font-size:13px;white-space:nowrap}
+      .wh-workspace .wh-dialog .wh-file-doc:hover:not(:disabled){background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-dialog .wh-file-doc:disabled{opacity:.5;cursor:not-allowed}
+      .wh-workspace .wh-file-dialog .wh-exif-confirm:not([hidden]){display:grid;gap:8px;margin:10px 0 4px;padding:10px 12px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-soft)}
+      .wh-workspace .wh-file-dialog .wh-exif-note{margin:0;font-size:14px;line-height:1.6;font-weight:600;color:var(--wh-text)}
+      .wh-workspace .wh-doc-dialog{width:min(680px,94vw)}
+      .wh-workspace .wh-doc-dialog .wh-doc-meta{margin:6px 0 8px;font-size:13px;color:var(--wh-muted)}
+      .wh-workspace .wh-doc-dialog .wh-doc-sections{display:grid;gap:8px;max-height:48dvh;overflow:auto;margin:6px 0 10px}
+      .wh-workspace .wh-doc-dialog .wh-doc-section{padding:10px 12px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-fog)}
+      .wh-workspace .wh-doc-dialog .wh-doc-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+      .wh-workspace .wh-doc-dialog .wh-doc-section-head strong{font-size:14px;font-weight:600}
+      .wh-workspace .wh-doc-dialog .wh-doc-section-head small{font-size:12px;color:var(--wh-muted);white-space:nowrap}
+      .wh-workspace .wh-doc-dialog .wh-doc-section p{margin:6px 0 0;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+      .wh-workspace .wh-doc-dialog .wh-doc-note{margin:8px 0;font-size:13px;line-height:1.6;color:var(--wh-muted)}
+      .wh-workspace .wh-doc-dialog .wh-doc-actions{flex-wrap:wrap;gap:8px;margin:10px 0;justify-content:flex-start}
+      .wh-workspace .wh-doc-dialog .wh-doc-actions button{min-height:38px;padding:6px 12px;border-radius:10px}
+      .wh-workspace .wh-doc-dialog .wh-doc-scope{display:block;font-size:12px;color:var(--wh-muted);line-height:1.55}
+      /* 桌面端按需朗读（仅本机试听，不自动播放、不发送到 QQ） */
+      .wh-workspace .wh-dialog .wh-message-actions .wh-desk-speak{padding:6px 12px;min-height:30px;font-size:13px;border-radius:9px;color:var(--wh-accent);background:var(--wh-soft)}
+      .wh-workspace .wh-dialog .wh-message-actions .wh-desk-speak:hover:not(:disabled){box-shadow:inset 0 0 0 1px currentColor}
+      .wh-workspace .wh-dialog .wh-message-actions .wh-desk-speak:disabled{opacity:.65;cursor:wait}
+      .wh-workspace .wh-desk-audio-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding:8px 10px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-soft)}
+      .wh-workspace .wh-desk-audio{flex:1 1 220px;min-width:0;max-width:100%;height:36px}
+      .wh-workspace .wh-desk-audio-close{min-height:34px;padding:5px 10px;border-radius:9px;font-size:13px;background:transparent;color:var(--wh-muted)}
+      .wh-workspace .wh-desk-audio-close:hover{background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-desk-speak-note{margin:8px 0 0;padding:6px 10px;border-radius:9px;background:var(--wh-soft);color:var(--wh-muted);font-size:13px;line-height:1.55}
       `,
     ].join('');
     return { inject: ['slots', 'connection', 'layout'], apply };

@@ -86,6 +86,15 @@ import { bindOwnerCommitments, guardDelegationDelivery, memoryQuestionInput, mem
 import { createDocumentLibrary } from '../runtime/kernel/document-library.js';
 import { Inbox, inboundDedupeKey, inboundMessageRefs } from '../runtime/kernel/inbox.js';
 import { buildConfigSchema, validateConfigPatch, validateConfigObject, migrateConfigObject, applyConfigPatch, CONFIG_VERSION } from '../runtime/kernel/config-schema.js';
+import { ONBOARDING_PRESETS, getOnboardingPreset, probePkmDirectory, probeCalendarSource, probeMailRule, buildOnboardingSummary } from '../runtime/kernel/onboarding.js';
+import { buildProactiveBrief, selectPkmKeywords } from '../runtime/kernel/proactive-brief.js';
+import { extractDocument } from '../runtime/kernel/doc-ingest.js';
+import { sanitizeImageBuffer } from '../runtime/kernel/image-ingest.js';
+import { createLiteTts, TTS_LITE_DEFAULTS } from '../runtime/kernel/tts-lite.js';
+import { latestTodayTasks, todayRows } from '../runtime/kernel/today-plan.js';
+import { mailBrief } from '../runtime/kernel/mail-brief.js';
+import { createMailVault } from '../runtime/kernel/mail-vault.js';
+import { createPkmIndex } from '../runtime/kernel/pkm-index.js';
 import { createJsonlLogger } from '../runtime/kernel/logger.js';
 import { deepMerge as deepMergeConfig } from '../runtime/kernel/health.js';
 import { assembleSections, estimateTokens } from '../runtime/kernel/prompt-budget.js';
@@ -170,6 +179,10 @@ import {
   createOwnerActionJournal
 } from '../runtime/control/control-tiers.js';
 import { handleLiveRequest } from '../console/live.js';
+import { handleMobileRequest } from '../console/mobile.js';
+import { createPersonalRouteHandler } from '../console/routes-personal.js';
+import { createMemoryRouteHandler } from '../console/routes-memory.js';
+import { createGovernanceRouteHandler } from '../console/routes-governance.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -9272,6 +9285,36 @@ async function main() {
     cfg.consoleToken = consoleToken;
     // 仿真会话工具必须仍命中当前模式的白名单/准入；避免白名单移除后旧 agentToken 继续读状态。
     const simulationSessionAllowed = isSessionAllowedInCurrentMode;
+
+    const handlePersonalRequest = createPersonalRouteHandler({
+      ONBOARDING_PRESETS, getOnboardingPreset, probePkmDirectory, probeCalendarSource, probeMailRule, buildOnboardingSummary,
+      buildProactiveBrief, selectPkmKeywords, extractDocument, sanitizeImageBuffer, createLiteTts, TTS_LITE_DEFAULTS,
+      latestTodayTasks, todayRows, mailBrief, createMailVault, createPkmIndex,
+      validateConfigPatch, applyConfigPatch, CONFIG_VERSION, featureEnabled, deepMergeConfig,
+      getCfg: () => cfg,
+      getRoot: () => ROOT,
+      getStateDir: () => STATE_DIR,
+      getDb: () => db,
+      isStorageReady: () => storageReady,
+      getCurrentMode: () => currentMode,
+      isDshReady: () => dshReady,
+      snowlumaHealthSnapshot,
+      getOwnerCommitments: () => ownerCommitments,
+      getLifeButler: () => lifeButlerInstance,
+      isNightQuietNow,
+      readConfigObject,
+      writeConfigFile,
+      resyncFeatureSchedules,
+      log,
+      getProcessEnv: () => process.env,
+    });
+    const handleMemoryRequest = createMemoryRouteHandler({
+      getMemoryStore: () => memoryStore,
+      listPersonalFacts,
+      personalMemorySource: PERSONAL_MEMORY_SOURCE,
+    });
+    const handleGovernanceRequest = createGovernanceRouteHandler({ getCfg: () => cfg });
+
     const server = http.createServer(async (req, res) => {
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
@@ -9289,8 +9332,9 @@ async function main() {
         res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS, 'Cache-Control': 'private, no-store' });
         res.end(JSON.stringify(obj, null, 2));
       };
-      const readBody = () => new Promise((resolve, reject) => {
-        const MAX_BODY_BYTES = 1_000_000;
+      const readBody = (limitBytes = 1_000_000) => new Promise((resolve, reject) => {
+        const MAX_BODY_BYTES = Number.isSafeInteger(limitBytes) && limitBytes > 0 ? limitBytes : 1_000_000;
+        const limitLabel = MAX_BODY_BYTES >= 1048576 ? (MAX_BODY_BYTES / 1048576) + 'MB' : Math.round(MAX_BODY_BYTES / 1024) + 'KB';
         const chunks = [];
         let total = 0;
         let settled = false;
@@ -9312,7 +9356,7 @@ async function main() {
         // 提前按 Content-Length 拒绝超限请求体
         const declared = Number(req.headers['content-length']);
         if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-          fail(413, '请求体过大（超过 1MB）');
+          fail(413, '请求体过大（超过 ' + limitLabel + '）');
           return;
         }
         bodyTimer = setTimeout(() => fail(400, '请求体读取超时'), 30000);
@@ -9322,7 +9366,7 @@ async function main() {
           total += buf.length;
           if (total > MAX_BODY_BYTES) {
             req.pause();
-            fail(413, '请求体过大（超过 1MB）');
+            fail(413, '请求体过大（超过 ' + limitLabel + '）');
             return;
           }
           chunks.push(buf);
@@ -9453,6 +9497,7 @@ async function main() {
 
         // ── 实时状态页（只读）：/live + SSE ───────────────────────────────
         if (handleLiveRequest({ req, res, url, root: ROOT, headers: SECURITY_HEADERS, snapshot: buildLiveSnapshot, sendJson })) return;
+        if (handleMobileRequest({ req, res, url, root: ROOT, headers: SECURITY_HEADERS, sendJson })) return;
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
           try {
@@ -9836,6 +9881,10 @@ async function main() {
           return;
         }
 
+        // ── 个人助理路由（V2.5）：开箱向导 / 跨源简报 / 文档与图片净化 / 轻量语音 ────────
+        if (await handlePersonalRequest({ req, url, readBody, sendJson })) return;
+        if (await handleGovernanceRequest({ req, url, readBody, sendJson })) return;
+
         // ── 可靠性面板：outbox / jobs / inbox 状态与人工干预 ───────────────────
         const publicOutbox = (row) => row && ({
           ...reviewFields('outbox', row),
@@ -9924,80 +9973,7 @@ async function main() {
           }
           return;
         }
-        if (req.method === 'GET' && url.pathname === '/api/memory/facts') {
-          if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return; }
-          const scope = String(url.searchParams.get('scope') ?? '').trim();
-          const source = String(url.searchParams.get('source') ?? '').trim();
-          const query = String(url.searchParams.get('query') ?? '').trim().toLowerCase();
-          const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-          const facts = memoryStore.list({ scope, source, limit: 1000 })
-            .filter((fact) => !query || `${fact.topic} ${fact.fact} ${fact.scope} ${fact.source}`.toLowerCase().includes(query))
-            .slice(0, limit)
-            .map((fact) => ({
-              id: fact.id,
-              scope: fact.scope,
-              ownerKey: fact.ownerKey || '',
-              source: fact.source || '',
-              topic: fact.topic || '',
-              fact: fact.fact,
-              weight: fact.weight,
-              confidence: fact.confidence,
-              lastSeenAt: fact.lastSeenAt,
-              expiresAt: fact.expiresAt
-            }));
-          sendJson({ ok: true, facts, total: facts.length, stats: memoryStore.stats() });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/memory/personal') {
-          if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return; }
-          const query = String(url.searchParams.get('query') ?? '').trim().toLowerCase();
-          const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-          const facts = listPersonalFacts(1000)
-            .filter((fact) => !query || `${fact.topic} ${fact.fact}`.toLowerCase().includes(query))
-            .slice(0, limit)
-            .map((fact) => ({
-              id: fact.id,
-              topic: fact.topic || '',
-              fact: fact.fact,
-              weight: fact.weight,
-              confidence: fact.confidence,
-              lastSeenAt: fact.lastSeenAt
-            }));
-          sendJson({ ok: true, facts, total: facts.length, stats: memoryStore.stats() });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/memory/personal') {
-          if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return; }
-          const body = await readBody();
-          const fact = String(body.fact ?? '').trim();
-          const topic = String(body.topic ?? '').trim().slice(0, 60);
-          if (!fact) { sendJson({ ok: false, error: 'fact 不能为空' }, 400); return; }
-          memoryStore.remember({
-            scope: 'global',
-            ownerKey: null,
-            topic: topic || '手动记录',
-            fact: fact.slice(0, 500),
-            source: PERSONAL_MEMORY_SOURCE,
-            confidence: 0.9
-          });
-          sendJson({ ok: true, facts: listPersonalFacts(50) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/memory/personal/delete') {
-          if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return; }
-          const body = await readBody();
-          const id = Number(body.id);
-          if (!Number.isFinite(id)) { sendJson({ ok: false, error: 'id 无效' }, 400); return; }
-          sendJson({ ok: true, removed: memoryStore.forget(id), facts: listPersonalFacts(50) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/memory/personal/clear') {
-          if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return; }
-          const facts = listPersonalFacts(1000);
-          for (const fact of facts) memoryStore.forget(fact.id);
-          sendJson({ ok: true, cleared: facts.length, facts: [] });
-          return;
-        }
+        if (await handleMemoryRequest({ req, url, readBody, sendJson })) return;
         if (req.method === 'GET' && url.pathname === '/api/budget') {
           if (!budgetStore) { sendJson({ ok: false, error: '预算账本未启用' }, 503); return; }
           const keyParam = canonicalSimulationKey(String(url.searchParams.get('key') ?? '').trim());
