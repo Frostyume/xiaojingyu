@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="assets/banner.png" alt="小鲸鱼 2.1 · 本地优先 Personal Agent 与 QQ 陪伴 AI" width="100%">
+  <img src="assets/banner.png" alt="小鲸鱼 2.2 · 本地优先 Personal Agent 与 QQ 陪伴 AI" width="100%">
 </p>
 
-<h1 align="center">小鲸鱼 Xiaojingyu 2.1</h1>
+<h1 align="center">小鲸鱼 Xiaojingyu 2.2</h1>
 
 <p align="center">
   <b>本地优先、可控安全的双端 Personal Agent：在 DeepSeek Harness 桌面工作台管日程、查笔记、起草与审批，也在 QQ 里做有长期记忆与自己生活的陪伴伙伴。</b>
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.1.2-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.2.0-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.1.2** 现在支持**零 DSH 独立运行**：在同一份 UI 源码（`client.js`）之上，统一提供 **独立 Web 工作台（`npm run standalone` → `/app`）**、**Tauri 2.0 原生桌面壳（`apps/desktop-tauri/`）**、**DSH 桌面插件（`whale-workspace`）**、**QQ 长期陪伴 AI** 与 **手机端轻量 PWA 伴侣壳（`/mobile`）**，所有数据保存在本机 SQLite 与受控状态目录中；外部写入、飞书渠道与个人知识库检索出厂默认全部关闭（`enabled: false`）。
+> **v2.2.0** 现在支持**零 DSH 独立运行**：在同一份 UI 源码（`client.js`）之上，统一提供 **独立 Web 工作台（`npm run standalone` → `/app`）**、**Tauri 2.0 原生桌面壳（`apps/desktop-tauri/`）**、**DSH 桌面插件（`whale-workspace`）**、**QQ 长期陪伴 AI** 与 **手机端轻量 PWA 伴侣壳（`/mobile`）**，所有数据保存在本机 SQLite 与受控状态目录中；外部写入、飞书渠道与个人知识库检索出厂默认全部关闭（`enabled: false`）。
 
 > [!TIP]
 > **快速了解全部功能 → [在线交互式功能手册](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 | 文档 | 说明 |
 | --- | --- |
 | **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)** | **10 大分类 / 58 项功能、83 个 MCP 工具与 `/` 即时搜索（推荐首选）** |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.1.2` 完整记录） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.2.0` 完整记录） |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全量文档索引与目录/脚本地图 |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面工作台与主人委托指南 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent 自动部署与手动六步部署 |

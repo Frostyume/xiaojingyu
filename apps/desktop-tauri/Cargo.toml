@@ -1,6 +1,6 @@
 [package]
 name = "xiaojingyu-desktop"
-version = "0.1.0"
+version = "2.2.0"
 description = "小鲸鱼独立桌面壳（Tauri 2.0 极薄壳，WebView2 仅加载本机回环 /app）"
 authors = ["xiaojingyu"]
 edition = "2021"

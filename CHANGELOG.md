@@ -6,6 +6,28 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.2.0
+
+v2.2.0 正式带来**零 DSH / 零 QQ 独立运行形态**（独立 Web 工作台 `/app` 与极薄 Tauri 2.0 原生桌面壳），与 DSH 插件共用同一份 `client.js` 单源 UI；同时上线鲸鱼海洋主题的 **58 项交互式功能手册**（GitHub Pages）。全部配置与数据向后兼容 `v2.1.x`。
+
+### 新增与改进
+
+- **独立 Web 工作台（`npm run standalone` → `/app`）**：
+  - 新增 `console/standalone-llm-ctx.js`、`console/standalone-app.js` 与 `tools/standalone-launcher.mjs`，在无 DSH 与无 QQ 的环境下起本机回环 HTTP 服务，直连 DeepSeek / OpenAI 兼容或本地 Ollama 模型。
+  - 复用同一份 `integrations/dsh/whale-workspace/lib/client.js`（仅 3 处可选适配：隐藏「切回开发空间」、`__WHALE_PORTRAITS__` 立绘回退、计费文案提示），11 项主入口与 13 个运行中心视图保持 100% 界面一致。
+  - 单实例探测与复用（兼容 `bridge.lock` 与 `standalone.lock` 及 30 秒心跳），避免与 QQ 桥接争抢同一份 SQLite 状态库；令牌仅保存在内存闭包，绝不落 URL / `localStorage` / Cookie / Service Worker / 命令行参数。
+- **极薄 Tauri 2.0 原生桌面壳（`apps/desktop-tauri/`）**：
+  - Rust 壳共 350 行（`src/main.rs` 140 行 + `src/bridge.rs` 210 行），支持系统托盘菜单、关闭隐藏到托盘、`Alt+Space` 全局显隐切换与单实例聚焦。
+  - 通过私有 stdin/stdout 管道执行 `--json-handshake` 与一次性 `get-token` / `take_launch_token` 令牌交接；WebView 仅加载 `http://127.0.0.1:<port>/app`，CSP 硬锁本机回环，不含 `fs` / `shell` / `http` 等危险权限插件。
+  - 新增 GitHub Actions 免费构建工作流 `.github/workflows/desktop-build.yml`，在 `v*` tag 或手动触发时于 `windows-latest` 自动构建 NSIS `.exe` 安装包并上传 artifact。
+- **交互式功能手册升级（`site/`）**：
+  - 鲸鱼海洋主题视觉重塑、10 大分类按重要性重排、全条目深度展开并新增 `ws-standalone` 独立工作台与桌面壳条目，共 **58/58** 条目通过完整性与无头浏览器 QA。
+
+### 安全与兼容性
+
+- `/api/standalone/*` 严禁智能体令牌（`x-agent-call` / `x-agent-token`）访问，统一受控制台四道闸门保护。
+- 全量向后兼容 `v2.1.x` 配置、状态目录与 DSH 插件安装方式。
+
 ## 2.1.2
 
 v2.1.2 修复 `v2.1.1` 中 `actionLedger` 关闭钩子误挂入 `exitSavers` 导致的退出保存契约回归，恢复 `test:reliability` 与 GitHub Actions CI 全绿（全部向后兼容 v2.1.0 / v2.1.1）。
