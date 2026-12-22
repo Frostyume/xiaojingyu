@@ -449,9 +449,9 @@
     const acts = el('div', 'tb-actions');
     let resNode = null;
     if (item.sampleOut) {
-      const tog = el('button', 'tb-btn', T('showOut'));
+      const tog = el('button', 'tb-btn', T('hideOut'));
       tog.type = 'button';
-      tog.setAttribute('aria-expanded', 'false');
+      tog.setAttribute('aria-expanded', 'true');
       tog.addEventListener('click', () => {
         const open = resNode.hidden;
         resNode.hidden = !open;
@@ -473,7 +473,7 @@
     box.append(bar, pre);
     if (item.sampleOut) {
       resNode = el('div', 'result');
-      resNode.hidden = true;
+      resNode.hidden = false;
       resNode.append(el('div', 'result-banner', item.sampleOutBanner || 'OK'), el('pre', '', item.sampleOut));
       box.appendChild(resNode);
     }
@@ -533,6 +533,19 @@
       art.append(h2, richEl('p', '', pick(item, 'useZh', 'useEn')));
     }
 
+    const stepsList = lang === 'en' ? (item.stepsEn || item.stepsZh) : (item.stepsZh || item.stepsEn);
+    if (Array.isArray(stepsList) && stepsList.length) {
+      addJump('sec-steps', T('jumpSteps'));
+      const h2 = el('h2', '', T('secSteps')); h2.id = 'sec-steps';
+      const ol = el('ol', 'steps-list');
+      stepsList.forEach((stepText, idxStep) => {
+        const li = el('li', 'step-row');
+        li.append(el('span', 'step-num', String(idxStep + 1)), richEl('div', 'step-body', stepText));
+        ol.appendChild(li);
+      });
+      art.append(h2, ol);
+    }
+
     if (item.sample) {
       addJump('sec-quick', T('jumpQuick'));
       const h2 = el('h2', '', T('secQuick')); h2.id = 'sec-quick';
@@ -542,7 +555,7 @@
     if (item.how && item.how.length) {
       addJump('sec-how', T('jumpHow'));
       const h2 = el('h2', '', T('secHow')); h2.id = 'sec-how';
-      const expBtn = el('button', 'expand-btn', T('expandAll'));
+      const expBtn = el('button', 'expand-btn', T('collapseAll'));
       expBtn.type = 'button';
       const dets = [];
       expBtn.addEventListener('click', () => {
@@ -552,9 +565,9 @@
       });
       h2.appendChild(expBtn);
       art.appendChild(h2);
-      item.how.forEach(([title, zh, en], idxHow) => {
+      item.how.forEach(([title, zh, en]) => {
         const d = el('details', 'more');
-        d.open = idxHow < 2 || item.how.length <= 3;
+        d.open = true;
         d.append(el('summary', '', title), richEl('div', 'more-body', lang === 'en' ? en : zh));
         dets.push(d);
         art.appendChild(d);

@@ -806,6 +806,60 @@ html[data-theme="dark"] .lookup-btn { color: #0b1623; }
 .article ul { margin: 0 0 14px; padding-left: 20px; }
 .article li { margin-bottom: 6px; }
 
+/* Step-by-step usage guide */
+.steps-list {
+  list-style: none;
+  margin: 12px 0 22px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  margin: 0 !important;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.step-num {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.step-body {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.step-body code {
+  font-size: 0.9em;
+  word-break: break-word;
+}
+@media (max-width: 600px) {
+  .step-row { padding: 10px 12px; gap: 10px; }
+  .step-num { width: 24px; height: 24px; font-size: 12px; }
+  .step-body { font-size: 14px; }
+}
+
 .expand-btn {
   border: 1px solid var(--line);
   border-radius: 6px;
