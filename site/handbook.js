@@ -72,28 +72,80 @@
     return svg;
   }
 
-  function makeSchematic(side) {
+  function makeWhaleArt(side) {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 320 220');
-    svg.setAttribute('class', 'sch-svg ' + (side === 'left' ? 'sch-left' : 'sch-right'));
+    svg.setAttribute('viewBox', '0 0 380 230');
+    svg.setAttribute('class', 'whale-art ' + (side === 'left' ? 'whale-left' : 'whale-right'));
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.5');
-    if (side === 'right') svg.style.transform = 'translateY(-50%) scaleX(-1)';
-    const shapes = [
-      ['path', { d: 'M0 44h68l22 22h48M0 108h54l16-16h68M0 172h86l24-24h44M138 66h40a24 24 0 0 1 0 48h-40z' }],
-      ['path', { d: 'M202 90h56l26 26h36M154 148h44a20 20 0 0 1 0 40h-44zM218 168h60l20-20h22' }],
-      ['circle', { cx: '68', cy: '44', r: '3.5', fill: 'currentColor' }],
-      ['circle', { cx: '86', cy: '172', r: '3.5', fill: 'currentColor' }],
-      ['circle', { cx: '205', cy: '90', r: '3.5', fill: 'currentColor' }],
-      ['circle', { cx: '221', cy: '168', r: '3.5', fill: 'currentColor' }],
-    ];
-    for (const [tag, attrs] of shapes) {
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const add = (tag, attrs) => {
       const n = document.createElementNS(ns, tag);
-      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
       svg.appendChild(n);
+    };
+    const sparkle = (cx, cy, r, op) => {
+      add('path', {
+        d: `M${cx} ${cy - r} Q${cx} ${cy} ${cx + r} ${cy} Q${cx} ${cy} ${cx} ${cy + r} Q${cx} ${cy} ${cx - r} ${cy} Q${cx} ${cy} ${cx} ${cy - r} Z`,
+        fill: 'currentColor', 'fill-opacity': op, stroke: 'none',
+      });
+    };
+    if (side === 'left') {
+      // Layered ocean swells
+      add('path', { d: 'M-10 158 Q48 138 106 158 T222 158 T340 156', 'stroke-width': '1.6', 'stroke-opacity': '0.32' });
+      add('path', { d: 'M-10 180 Q58 158 126 178 T262 178 T370 172', 'stroke-width': '1.9', 'stroke-opacity': '0.50' });
+      add('path', { d: 'M-10 204 Q72 184 150 202 T310 198 T390 192', 'stroke-width': '1.5', 'stroke-opacity': '0.26' });
+      // Friendly swimming baby whale silhouette
+      add('path', {
+        d: 'M72 128 C78 92 114 74 152 80 C180 84 198 100 205 118 C209 128 201 140 186 144 C156 152 112 151 86 141 C72 136 62 139 50 144 C56 135 55 129 44 124 C55 120 65 123 72 128 Z',
+        fill: 'currentColor', 'fill-opacity': '0.11', 'stroke-width': '2.1', 'stroke-opacity': '0.78',
+      });
+      // Soft belly curve & fin
+      add('path', { d: 'M106 143 C130 135 166 135 191 140', 'stroke-width': '1.4', 'stroke-opacity': '0.45' });
+      add('path', { d: 'M140 128 C148 138 145 147 136 148 C131 141 132 133 136 128', fill: 'currentColor', 'fill-opacity': '0.14', 'stroke-width': '1.6', 'stroke-opacity': '0.68' });
+      // Eye & smile
+      add('circle', { cx: '176', cy: '112', r: '3.2', fill: 'currentColor', 'fill-opacity': '0.82', stroke: 'none' });
+      add('circle', { cx: '177.2', cy: '110.8', r: '1', fill: '#ffffff', 'fill-opacity': '0.9', stroke: 'none' });
+      add('path', { d: 'M169 124 C178 128 190 127 197 121', 'stroke-width': '1.6', 'stroke-opacity': '0.68' });
+      // Playful twin water spout
+      add('path', { d: 'M152 79 C149 60 136 47 120 44', 'stroke-width': '2', 'stroke-opacity': '0.68' });
+      add('path', { d: 'M155 79 C158 58 172 45 189 44', 'stroke-width': '2', 'stroke-opacity': '0.68' });
+      add('path', { d: 'M153.5 76 L153.5 53', 'stroke-width': '1.5', 'stroke-opacity': '0.45' });
+      // Water droplets & bubbles
+      for (const [cx, cy, r, op] of [[113, 46, 3.2, 0.52], [196, 46, 3.0, 0.52], [153.5, 42, 2.4, 0.48], [228, 96, 5.5, 0.28], [244, 72, 3.4, 0.36], [260, 114, 2.6, 0.34], [84, 66, 4.2, 0.26], [34, 98, 6, 0.18]]) {
+        add('circle', { cx, cy, r, fill: 'currentColor', 'fill-opacity': op, 'stroke-width': '1.1', 'stroke-opacity': op + 0.15 });
+      }
+      sparkle(216, 62, 7, 0.45);
+      sparkle(102, 56, 5, 0.35);
+      sparkle(276, 86, 4.5, 0.28);
+    } else {
+      // Right: gentle sea swells & rising whale tail fluke
+      add('path', { d: 'M40 162 Q128 140 218 162 T392 158', 'stroke-width': '1.6', 'stroke-opacity': '0.32' });
+      add('path', { d: 'M12 186 Q116 164 222 184 T392 178', 'stroke-width': '1.9', 'stroke-opacity': '0.50' });
+      add('path', { d: 'M48 208 Q154 188 264 206 T392 200', 'stroke-width': '1.5', 'stroke-opacity': '0.26' });
+      // Concentric water ripples
+      add('ellipse', { cx: '234', cy: '148', rx: '64', ry: '12', 'stroke-width': '1.5', 'stroke-opacity': '0.42' });
+      add('ellipse', { cx: '234', cy: '148', rx: '92', ry: '19', 'stroke-width': '1.2', 'stroke-opacity': '0.24' });
+      // Graceful emerging whale tail fluke
+      add('path', {
+        d: 'M219 148 C221 128 226 112 232 100 C216 90 194 79 170 81 C182 96 196 108 214 114 C211 126 209 138 208 148',
+        fill: 'currentColor', 'fill-opacity': '0.11', 'stroke-width': '2.1', 'stroke-opacity': '0.78',
+      });
+      add('path', {
+        d: 'M247 148 C245 129 241 113 236 100 C253 88 276 76 300 79 C287 95 272 108 253 114 C256 126 258 138 259 148',
+        fill: 'currentColor', 'fill-opacity': '0.11', 'stroke-width': '2.1', 'stroke-opacity': '0.78',
+      });
+      add('path', { d: 'M234 102 L234 146', 'stroke-width': '1.4', 'stroke-opacity': '0.35' });
+      // Droplets, floating bubbles & sparkles
+      for (const [cx, cy, r, op] of [[162, 72, 3.0, 0.45], [308, 70, 3.2, 0.45], [142, 108, 5.2, 0.25], [122, 82, 3.2, 0.34], [296, 114, 4.5, 0.28], [326, 98, 6.2, 0.20], [198, 56, 2.8, 0.36], [268, 52, 3.6, 0.32]]) {
+        add('circle', { cx, cy, r, fill: 'currentColor', 'fill-opacity': op, 'stroke-width': '1.1', 'stroke-opacity': op + 0.15 });
+      }
+      sparkle(234, 62, 7.5, 0.46);
+      sparkle(154, 92, 5, 0.34);
+      sparkle(316, 56, 4.5, 0.28);
     }
     return svg;
   }
@@ -142,7 +194,7 @@
       if (!list.length) continue;
       const det = el('details', 'cat-group');
       const hasActive = list.some(x => x.id === currentId);
-      det.open = !!q || hasActive || cat.id === 'desktop' || cat.id === 'center' || cat.id === 'governance';
+      det.open = !!q || hasActive || cat.id === 'desktop' || cat.id === 'governance' || cat.id === 'life';
       const sum = el('summary');
       sum.append(el('span', '', lang === 'en' ? cat.en : cat.zh), el('span', 'cat-count', list.length));
       det.appendChild(sum);
@@ -150,7 +202,7 @@
       for (const item of list) {
         const a = el('a', 'nav-item' + (item.deep ? ' deep' : '') + (item.id === currentId ? ' active' : ''));
         a.href = '#item/' + item.id;
-        a.textContent = pick(item, 'titleZh', 'titleEn');
+        a.textContent = pick(item, 'titleZh', 'titleEn').replace(/`/g, '');
         a.addEventListener('click', () => closeDrawer());
         box.appendChild(a);
       }
@@ -243,7 +295,7 @@
     host.textContent = '';
 
     const hero = el('section', 'hero');
-    hero.append(el('div', 'schematic'), makeSchematic('left'), makeSchematic('right'));
+    hero.append(el('div', 'ocean-bg'), makeWhaleArt('left'), makeWhaleArt('right'));
     const inner = el('div', 'hero-inner');
     const badge = el('div', 'hero-meta');
     badge.append(el('span', 'dot'), el('span', '', T('heroBadge')));
@@ -441,7 +493,7 @@
     art.appendChild(crumb);
 
     const h1 = el('h1');
-    h1.append(pick(item, 'titleZh', 'titleEn'));
+    h1.append(pick(item, 'titleZh', 'titleEn').replace(/`/g, ''));
     art.appendChild(h1);
     art.appendChild(richEl('p', 'lead', pick(item, 'sumZh', 'sumEn')));
 
@@ -500,13 +552,13 @@
       });
       h2.appendChild(expBtn);
       art.appendChild(h2);
-      for (const [title, zh, en] of item.how) {
+      item.how.forEach(([title, zh, en], idxHow) => {
         const d = el('details', 'more');
-        d.open = item.how.length === 1;
+        d.open = idxHow < 2 || item.how.length <= 3;
         d.append(el('summary', '', title), richEl('div', 'more-body', lang === 'en' ? en : zh));
         dets.push(d);
         art.appendChild(d);
-      }
+      });
     }
 
     if (item.opts && item.opts.length) {

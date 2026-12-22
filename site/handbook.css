@@ -216,36 +216,57 @@ code {
 }
 .lang-btn:hover { background: var(--tint); border-color: var(--accent); }
 
-/* ── Hero (Landing) ── */
+/* ── Hero (Landing · XiaoJingYu Ocean Theme) ── */
 .hero {
   position: relative;
   overflow: hidden;
-  background: var(--soft);
+  background:
+    radial-gradient(ellipse 68% 92% at 12% 110%, rgba(14, 165, 233, 0.14), transparent 62%),
+    radial-gradient(ellipse 66% 90% at 88% 108%, rgba(56, 189, 248, 0.13), transparent 60%),
+    linear-gradient(180deg, #f3f9ff 0%, #eaf4fc 100%);
   border-bottom: 1px solid var(--line);
-  padding: clamp(34px, 4.6vw, 56px) 20px clamp(28px, 3.8vw, 44px);
+  padding: clamp(38px, 5vw, 62px) 20px clamp(32px, 4.2vw, 48px);
   text-align: center;
 }
-.schematic {
+html[data-theme="dark"] .hero {
+  background:
+    radial-gradient(ellipse 68% 92% at 12% 110%, rgba(56, 189, 248, 0.18), transparent 62%),
+    radial-gradient(ellipse 66% 90% at 88% 108%, rgba(14, 165, 233, 0.14), transparent 60%),
+    linear-gradient(180deg, #0d1d31 0%, #0b1626 100%);
+}
+.ocean-bg {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(var(--dot) 1.2px, transparent 1.2px);
-  background-size: 16px 16px;
-  mask-image: linear-gradient(90deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.16) 28%, rgba(0,0,0,0.06) 50%, rgba(0,0,0,0.16) 72%, rgba(0,0,0,0.85) 100%);
-  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.16) 28%, rgba(0,0,0,0.06) 50%, rgba(0,0,0,0.16) 72%, rgba(0,0,0,0.85) 100%);
+  background-image:
+    radial-gradient(rgba(14, 116, 194, 0.15) 1.4px, transparent 1.4px),
+    radial-gradient(rgba(56, 189, 248, 0.12) 1px, transparent 1px);
+  background-size: 28px 28px, 19px 19px;
+  background-position: 0 0, 9px 11px;
+  mask-image: linear-gradient(90deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.16) 27%, rgba(0,0,0,0.04) 50%, rgba(0,0,0,0.16) 73%, rgba(0,0,0,0.85) 100%);
+  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.16) 27%, rgba(0,0,0,0.04) 50%, rgba(0,0,0,0.16) 73%, rgba(0,0,0,0.85) 100%);
 }
-.sch-svg {
+html[data-theme="dark"] .ocean-bg {
+  background-image:
+    radial-gradient(rgba(125, 211, 252, 0.14) 1.4px, transparent 1.4px),
+    radial-gradient(rgba(56, 189, 248, 0.10) 1px, transparent 1px);
+}
+.whale-art {
   position: absolute;
-  top: 50%;
+  top: 52%;
   transform: translateY(-50%);
-  width: min(31vw, 400px);
+  width: min(30vw, 370px);
   height: auto;
-  opacity: 0.42;
-  color: #5b8ec9;
+  opacity: 0.72;
+  color: #0284c7;
+  pointer-events: none;
 }
-html[data-theme="dark"] .sch-svg { opacity: 0.34; color: #71a9ee; }
-.sch-left { left: -12px; }
-.sch-right { right: -12px; }
+html[data-theme="dark"] .whale-art { opacity: 0.56; color: #38bdf8; }
+.whale-left { left: -14px; }
+.whale-right { right: -14px; }
+@media (max-width: 980px) {
+  .whale-art { opacity: 0.28; width: min(34vw, 290px); }
+}
 .hero-inner {
   position: relative;
   z-index: 2;
@@ -1394,7 +1415,7 @@ html[data-theme="dark"] .cat-card:hover {
     top: calc(100% + 2px);
     width: auto;
   }
-  .sch-svg { display: none; }
+  .whale-art { display: none; }
   .grid { display: block; padding: 0 18px; }
   .sidebar {
     position: fixed;
