@@ -80,3 +80,9 @@ audio/
 # Local machine overrides / handoff notes (may contain machine paths)
 /start.local.bat
 /docs/HANDOFF-*.md
+
+# Tauri desktop build artifacts (local builds, never publish)
+apps/desktop-tauri/target/
+apps/desktop-tauri/Cargo.lock
+apps/desktop-tauri/gen/
+apps/desktop-tauri/permissions/

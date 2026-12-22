@@ -699,7 +699,7 @@ function linkedRoot() {
   return undefined;
 }
 
-export function apply(ctx, config = {}) {
+export function createWorkspaceRpcHost(ctx, config = {}) {
   const bridgeRoot = config.bridgeRoot ?? process.env.XIAOJINGYU_BRIDGE_ROOT ?? linkedRoot();
   const consolePort = config.consolePort ?? Number(process.env.XIAOJINGYU_CONSOLE_PORT);
   const options = { bridgeRoot, consolePort };
@@ -717,19 +717,13 @@ export function apply(ctx, config = {}) {
     tasks.dispose();
     desktop.dispose();
   }
-  renew();
-  // Desktop can keep the same owner Peer when its official account signs out.
-  // Rotate the private view epoch and bridge binding without reading credentials.
-  ctx.on?.('deepseek-account/signed-out', () => {
-    dispose();
-    renew();
-  });
-  ctx.effect?.(() => dispose, 'whale-workspace: desktop conversations');
-  // Connection owns registration disposal via the invoking Cordis context.
-  ctx.connection.rpc.handle(channel, async (endpoint, payload, signal, peer) => {
+  function forget(peerSignal) {
+    tasks.forget(peerSignal);
+    desktop.forget(peerSignal);
+  }
+  async function handle(endpoint, payload, signal, peer) {
     if (peer?.principal?.kind !== 'owner' || peer?.signal?.aborted) {
-      tasks.forget(peer?.signal);
-      desktop.forget(peer?.signal);
+      forget(peer?.signal);
       return failure('forbidden');
     }
     if (signal?.aborted) return failure('forbidden');
@@ -744,5 +738,20 @@ export function apply(ctx, config = {}) {
     }
     if (endpoint !== 'snapshot' || Object.keys(payload).length !== 0) return failure('bad-request');
     return { ok: true, value: monitor.snapshot() };
+  }
+  renew();
+  return { handle, renew, dispose, forget };
+}
+
+export function apply(ctx, config = {}) {
+  const host = createWorkspaceRpcHost(ctx, config);
+  // Desktop can keep the same owner Peer when its official account signs out.
+  // Rotate the private view epoch and bridge binding without reading credentials.
+  ctx.on?.('deepseek-account/signed-out', () => {
+    host.dispose();
+    host.renew();
   });
+  ctx.effect?.(() => host.dispose, 'whale-workspace: desktop conversations');
+  // Connection owns registration disposal via the invoking Cordis context.
+  ctx.connection.rpc.handle(channel, host.handle);
 }

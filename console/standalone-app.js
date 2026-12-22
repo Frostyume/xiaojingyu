@@ -1,0 +1,583 @@
+// 独立工作台 /app：零敏感数据的静态外壳 + 受控制台强鉴权的 /api/standalone/*。
+import fs from 'node:fs';
+import path from 'node:path';
+import { CONSOLE_SECURITY_HEADERS } from './auth.js';
+import { isStandaloneShell } from './policy.js';
+import { buildStandaloneProviderRouter, createStandaloneLlmContext } from './standalone-llm-ctx.js';
+import { createWorkspaceRpcHost } from '../integrations/dsh/whale-workspace/lib/index.js';
+
+const STANDALONE_MANIFEST = Object.freeze({
+  name: '小鲸鱼',
+  short_name: '小鲸鱼',
+  start_url: '/app',
+  display: 'standalone',
+  icons: [
+    Object.freeze({ src: '/live-assets/whale-pixel-idle.png', sizes: '192x192', type: 'image/png' }),
+  ],
+});
+
+const APP_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fafaf8">
+<title>小鲸鱼</title>
+<link rel="manifest" href="/app/manifest.json">
+<style>html,body{margin:0;height:100%;background:#fafaf8;}#root{height:100%;}</style>
+</head>
+<body>
+<div id="root" class="wh-workspace" lang="zh-CN"></div>
+<script src="/app/host-bridge.js"></script>
+<script src="/app/client.js"></script>
+</body>
+</html>`;
+
+// 极简安全 Service Worker：只预缓存静态外壳；非 GET、跨源、/api/* 或带 ? 查询串的请求一律跳过。
+const STANDALONE_SW_JS = `/* 小鲸鱼独立工作台 Service Worker：只缓存静态外壳，绝不缓存 API 数据或令牌。 */
+const CACHE_NAME = 'whale-standalone-shell-v1';
+const SHELL_ASSETS = ['/app', '/app/manifest.json', '/live-assets/whale-pixel-idle.png'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .catch(() => undefined)
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .catch(() => undefined)
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  let parsed;
+  try { parsed = new URL(req.url); } catch (err) { return; }
+  if (parsed.origin !== self.location.origin) return;
+  const route = parsed.pathname;
+  if (route.indexOf('/api/') === 0) return;
+  if (parsed.search) return;
+  if (req.url.indexOf('?') !== -1) return;
+  if (SHELL_ASSETS.indexOf(route) === -1) return;
+  event.respondWith(
+    fetch(req).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => undefined);
+      }
+      return res;
+    }).catch(() => caches.match(req).then((cached) => cached || caches.match('/app')))
+  );
+});
+`;
+
+// 浏览器端极薄宿主：令牌仅保存在闭包内存，不写任何持久化位置，也不进入 URL。
+const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅保存在闭包内存。 */
+(function () {
+  'use strict';
+  let consoleToken = '';
+  let moduleEntry = null;
+  let unlocked = false;
+  let mounted = false;
+  let overlay = null;
+  let overlayInput = null;
+  let overlayError = null;
+  let overlayButton = null;
+  let busy = false;
+  let portraitsReady = null;
+
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function buildOverlay() {
+    if (overlay) return overlay;
+    const mask = make('div', 'wh-standalone-unlock');
+    mask.setAttribute('role', 'dialog');
+    mask.setAttribute('aria-modal', 'true');
+    mask.setAttribute('aria-label', '输入访问令牌');
+    mask.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:1000', 'display:flex', 'align-items:center', 'justify-content:center',
+      'padding:24px', 'background:rgba(11,18,32,.72)', 'backdrop-filter:blur(8px)',
+      'font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif', 'color:#e6edf7'
+    ].join(';');
+    const card = make('div', 'wh-standalone-unlock-card');
+    card.style.cssText = [
+      'width:min(360px,100%)', 'box-sizing:border-box', 'padding:24px', 'border-radius:18px',
+      'background:#101a2e', 'border:1px solid #223250', 'box-shadow:0 18px 48px rgba(0,0,0,.45)'
+    ].join(';');
+    const title = make('h1', '', '小鲸鱼');
+    title.style.cssText = 'margin:0 0 6px;font-size:20px;color:#7dd3fc;';
+    const subtitle = make('p', '', '输入访问令牌');
+    subtitle.style.cssText = 'margin:0 0 16px;font-size:14px;color:#8ea3c4;';
+    const form = make('form', 'wh-standalone-unlock-form');
+    const label = make('label', '', '访问令牌');
+    label.setAttribute('for', 'wh-standalone-token');
+    label.style.cssText = 'display:block;margin-bottom:6px;font-size:13px;color:#e6edf7;';
+    const input = make('input', '');
+    input.id = 'wh-standalone-token';
+    input.type = 'password';
+    input.placeholder = '请输入访问令牌';
+    input.autocomplete = 'off';
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('aria-label', '访问令牌');
+    input.style.cssText = [
+      'display:block', 'width:100%', 'box-sizing:border-box', 'height:44px', 'padding:0 12px', 'border-radius:10px',
+      'border:1px solid #223250', 'background:#0b1220', 'color:#e6edf7', 'font-size:16px', 'outline:none'
+    ].join(';');
+    const button = make('button', '', '解锁');
+    button.type = 'submit';
+    button.style.cssText = [
+      'width:100%', 'min-height:44px', 'margin-top:12px', 'border-radius:10px', 'border:1px solid rgba(92,200,255,.55)',
+      'background:#173a5c', 'color:#7dd3fc', 'font-size:14px', 'font-weight:600', 'cursor:pointer'
+    ].join(';');
+    const error = make('p', 'wh-standalone-unlock-error', '');
+    error.setAttribute('role', 'alert');
+    error.setAttribute('aria-live', 'polite');
+    error.style.cssText = 'min-height:20px;margin:10px 0 0;font-size:13px;color:#f87171;';
+    form.append(label, input, button, error);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (busy) return;
+      const value = input.value.trim();
+      input.value = '';
+      if (!value) {
+        error.textContent = '请输入访问令牌';
+        input.focus();
+        return;
+      }
+      void unlock(value);
+    });
+    card.append(title, subtitle, form);
+    mask.append(card);
+    overlay = mask;
+    overlayInput = input;
+    overlayError = error;
+    overlayButton = button;
+    return overlay;
+  }
+
+  function showUnlock(message) {
+    unlocked = false;
+    const mask = buildOverlay();
+    if (!mask.isConnected) document.body.append(mask);
+    if (overlayError) overlayError.textContent = message || '';
+    if (overlayInput) overlayInput.focus();
+  }
+
+  function hideUnlock() {
+    if (overlay && overlay.isConnected) overlay.remove();
+    if (overlayInput) overlayInput.value = '';
+    if (overlayError) overlayError.textContent = '';
+  }
+
+  function setBusy(value) {
+    busy = value;
+    if (!overlayButton) return;
+    overlayButton.disabled = value;
+    overlayButton.textContent = value ? '验证中…' : '解锁';
+  }
+
+  function fetchInfo() {
+    const headers = consoleToken ? { 'x-console-token': consoleToken } : {};
+    return fetch('/api/standalone/info', { headers: headers, cache: 'no-store' });
+  }
+
+  function failure(code) {
+    return { ok: false, error: { code: code, message: code, details: {} } };
+  }
+
+  async function postRpc(endpoint, payload, signal) {
+    let res;
+    try {
+      res = await fetch('/api/standalone/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(consoleToken ? { 'x-console-token': consoleToken } : {}) },
+        body: JSON.stringify({ endpoint: endpoint, payload: payload === undefined ? {} : payload }),
+        signal: signal,
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      return failure('unavailable');
+    }
+    if (res.status === 401) {
+      consoleToken = '';
+      showUnlock('访问令牌已失效，请重新输入');
+      return failure('unauthorized');
+    }
+    try {
+      return await res.json();
+    } catch (err) {
+      return failure('bad-response');
+    }
+  }
+
+  function mountApp() {
+    if (mounted || !unlocked || !moduleEntry) return;
+    const rootEl = document.getElementById('root');
+    if (!rootEl) return;
+    const slots = new Map();
+    const ReactShim = {
+      useRef: function () { return { current: rootEl }; },
+      createElement: function () { return null; },
+      useEffect: function (fn) { return fn(); },
+    };
+    const host = {
+      standalone: true,
+      slots: {
+        inject: function (_, fn) { return fn(); },
+        register: function (record, component) { slots.set(record.name, [record, component]); },
+      },
+      connection: {
+        isLoopback: true,
+        generation: {
+          getSnapshot: function () { return { id: 'standalone-1' }; },
+          subscribe: function () { return function () {}; },
+        },
+        rpc: {
+          call: function (_, endpoint, payload, signal) { return postRpc(endpoint, payload, signal); },
+        },
+      },
+      layout: {
+        selectPanel: function () {},
+        panelInfo: { getSnapshot: function () { return { activePanelId: 'whale-workspace' }; } },
+      },
+    };
+    try {
+      const api = moduleEntry.factory(function () { return ReactShim; });
+      api.apply(host);
+      const main = slots.get('main');
+      if (!main) throw new Error('main-slot-missing');
+      main[1](main[0].inject());
+      mounted = true;
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.error) console.error('standalone workspace mount failed', err);
+      const rootNode = document.getElementById('root');
+      if (rootNode) {
+        rootNode.replaceChildren();
+        const box = make('p', '', '工作台加载失败，请刷新页面重试。');
+        box.style.cssText = 'padding:24px;color:#f87171;font-family:system-ui,sans-serif;';
+        rootNode.append(box);
+      }
+    }
+  }
+
+  window.__ModuleLoader__ = {
+    load: function (entry) {
+      if (!entry || entry.id !== 'whale-workspace') return;
+      moduleEntry = entry;
+      mountApp();
+    },
+  };
+
+  async function loadPortraits() {
+    window.__WHALE_PORTRAITS__ = window.__WHALE_PORTRAITS__ || {};
+    try {
+      const res = await fetch('/app/portraits.json', { cache: 'no-store' });
+      if (!res.ok) throw new Error('portraits-unavailable');
+      const data = await res.json();
+      window.__WHALE_PORTRAITS__ = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    } catch (err) {
+      window.__WHALE_PORTRAITS__ = {};
+    }
+  }
+
+  async function takeLaunchToken() {
+    try {
+      const internals = window.__TAURI_INTERNALS__;
+      if (internals && typeof internals.invoke === 'function') {
+        const token = await internals.invoke('take_launch_token');
+        if (typeof token === 'string' && token) consoleToken = token;
+      }
+    } catch (err) {}
+  }
+
+  async function enterApp(info) {
+    if (portraitsReady) await portraitsReady;
+    window.__WHALE_STANDALONE_INFO__ = info || {};
+    setBusy(false);
+    unlocked = true;
+    hideUnlock();
+    mountApp();
+  }
+
+  async function unlock(token) {
+    consoleToken = token;
+    setBusy(true);
+    if (overlayError) overlayError.textContent = '';
+    try {
+      const res = await fetchInfo();
+      if (res.status === 401) {
+        consoleToken = '';
+        setBusy(false);
+        if (overlayError) overlayError.textContent = '访问令牌不正确，请重试';
+        if (overlayInput) overlayInput.focus();
+        return;
+      }
+      if (!res.ok) {
+        consoleToken = '';
+        setBusy(false);
+        if (overlayError) overlayError.textContent = '登录失败，请稍后重试';
+        return;
+      }
+      const info = await res.json().catch(function () { return {}; });
+      await enterApp(info);
+    } catch (err) {
+      consoleToken = '';
+      setBusy(false);
+      if (overlayError) overlayError.textContent = '无法连接服务，请确认桥接已启动';
+    }
+  }
+
+  async function boot() {
+    window.__WHALE_PORTRAITS__ = window.__WHALE_PORTRAITS__ || {};
+    portraitsReady = loadPortraits();
+    await takeLaunchToken();
+    try {
+      const res = await fetchInfo();
+      if (res.ok) {
+        const info = await res.json().catch(function () { return {}; });
+        await enterApp(info);
+        return;
+      }
+      if (res.status === 401) {
+        consoleToken = '';
+        showUnlock('');
+        return;
+      }
+      consoleToken = '';
+      showUnlock('无法连接服务，请稍后重试');
+    } catch (err) {
+      consoleToken = '';
+      showUnlock('无法连接服务，请确认桥接已启动');
+    }
+  }
+
+  if (window.isSecureContext && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/app/sw.js', { scope: '/app' }).catch(function () {});
+  }
+  void boot();
+})();
+`;
+
+const PORTRAIT_KEYS = ['face', 'hero', 'thinking'];
+const PORTRAIT_PATTERN = /^data:image\/(?:webp|png);base64,[A-Za-z0-9+/]+=*$/u;
+const RPC_ENDPOINTS = new Set(['snapshot', 'tasks', 'desktop', 'console', 'consoleImage']);
+const RPC_DEFAULT_BODY_LIMIT = 256 * 1024;
+const RPC_CONSOLE_BODY_LIMIT = 3.5 * 1024 * 1024;
+
+function staticHeaders(headers, extra = {}) {
+  return {
+    ...CONSOLE_SECURITY_HEADERS,
+    ...(headers && typeof headers === 'object' ? headers : {}),
+    ...extra,
+  };
+}
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) return true;
+  return Object.getPrototypeOf(proto) === null && proto.constructor?.name === 'Object';
+}
+
+function failure(code, message = code, details = {}) {
+  return { ok: false, error: { code, message, details } };
+}
+
+export function createStandaloneAppHandler({
+  root,
+  getPort,
+  getCfg,
+  getAuthRequired,
+  getRouter,
+  router,
+  portraitsPath,
+  fetchImpl,
+} = {}) {
+  const rootDir = typeof root === 'string' && root ? root : process.cwd();
+  const pubClientPath = path.join(rootDir, 'integrations', 'dsh', 'whale-workspace', 'lib', 'client.js');
+  const privClientPath = path.join(rootDir, 'plugins', 'whale-workspace', 'lib', 'client.js');
+  const resolveClientPath = () => (fs.existsSync(pubClientPath) ? pubClientPath : privClientPath);
+  const callGetCfg = typeof getCfg === 'function' ? getCfg : () => ({});
+  const callGetAuthRequired = typeof getAuthRequired === 'function' ? getAuthRequired : () => false;
+  const callGetPort = typeof getPort === 'function' ? getPort : () => undefined;
+  const peerController = new AbortController();
+  const peer = { principal: { kind: 'owner' }, signal: peerController.signal };
+  let host = null;
+  let cachedRouter = null;
+  let cachedRouterKey = null;
+  let hasCachedRouter = false;
+
+  function activeRouter() {
+    if (typeof getRouter === 'function') return getRouter();
+    if (router && typeof router === 'object') return router;
+    const cfg = callGetCfg() ?? {};
+    let key = null;
+    try { key = JSON.stringify(cfg); } catch {}
+    if (!hasCachedRouter || key === null || key !== cachedRouterKey) {
+      cachedRouter = buildStandaloneProviderRouter({ cfg, fetchImpl });
+      cachedRouterKey = key;
+      hasCachedRouter = true;
+    }
+    return cachedRouter;
+  }
+
+  function readPortraits() {
+    const file = typeof portraitsPath === 'string' && portraitsPath
+      ? portraitsPath
+      : process.env.XIAOJINGYU_PORTRAITS_FILE;
+    if (!file) return {};
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const safe = {};
+    for (const key of PORTRAIT_KEYS) {
+      const value = parsed[key];
+      if (typeof value === 'string' && PORTRAIT_PATTERN.test(value)) safe[key] = value;
+    }
+    return safe;
+  }
+
+  function ensureHost() {
+    if (host) return host;
+    const ctx = createStandaloneLlmContext({ getRouter: activeRouter });
+    if (!ctx.connection) ctx.connection = { isLoopback: true };
+    host = createWorkspaceRpcHost(ctx, {
+      bridgeRoot: rootDir,
+      consolePort: callGetPort(),
+    });
+    return host;
+  }
+
+  function dispose() {
+    try { peerController.abort(); } catch {}
+    try { host?.dispose(); } catch {}
+  }
+
+  async function handle({ req, res, url, headers, readBody, sendJson } = {}) {
+    const method = req?.method;
+    const pathname = url?.pathname ?? '';
+
+    if (isStandaloneShell(method, pathname)) {
+      if (pathname === '/app') {
+        res.writeHead(200, staticHeaders(headers, { 'content-type': 'text/html; charset=utf-8' }));
+        res.end(APP_HTML);
+        return true;
+      }
+      if (pathname === '/app/manifest.json') {
+        res.writeHead(200, staticHeaders(headers, { 'content-type': 'application/manifest+json; charset=utf-8' }));
+        res.end(JSON.stringify(STANDALONE_MANIFEST));
+        return true;
+      }
+      if (pathname === '/app/sw.js') {
+        res.writeHead(200, staticHeaders(headers, {
+          'content-type': 'application/javascript; charset=utf-8',
+          'service-worker-allowed': '/app',
+        }));
+        res.end(STANDALONE_SW_JS);
+        return true;
+      }
+      if (pathname === '/app/host-bridge.js') {
+        res.writeHead(200, staticHeaders(headers, { 'content-type': 'application/javascript; charset=utf-8' }));
+        res.end(HOST_BRIDGE_JS);
+        return true;
+      }
+      if (pathname === '/app/client.js') {
+        let body;
+        try {
+          body = fs.readFileSync(resolveClientPath());
+        } catch {
+          res.writeHead(404, staticHeaders(headers, { 'content-type': 'text/plain; charset=utf-8' }));
+          res.end('客户端脚本缺失');
+          return true;
+        }
+        res.writeHead(200, staticHeaders(headers, { 'content-type': 'application/javascript; charset=utf-8' }));
+        res.end(body);
+        return true;
+      }
+      if (pathname === '/app/portraits.json') {
+        res.writeHead(200, staticHeaders(headers, { 'content-type': 'application/json; charset=utf-8' }));
+        res.end(JSON.stringify(readPortraits()));
+        return true;
+      }
+      return true;
+    }
+
+    if (pathname === '/api/standalone/info') {
+      if (method !== 'GET') return false;
+      let providers = [];
+      try { providers = activeRouter()?.list?.() ?? []; } catch { providers = []; }
+      const portraits = readPortraits();
+      sendJson({
+        ok: true,
+        mode: 'standalone',
+        authRequired: Boolean(callGetAuthRequired()),
+        providers,
+        hasPortraits: Object.keys(portraits).length > 0,
+      });
+      return true;
+    }
+
+    if (pathname === '/api/standalone/rpc') {
+      if (method !== 'POST') return false;
+      let body;
+      try {
+        // 先按统一上限读取以确定 endpoint；解析后对非 console 再执行 256KB 硬上限。
+        body = await readBody(RPC_CONSOLE_BODY_LIMIT);
+      } catch (error) {
+        const status = Number(error?.statusCode) || 400;
+        const code = status === 413 ? 'too-large' : 'bad-request';
+        sendJson(failure(code, typeof error?.message === 'string' ? error.message : code), status);
+        return true;
+      }
+      if (!isPlainObject(body)) {
+        sendJson(failure('bad-request'), 400);
+        return true;
+      }
+      const { endpoint, payload } = body;
+      if (typeof endpoint !== 'string' || !RPC_ENDPOINTS.has(endpoint) || !isPlainObject(payload)) {
+        sendJson(failure('bad-request'), 400);
+        return true;
+      }
+      if (endpoint !== 'console') {
+        let serializedBytes = 0;
+        try {
+          serializedBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+        } catch {
+          sendJson(failure('bad-request'), 400);
+          return true;
+        }
+        const declared = Number(req?.headers?.['content-length']);
+        if ((Number.isFinite(declared) && declared > RPC_DEFAULT_BODY_LIMIT) || serializedBytes > RPC_DEFAULT_BODY_LIMIT) {
+          sendJson(failure('too-large', '请求体过大（超过 256KB）'), 413);
+          return true;
+        }
+      }
+      let result;
+      try {
+        result = await ensureHost().handle(endpoint, payload, peerController.signal, peer);
+      } catch {
+        result = failure('unavailable');
+      }
+      sendJson(result, 200);
+      return true;
+    }
+
+    return false;
+  }
+
+  return { handle, dispose };
+}

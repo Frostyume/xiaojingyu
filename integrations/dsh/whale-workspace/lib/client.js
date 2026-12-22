@@ -920,6 +920,8 @@ window.__ModuleLoader__.load({
       }
       const dev = iconOnly(button('切回开发空间', switchWorkspace), 'code', '切回开发空间');
       dev.className = 'wh-dev';
+      if (api.standalone) dev.hidden = true;
+      if (api.standalone) dev.style.display = 'none';
       refresh.prepend?.(glyph('reload'));
       let dismissDiagnostics;
       let dismissOnboarding;
@@ -934,7 +936,7 @@ window.__ModuleLoader__.load({
       // Blue fringe, lace band, fin-shaped bow and the familiar wayward
       // strand come from the bundled character portrait. No asset requests.
       function portrait(hero = false, mood = 'face') {
-        const source = portraitAssets[hero ? 'hero' : mood];
+        const source = portraitAssets[hero ? 'hero' : mood] ?? doc.defaultView?.__WHALE_PORTRAITS__?.[hero ? 'hero' : mood];
         const fallback = () => !hero && mood !== 'face' ? portrait() : originalPortrait(hero);
         if (typeof source !== 'string' || !/^data:image\/(?:webp|png);base64,[A-Za-z0-9+/]+=*$/u.test(source)) {
           return fallback();
@@ -2768,7 +2770,7 @@ window.__ModuleLoader__.load({
         const info = element('div', '', 'wh-composer-meta');
         const notices = element('div', '', 'wh-desk-notice');
         notices.setAttribute('role', 'status');
-        const warn = element('small', '使用 DSH 模型可能计费。对话仅在本次桌面连接中保留。');
+        const warn = element('small', api.standalone ? '使用所配置的模型可能计费。对话仅在本次会话中保留，可随时导出加密归档。' : '使用 DSH 模型可能计费。对话仅在本次桌面连接中保留。');
         const more = popover('wh-desk-more', '桌面对话选项', 'more');
         const clear = button('清空桌面对话', () => {
           more.wrap.open = false;
@@ -20352,6 +20354,7 @@ window.__ModuleLoader__.load({
         return true;
       }
       const workspace = {
+        standalone: ctx.standalone === true,
         personal: typeof ctx.layout?.panelInfo?.getSnapshot === 'function' && typeof window.ResizeObserver === 'function',
         bindSide(listener) {
           bind = listener;

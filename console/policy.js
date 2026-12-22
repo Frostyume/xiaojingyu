@@ -46,6 +46,19 @@ export function isMobileShell(method, pathname) {
   return method === 'GET' && (pathname === '/mobile' || pathname === '/mobile/manifest.json' || pathname === '/mobile/sw.js');
 }
 
+/** 独立工作台 /app 的静态外壳（不含数据，允许未带令牌先加载；/api/standalone/* 仍强鉴权）。 */
+const STANDALONE_SHELL_PATHS = new Set([
+  '/app',
+  '/app/manifest.json',
+  '/app/sw.js',
+  '/app/host-bridge.js',
+  '/app/client.js',
+  '/app/portraits.json',
+]);
+export function isStandaloneShell(method, pathname) {
+  return method === 'GET' && STANDALONE_SHELL_PATHS.has(pathname);
+}
+
 /** 实时状态页允许读取的图片资源。 */
 export const LIVE_ASSET_NAMES = new Set([
   'whale-pixel-wave.png',

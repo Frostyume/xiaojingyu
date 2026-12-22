@@ -180,6 +180,7 @@ import {
 } from '../runtime/control/control-tiers.js';
 import { handleLiveRequest } from '../console/live.js';
 import { handleMobileRequest } from '../console/mobile.js';
+import { createStandaloneAppHandler } from '../console/standalone-app.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { createMemoryRouteHandler } from '../console/routes-memory.js';
 import { createGovernanceRouteHandler } from '../console/routes-governance.js';
@@ -9351,6 +9352,15 @@ async function main() {
         } catch { return 0; }
       },
     });
+    let standaloneApp = null;
+    if (typeof createStandaloneAppHandler === 'function') {
+      standaloneApp = createStandaloneAppHandler({
+        root: ROOT,
+        getPort: () => server.address()?.port ?? port,
+        getCfg: () => cfg,
+        getAuthRequired: () => authRequired,
+      });
+    }
     const blockIfEmergencyStop = (pathname, sendJson) => {
       try {
         if (actionLedger?.isEmergencyStop?.() === true) {
@@ -9552,6 +9562,8 @@ async function main() {
         // ── 实时状态页（只读）：/live + SSE ───────────────────────────────
         if (handleLiveRequest({ req, res, url, root: ROOT, headers: SECURITY_HEADERS, snapshot: buildLiveSnapshot, sendJson })) return;
         if (handleMobileRequest({ req, res, url, root: ROOT, headers: SECURITY_HEADERS, sendJson })) return;
+        // ── 独立工作台 /app 与 /api/standalone/*（位于鉴权闸门之后）──────────
+        if (standaloneApp && (await standaloneApp.handle({ req, res, url, headers: SECURITY_HEADERS, readBody, sendJson }))) return;
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
           try {
@@ -16081,7 +16093,7 @@ async function main() {
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
     });
-    server.on('close', () => { consoleBoundPort = 0; try { actionLedger?.close?.(); } catch {} if (activeActionLedger === actionLedger) activeActionLedger = null; });
+    server.on('close', () => { consoleBoundPort = 0; try { actionLedger?.close?.(); } catch {} if (activeActionLedger === actionLedger) activeActionLedger = null; try { standaloneApp?.dispose?.(); } catch {} });
     server.listen(port, consoleLanAccess ? '0.0.0.0' : '127.0.0.1', () => {
       consoleBoundPort = server.address()?.port ?? port;
       if (consoleLanAccess) {

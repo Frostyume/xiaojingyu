@@ -227,6 +227,20 @@ const required = [
   'tools/request-restart.mjs', 'tests/release-safety.test.mjs',
   'bin/boot.cmd', 'runtime/kernel/supervisor.js', 'channels/dsh/managed-web-guard.js', 'runtime/persona/share-guard.js',
   'services/social/life/ports/notice-window.js',
+  'console/standalone-llm-ctx.js',
+  'console/standalone-app.js',
+  'tools/standalone-launcher.mjs',
+  '.github/workflows/desktop-build.yml',
+  'apps/desktop-tauri/Cargo.toml',
+  'apps/desktop-tauri/build.rs',
+  'apps/desktop-tauri/tauri.conf.json',
+  'apps/desktop-tauri/capabilities/default.json',
+  'apps/desktop-tauri/dist/index.html',
+  'apps/desktop-tauri/icons/icon.png',
+  'apps/desktop-tauri/icons/icon.ico',
+  'apps/desktop-tauri/src/main.rs',
+  'apps/desktop-tauri/src/bridge.rs',
+  'apps/desktop-tauri/README.md',
 ];
 
 // Include local Node entries actually referenced by npm, excluding commands run in sibling projects.

@@ -12,6 +12,7 @@
     "test:release": "node --experimental-vm-modules tests/release-safety.test.mjs",
     "test:reliability": "node tests/delivery-routes.test.mjs && node tests/reliability.test.mjs && node tests/pixel-stickers.test.mjs && node tests/reminders.test.mjs && node tests/life-share.test.mjs && node tests/release-defaults.test.mjs && node tests/sticker-frequency.test.mjs && node tests/share-modules.test.mjs && npm run test:dsh-inbox",
     "start": "node app/whale.js",
+    "standalone": "node tools/standalone-launcher.mjs",
     "test:audit": "node tests/run-audit.mjs",
     "test:persona": "node tests/persona-custom.test.mjs",
     "test:core": "node tests/session-router.test.mjs && node tests/core-storage.test.mjs && node tests/config-backup.test.mjs && node tests/config-store.test.mjs && node tests/state-file.test.mjs && node tests/doctor.test.mjs",

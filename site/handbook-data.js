@@ -210,10 +210,10 @@ window.WHALE_HB_DATA = {
     {
       "id": "desktop",
       "icon": "chat",
-      "zh": "DSH 桌面工作台",
-      "en": "DSH Desktop Workspace",
-      "descZh": "11 项主入口、侧栏分层、文档/图片入模、TTS Lite、加密副本与双端联动。",
-      "descEn": "11 desktop pages, doc/image opt-in, TTS Lite, encrypted archives, and dual-surface sync."
+      "zh": "桌面工作台（独立 /app · 桌面壳 · DSH）",
+      "en": "Desktop Workspace (Standalone · App · DSH)",
+      "descZh": "零 DSH 独立 /app、Tauri 桌面壳、11 项主入口、文档/图片入模、TTS Lite 与双端联动。",
+      "descEn": "Standalone /app, Tauri shell, 11 desktop pages, doc/image opt-in, TTS Lite, and dual-surface sync."
     },
     {
       "id": "governance",
@@ -737,6 +737,102 @@ window.WHALE_HB_DATA = {
     }
   ],
   "items": [
+    {
+      "id": "ws-standalone",
+      "cat": "desktop",
+      "surface": "desktop",
+      "defaultState": "on",
+      "core": true,
+      "deep": true,
+      "titleZh": "独立工作台 /app 与原生桌面壳",
+      "titleEn": "Standalone /app & Desktop Shell",
+      "code": "npm run standalone · apps/desktop-tauri/",
+      "aliases": [
+        "独立工作台",
+        "standalone",
+        "/app",
+        "Tauri",
+        "桌面壳",
+        "Alt+Space",
+        "免 DSH"
+      ],
+      "sumZh": "无需安装 DSH 或 QQ，通过独立 Web /app 或极薄 Tauri 2.0 原生桌面壳运行与 DSH 插件完全同源的工作台。",
+      "sumEn": "Run the exact same desktop workspace UI without DSH or QQ via the standalone /app server or the thin Tauri 2.0 native shell.",
+      "useZh": "想脱离 DSH 独立使用小鲸鱼、需要原生 Windows 窗口与托盘常驻、或希望一键 Alt+Space 全局呼出时使用。",
+      "useEn": "Use when you want Xiaojingyu outside DSH, a native Windows window with system tray, or instant Alt+Space global toggle.",
+      "sampleLabel": "独立模式启动与握手",
+      "sample": "npm run standalone\n# 浏览器打开 http://127.0.0.1:3100/app\n# Tauri 壳内部执行：\nnode tools/standalone-launcher.mjs --json-handshake",
+      "sampleOutBanner": "单行 JSON 握手（不含令牌）",
+      "sampleOut": "{\"event\":\"ready\",\"url\":\"http://127.0.0.1:3100/app\",\"port\":3100,\"reused\":false}\n# 令牌随后仅经私有 stdin/stdout 管道一次性领取，不进 URL/命令行/localStorage。",
+      "how": [
+        [
+          "单源 UI（100% 一致）",
+          "独立 /app、Tauri 桌面壳与 DSH 插件直接加载同一份 integrations/dsh/whale-workspace/lib/client.js，不维护第二套前端代码。",
+          "Standalone /app, the Tauri shell, and the DSH plugin all serve the exact same client.js with zero duplicated UI."
+        ],
+        [
+          "零 DSH / 零 QQ 独立内核",
+          "tools/standalone-launcher.mjs 在无 DSH 与无 QQ 的环境下起本机回环 HTTP 服务，通过 standalone-llm-ctx.js 直连已配置的 DeepSeek / OpenAI 兼容或 Ollama 模型。",
+          "tools/standalone-launcher.mjs boots a loopback-only HTTP host with no DSH/QQ dependency and routes turns to DeepSeek, OpenAI-compatible, or Ollama providers."
+        ],
+        [
+          "单实例探测与优雅复用",
+          "启动前检查 bridge.lock、standalone.lock 与 30 秒内心跳，若已有实例健康运行直接复用其端口，避免争抢同一 SQLite 状态库。",
+          "Checks bridge.lock, standalone.lock and recent heartbeats before binding; safely reuses a healthy instance to avoid SQLite contention."
+        ],
+        [
+          "Tauri 2.0 极薄桌面壳",
+          "Rust 壳仅约 350 行代码，负责托盘菜单、关闭隐藏到托盘、单实例聚焦与 Alt+Space 呼出；WebView 只加载回环 /app，CSP 硬锁 127.0.0.1。",
+          "A ~350-line Rust shell adds tray menu, close-to-tray, single-instance focus and Alt+Space toggle while keeping WebView CSP locked to 127.0.0.1."
+        ]
+      ],
+      "opts": [
+        [
+          "独立 Web 入口",
+          "/app",
+          "静态外壳免令牌先加载；/api/standalone/* 强鉴权",
+          "/app",
+          "Static shell loads first; /api/standalone/* stays token-gated"
+        ],
+        [
+          "令牌存储位置",
+          "仅内存闭包",
+          "绝不写入 localStorage / sessionStorage / Cookie / URL / SW",
+          "Memory closure only",
+          "Never stored in localStorage, cookies, URLs or SW caches"
+        ],
+        [
+          "全局呼出快捷键",
+          "Alt+Space",
+          "仅在 Tauri 桌面壳内显式按键触发，无后台键盘钩子",
+          "Alt+Space",
+          "Registered via Tauri shortcut plugin; no keylogging hooks"
+        ],
+        [
+          "原生构建产物",
+          "NSIS .exe",
+          "可本机 cargo build --release 或 GitHub Actions 免费构建",
+          "NSIS .exe",
+          "Build locally with cargo or via desktop-build.yml on GitHub Actions"
+        ]
+      ],
+      "pits": [
+        "独立模式默认隐藏“切回开发空间”按钮（因为不存在 DSH 开发会话），其余 11 个主入口与 13 视图运行中心完全一致。",
+        "Tauri 桌面壳不包含 fs / shell / http 等危险插件权限；若需启用本地模型请先配置 Ollama 或环境变量密钥。"
+      ],
+      "tools": [
+        "npm run standalone",
+        "/app",
+        "/api/standalone/info",
+        "/api/standalone/rpc",
+        "take_launch_token"
+      ],
+      "figure": {
+        "src": "./assets/screenshots/dsh-workspace-chat.png",
+        "capZh": "独立 /app 与 Tauri 桌面壳复用同一份「与我对话」界面",
+        "capEn": "Standalone /app and Tauri shell share the exact same desktop chat UI"
+      }
+    },
     {
       "id": "ws-chat",
       "cat": "desktop",

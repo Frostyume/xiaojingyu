@@ -56,7 +56,8 @@ function fixture(t) {
   function candidate() {
     const pkg = { scripts: { suite: 'node --test checks/fixture.mjs', peer: 'cd ../peer && node ignored.mjs' } };
     state.tracked = [...deliveryInputs(pkg), 'info.md'];
-    for (const name of state.tracked) write(name, '{}');
+    const png = samplePng();
+    for (const name of state.tracked) write(name, name.endsWith('.png') ? png : '{}');
     function include(name, data) {
       if (!state.tracked.includes(name)) state.tracked.push(name);
       write(name, data);
@@ -64,7 +65,6 @@ function fixture(t) {
     include(boot, 'node "' + dir + '\\ensure-tts.mjs"\nnode ' + dir + '\\ensure-breeze-tunnel.mjs\nnode ' + main);
     include(reboot, 'node ' + dir + '/request-restart.mjs\n');
     for (const file of [main, dir + '/ensure-tts.mjs', dir + '/ensure-breeze-tunnel.mjs']) include(file, '');
-    const png = samplePng();
     for (const [pack, style, kind] of packs) {
       const prefix = assets + pack + '/';
       const base = 'source.png';

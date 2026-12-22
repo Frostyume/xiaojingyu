@@ -1,0 +1,217 @@
+// Standalone desktop dialog LLM context: adapts runtime/kernel/providers.js to the
+// minimal ctx contract required by integrations/dsh/whale-workspace/lib/workspace-dialog-model.js.
+// Zero DSH dependency; no disk reads, state writes, logging or credential exposure.
+import { createOpenAICompatProvider, createProviderRouter } from '../runtime/kernel/providers.js';
+
+const PROVIDER_ID = 'deepseek-official';
+const PROVIDER_OWNER = '@deepseek-ai/dsh-llm-deepseek-api-key';
+const SETTINGS_NS = 'whale-standalone-llm';
+const CREDENTIAL_REFERENCE = 'WHALE_STANDALONE_PROVIDER';
+const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Bidi_Control}\p{Cs}]/gu;
+const TOOL_CALL_ID = /^[\w.:-]{1,160}$/;
+
+// route() compares the mounted fiber by identity (===) across lookups, so the
+// standalone fiber is frozen once and never rebuilt.
+const stableCtx = {};
+const stableFiber = Object.freeze({
+  state: 2,
+  ctx: stableCtx,
+  effectiveConfig: Object.freeze({ apiKeyEnv: Object.freeze({ get: () => CREDENTIAL_REFERENCE }) }),
+});
+stableCtx.fiber = stableFiber;
+const stableEntry = Object.freeze({
+  options: Object.freeze({ id: SETTINGS_NS, name: PROVIDER_OWNER }),
+  fiber: stableFiber,
+});
+
+export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, fetchImpl } = {}) {
+  const environment = env && typeof env === 'object' ? env : {};
+  const providers = [];
+  const ids = new Set();
+  const add = (options) => {
+    const id = typeof options?.id === 'string' ? options.id.trim() : '';
+    if (!id || ids.has(id)) return;
+    ids.add(id);
+    providers.push(createOpenAICompatProvider({ ...options, id, env: environment, fetchImpl }));
+  };
+  if (Array.isArray(cfg?.providers)) {
+    for (const item of cfg.providers) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      add(item);
+    }
+  }
+  if (!ids.has('deepseek') && typeof environment.DEEPSEEK_API_KEY === 'string' && environment.DEEPSEEK_API_KEY.trim()) {
+    add({
+      id: 'deepseek',
+      kind: 'openai-compat',
+      baseUrl: 'https://api.deepseek.com',
+      defaultModel: 'deepseek-chat',
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+    });
+  }
+  if (!ids.has('openai') && typeof environment.OPENAI_API_KEY === 'string' && environment.OPENAI_API_KEY.trim()) {
+    add({
+      id: 'openai',
+      kind: 'openai-compat',
+      baseUrl: String(environment.OPENAI_BASE_URL || 'https://api.openai.com').trim(),
+      defaultModel: String(environment.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+      apiKeyEnv: 'OPENAI_API_KEY',
+    });
+  }
+  if (!ids.has('ollama') && cfg?.standaloneOllama?.enabled === true) {
+    add({
+      id: 'ollama',
+      kind: 'ollama',
+      baseUrl: String(cfg.standaloneOllama.baseUrl || 'http://127.0.0.1:11434').trim(),
+      defaultModel: String(cfg.standaloneOllama.model || 'qwen2.5:7b').trim(),
+    });
+  }
+  const firstConfigured = providers.find((provider) => provider.describe().configured) ?? providers[0];
+  const dsh = firstConfigured
+    ? { provider: firstConfigured.id, model: firstConfigured.describe().defaultModel || 'deepseek-chat', reasoningEffort: '' }
+    : {};
+  return createProviderRouter({ providers, routing: cfg?.modelRouting ?? cfg?.routing ?? null, dsh });
+}
+
+function contentBlocks(content) {
+  if (Array.isArray(content)) return content;
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return [];
+}
+
+function textBlocks(blocks) {
+  return blocks.filter((block) => block?.type === 'text' && typeof block.text === 'string').map((block) => block.text);
+}
+
+function toOpenAIMessages(system, messages) {
+  const output = [];
+  if (typeof system === 'string' && system) output.push({ role: 'system', content: system });
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message || typeof message !== 'object') continue;
+    const blocks = contentBlocks(message.content);
+    if (message.role === 'user') {
+      const text = textBlocks(blocks).join('\n');
+      const images = blocks.filter((block) => block?.type === 'image');
+      if (!images.length) {
+        output.push({ role: 'user', content: text });
+        continue;
+      }
+      output.push({
+        role: 'user',
+        content: [
+          { type: 'text', text },
+          ...images.map((image) => ({
+            type: 'image_url',
+            image_url: { url: 'data:' + image.mimeType + ';base64,' + image.data },
+          })),
+        ],
+      });
+    } else if (message.role === 'assistant') {
+      const row = { role: 'assistant', content: textBlocks(blocks).join('\n') };
+      const calls = blocks.filter((block) => block?.type === 'tool-call' && typeof block.name === 'string');
+      if (calls.length) {
+        row.tool_calls = calls.map((call) => ({
+          id: String(call.id ?? ''),
+          type: 'function',
+          function: {
+            name: call.name,
+            arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments ?? {}),
+          },
+        }));
+      }
+      output.push(row);
+    } else if (message.role === 'tool') {
+      output.push({ role: 'tool', tool_call_id: message.toolCallId, content: textBlocks(blocks).join('\n') });
+    }
+  }
+  return output;
+}
+
+function toOpenAITools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+  return tools.map((tool) => ({
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+  }));
+}
+
+function cleanText(value) {
+  return (typeof value === 'string' ? value : '')
+    .replace(/\r\n?/g, '\n')
+    .replace(CONTROL_CHARS, '');
+}
+
+export function createStandaloneLlmContext({ router, getRouter, supportsImage = false } = {}) {
+  const activeRouter = () => (typeof getRouter === 'function' ? getRouter() : router);
+
+  async function* streamTurn(options, callerSignal) {
+    const messages = toOpenAIMessages(options?.system, options?.messages);
+    const tools = toOpenAITools(options?.tools);
+    const tier = options?.model === 'deepseek-v4-pro' ? 'research' : 'chat';
+    const signal = callerSignal && options?.signal
+      ? AbortSignal.any([callerSignal, options.signal])
+      : (options?.signal || callerSignal);
+    const res = await activeRouter().complete({ tier, messages, tools, maxTokens: options?.maxTokens, signal });
+    if (!res || res.ok !== true) throw new Error('provider-unavailable');
+    const text = cleanText(res.text);
+    const toolCalls = Array.isArray(res.toolCalls) ? res.toolCalls : [];
+    const hasToolCalls = toolCalls.length > 0;
+    let index = 0;
+    if (text || !hasToolCalls) {
+      yield { type: 'block-start', index, blockType: 'text' };
+      yield { type: 'text-delta', index, text };
+      yield { type: 'block-end', index, block: { type: 'text', text } };
+      index++;
+    }
+    if (hasToolCalls) {
+      for (const call of toolCalls) {
+        const id = typeof call?.id === 'string' && TOOL_CALL_ID.test(call.id) ? call.id : 'call_' + index;
+        const name = typeof call?.name === 'string' ? call.name : '';
+        const args = typeof call?.arguments === 'string' ? call.arguments : JSON.stringify(call?.arguments ?? {});
+        yield { type: 'block-start', index, blockType: 'tool-call' };
+        yield { type: 'tool-call-delta', index, id, name, argumentsDelta: args };
+        yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: args } };
+        index++;
+      }
+    }
+    const outputTokens = res.usage?.completionTokens;
+    if (Number.isSafeInteger(outputTokens) && outputTokens >= 0 && outputTokens <= options?.maxTokens) {
+      yield { type: 'usage', usage: { outputTokens } };
+    }
+    yield { type: 'finish', reason: { kind: hasToolCalls ? 'tool-calls' : 'stop' } };
+  }
+
+  const llm = {
+    listProviders: () => [{ id: PROVIDER_ID }],
+    listConfigurableProviders: () => [{ provider: PROVIDER_ID, settingsNs: SETTINGS_NS, settingsPath: [] }],
+    prepareCall(controls, callerSignal) {
+      return {
+        config: {
+          provider: controls.provider,
+          model: controls.model,
+          maxTokens: controls.maxTokens,
+          reasoningEffort: controls.reasoningEffort,
+        },
+        inputModalities: supportsImage ? ['text', 'image'] : ['text'],
+        stream(options) { return streamTurn(options, callerSignal); },
+      };
+    },
+  };
+
+  // 'deepseek-flash' as the gate selection lets route() accept every desktop
+  // choice (auto/undefined, deepseek-flash, deepseek-pro); 'deepseek-v4-pro'
+  // would reject the default auto choice and every op:'read' configuration check.
+  const services = new Map([
+    ['agentDefaultModel', { currentSelection: () => ({ provider: PROVIDER_ID, model: 'deepseek-flash' }) }],
+    ['loader', { entries: () => [stableEntry] }],
+    ['credentials', {
+      describe(ref) {
+        return Promise.resolve({
+          configured: ref === CREDENTIAL_REFERENCE && Boolean(activeRouter()?.list?.().some((provider) => provider?.configured === true)),
+        });
+      },
+    }],
+    ['llm', llm],
+  ]);
+  return { get(name) { return services.get(name); } };
+}

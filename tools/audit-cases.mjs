@@ -257,4 +257,9 @@ export const auditCases = [
   'skill-studio.test.mjs',
   'governance-integration.test.mjs',
   'workspace-governance-panel.test.mjs',
+  'standalone-llm-ctx.test.mjs',
+  'standalone-app.test.mjs',
+  'standalone-e2e.test.mjs',
+  'standalone-launcher.test.mjs',
+  'desktop-tauri-contract.test.mjs',
 ];

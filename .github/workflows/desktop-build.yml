@@ -1,0 +1,48 @@
+name: Desktop Build (Tauri 2.0)
+
+# 小鲸鱼独立桌面壳（apps/desktop-tauri）的免费开源构建：
+# 仅在 windows-latest runner 上编译 Tauri 2.0 壳并上传 NSIS 安装包，不打印/写入任何密钥。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-windows:
+    name: desktop-windows (Tauri 2 NSIS)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop-tauri
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Build desktop shell (NSIS)
+        working-directory: apps/desktop-tauri
+        run: tauri build --bundles nsis
+
+      - name: Upload NSIS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaojingyu-desktop-windows-nsis
+          path: apps/desktop-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
