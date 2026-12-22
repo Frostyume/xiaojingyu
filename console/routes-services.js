@@ -3,20 +3,40 @@
 // - POST /api/services/snowluma/start
 // - POST /api/services/snowluma/stop
 // - POST /api/services/snowluma/config
+// - POST /api/services/llm/select
 // - POST /api/services/llm/save
 import { spawn as defaultSpawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   deleteProviderSecret,
+  isValidProviderId,
   readProviderSecrets,
   writeProviderSecret,
 } from './standalone-secrets.js';
 
 const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
-const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const LAUNCHER_EXT_RE = /\.(bat|cmd|exe)$/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const REASONING_EFFORT_OPTIONS = ['off', 'low', 'medium', 'high', 'max'];
+const DEFAULT_DSH_PROVIDER = 'deepseek-account';
+const DEFAULT_DSH_MODEL = 'deepseek-flash';
+const DEFAULT_DSH_EFFORT = 'low';
+const MAX_PROVIDER_MODELS = 32;
+const MAX_MODEL_LENGTH = 128;
+const DSH_CATALOG_TIMEOUT_MS = 2600;
+const FALLBACK_MODEL_NAMES = Object.freeze({
+  'deepseek-flash': 'DeepSeek Flash',
+  'deepseek-v4-pro': 'DeepSeek V4 Pro',
+});
+const FALLBACK_EFFORTS = Object.freeze([
+  { id: 'off', name: '关闭', description: '不启用深度思考，响应更快' },
+  { id: 'low', name: '低', description: '轻量思考，适合日常对话' },
+  { id: 'medium', name: '中', description: '均衡速度与思考深度' },
+  { id: 'high', name: '高', description: '更深入的推理与检查' },
+  { id: 'max', name: '最高', description: '最大化思考深度与推理预算' },
+]);
 
 function isPidAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -66,6 +86,105 @@ function isRegularFile(filePath) {
   }
 }
 
+function cleanToken(value, maxLength) {
+  if (typeof value !== 'string' || CONTROL_RE.test(value)) return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return '';
+  return trimmed;
+}
+
+function normalizeModelList(input) {
+  if (!Array.isArray(input)) return [];
+  const output = [];
+  const seen = new Set();
+  for (const item of input) {
+    if (typeof item !== 'string' || CONTROL_RE.test(item)) continue;
+    const value = item.trim();
+    if (!value || value.length > MAX_MODEL_LENGTH || seen.has(value)) continue;
+    seen.add(value);
+    output.push(value);
+    if (output.length >= MAX_PROVIDER_MODELS) break;
+  }
+  return output;
+}
+
+function normalizeStandaloneSelection(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = typeof raw.source === 'string' ? raw.source.trim() : '';
+  if (source !== 'dsh' && source !== 'provider') return null;
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  if (!provider || !model) return null;
+  const reasoningEffort = typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort.trim() : '';
+  return { source, provider, model, reasoningEffort };
+}
+
+function normalizeCatalogGroups(rawGroups) {
+  if (!Array.isArray(rawGroups)) return [];
+  const groups = [];
+  for (const rawGroup of rawGroups) {
+    if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue;
+    const id = typeof rawGroup.id === 'string' ? rawGroup.id.trim() : '';
+    if (!id) continue;
+    const name = typeof rawGroup.name === 'string' && rawGroup.name.trim() ? rawGroup.name.trim() : id;
+    const models = [];
+    for (const rawModel of Array.isArray(rawGroup.models) ? rawGroup.models : []) {
+      if (!rawModel || typeof rawModel !== 'object' || Array.isArray(rawModel)) continue;
+      const modelId = typeof rawModel.id === 'string' ? rawModel.id.trim() : '';
+      if (!modelId) continue;
+      const modelName = typeof rawModel.name === 'string' && rawModel.name.trim() ? rawModel.name.trim() : modelId;
+      const rawReasoning = rawModel.reasoning && typeof rawModel.reasoning === 'object' && !Array.isArray(rawModel.reasoning)
+        ? rawModel.reasoning
+        : {};
+      const defaultEffort = typeof rawReasoning.defaultEffort === 'string' ? rawReasoning.defaultEffort.trim() : '';
+      const efforts = [];
+      for (const rawEffort of Array.isArray(rawReasoning.efforts) ? rawReasoning.efforts : []) {
+        if (!rawEffort || typeof rawEffort !== 'object' || Array.isArray(rawEffort)) continue;
+        const effortId = typeof rawEffort.id === 'string' ? rawEffort.id.trim() : '';
+        if (!effortId) continue;
+        efforts.push({
+          id: effortId,
+          name: typeof rawEffort.name === 'string' && rawEffort.name.trim() ? rawEffort.name.trim() : effortId,
+          description: typeof rawEffort.description === 'string' ? rawEffort.description.trim() : '',
+        });
+      }
+      models.push({ id: modelId, name: modelName, reasoning: { defaultEffort, efforts } });
+    }
+    groups.push({ id, name, models });
+  }
+  return groups;
+}
+
+function buildFallbackCatalogGroup(provider, model, reasoningEffort) {
+  const groupId = provider || DEFAULT_DSH_PROVIDER;
+  const currentModel = model || DEFAULT_DSH_MODEL;
+  const modelIds = [];
+  const seen = new Set();
+  for (const id of [currentModel, 'deepseek-flash', 'deepseek-v4-pro']) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    modelIds.push(id);
+  }
+  const defaultEffort = REASONING_EFFORT_OPTIONS.includes(reasoningEffort) ? reasoningEffort : DEFAULT_DSH_EFFORT;
+  const models = modelIds.map((id) => ({
+    id,
+    name: FALLBACK_MODEL_NAMES[id] || id,
+    reasoning: {
+      defaultEffort,
+      efforts: FALLBACK_EFFORTS.map((effort) => ({ ...effort })),
+    },
+  }));
+  return { id: groupId, name: groupId, models };
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`timeout:${label}`), { code: 'ETIMEDOUT' })), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export function createServicesRouteHandler({
   getCfg = () => ({}),
   getRoot = () => process.cwd(),
@@ -75,7 +194,11 @@ export function createServicesRouteHandler({
   getStartedAt = () => Date.now(),
   isStorageReady = () => false,
   isDshReady = () => false,
+  getDshProvider = () => '',
   getDshModel = () => '',
+  getDshEffort = () => '',
+  getDshCatalog,
+  onSelectDshModel,
   snowlumaHealthSnapshot = () => ({ connected: false }),
   writeConfigFile,
   resetStandaloneRouter,
@@ -98,60 +221,170 @@ export function createServicesRouteHandler({
     return managedSnowluma.pid;
   }
 
+  function resolveDshDefaults(cfg) {
+    const providerValue = (() => { try { return getDshProvider(); } catch { return ''; } })();
+    const modelValue = (() => { try { return getDshModel(); } catch { return ''; } })();
+    const effortValue = (() => { try { return getDshEffort(); } catch { return ''; } })();
+    const provider = String(providerValue || cfg?.dsh?.provider || DEFAULT_DSH_PROVIDER).trim() || DEFAULT_DSH_PROVIDER;
+    const model = String(modelValue || cfg?.dsh?.model || DEFAULT_DSH_MODEL).trim() || DEFAULT_DSH_MODEL;
+    const reasoningEffort = String(effortValue || cfg?.dsh?.reasoningEffort || DEFAULT_DSH_EFFORT).trim() || DEFAULT_DSH_EFFORT;
+    return { provider, model, reasoningEffort };
+  }
+
   function describeProviders(cfg) {
     const secrets = readProviderSecrets(stateDir());
     const rawList = (() => {
-      try { return getProviderList(); } catch { return []; }
+      try {
+        const list = getProviderList();
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
     })();
-    if (Array.isArray(rawList) && rawList.length > 0) {
-      return rawList.map((item) => {
-        const id = String(item?.id || '');
-        const hasVault = Boolean(secrets[id]);
-        const configured = Boolean(item?.configured);
-        const keySource = item?.kind === 'ollama'
-          ? 'none'
-          : (hasVault ? 'vault' : (configured ? 'env' : 'none'));
-        return {
-          id,
-          kind: String(item?.kind || 'openai-compat'),
-          local: item?.kind === 'ollama' || item?.local === true,
-          configured,
-          defaultModel: String(item?.defaultModel || ''),
-          keySource,
-        };
-      });
-    }
-    const items = [];
+    const cfgById = new Map();
     if (Array.isArray(cfg?.providers)) {
       for (const p of cfg.providers) {
-        if (!p || typeof p !== 'object') continue;
-        const id = String(p.id || '').trim();
-        if (!id) continue;
-        const hasVault = Boolean(secrets[id]);
-        const hasEnv = Boolean(p.apiKeyEnv && process.env[p.apiKeyEnv]);
-        const isOllama = p.kind === 'ollama';
-        items.push({
-          id,
-          kind: String(p.kind || 'openai-compat'),
-          local: isOllama || p.local === true,
-          configured: isOllama || hasVault || hasEnv,
-          defaultModel: String(p.defaultModel || ''),
-          keySource: isOllama ? 'none' : (hasVault ? 'vault' : (hasEnv ? 'env' : 'none')),
+        if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+        const id = typeof p.id === 'string' ? p.id.trim() : '';
+        if (id) cfgById.set(id, p);
+      }
+    }
+    const sourceItems = [];
+    if (rawList.length > 0) {
+      for (const item of rawList) sourceItems.push({ item, conf: null, id: '' });
+    } else {
+      const seen = new Set();
+      const pushCfg = (conf) => {
+        const id = typeof conf?.id === 'string' ? conf.id.trim() : '';
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        sourceItems.push({ item: null, conf, id });
+      };
+      for (const conf of cfgById.values()) pushCfg(conf);
+      if (!seen.has('deepseek') &&
+          ((typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.trim()) || secrets.deepseek)) {
+        pushCfg({ id: 'deepseek', kind: 'openai-compat', baseUrl: 'https://api.deepseek.com', defaultModel: 'deepseek-chat', apiKeyEnv: 'DEEPSEEK_API_KEY' });
+      }
+      if (!seen.has('openai') &&
+          ((typeof process.env.OPENAI_API_KEY === 'string' && process.env.OPENAI_API_KEY.trim()) || secrets.openai)) {
+        pushCfg({
+          id: 'openai',
+          kind: 'openai-compat',
+          baseUrl: String(process.env.OPENAI_BASE_URL || 'https://api.openai.com').trim(),
+          defaultModel: String(process.env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+          apiKeyEnv: 'OPENAI_API_KEY',
+        });
+      }
+      if (!seen.has('ollama') && cfg?.standaloneOllama?.enabled === true) {
+        pushCfg({
+          id: 'ollama',
+          kind: 'ollama',
+          baseUrl: String(cfg.standaloneOllama.baseUrl || 'http://127.0.0.1:11434').trim(),
+          defaultModel: String(cfg.standaloneOllama.model || 'qwen2.5:7b').trim(),
         });
       }
     }
-    return items;
+    const output = [];
+    const seenIds = new Set();
+    for (const row of sourceItems) {
+      const item = row.item && typeof row.item === 'object' && !Array.isArray(row.item) ? row.item : {};
+      const itemId = typeof item.id === 'string' ? item.id.trim() : '';
+      const conf = row.conf || cfgById.get(itemId) || {};
+      const id = String(row.id || itemId || conf.id || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      const kind = String(item.kind || conf.kind || 'openai-compat').trim() || 'openai-compat';
+      if (id === 'dsh' || kind === 'dsh') continue;
+      seenIds.add(id);
+      const local = kind === 'ollama' || item.local === true || conf.local === true;
+      const hasVault = Boolean(secrets[id]);
+      const envName = typeof conf.apiKeyEnv === 'string' ? conf.apiKeyEnv.trim() : '';
+      const hasEnv = Boolean(envName && typeof process.env[envName] === 'string' && process.env[envName].trim());
+      const configured = typeof item.configured === 'boolean'
+        ? item.configured
+        : (local || hasVault || hasEnv);
+      const keySource = local ? 'none' : (hasVault ? 'vault' : (configured ? 'env' : 'none'));
+      let baseUrl = typeof item.baseUrl === 'string' && item.baseUrl.trim()
+        ? item.baseUrl.trim()
+        : (typeof conf.baseUrl === 'string' ? conf.baseUrl.trim() : '');
+      if (!baseUrl) {
+        if (id === 'deepseek') baseUrl = 'https://api.deepseek.com';
+        else if (id === 'openai') baseUrl = String(process.env.OPENAI_BASE_URL || 'https://api.openai.com').trim();
+        else if (id === 'ollama') baseUrl = String(cfg?.standaloneOllama?.baseUrl || 'http://127.0.0.1:11434').trim();
+      }
+      const defaultModel = String(item.defaultModel || conf.defaultModel || '').trim();
+      const modelsSource = Array.isArray(item.models) ? item.models : conf.models;
+      output.push({
+        id,
+        kind,
+        local,
+        configured,
+        baseUrl,
+        defaultModel,
+        models: normalizeModelList(modelsSource),
+        keySource,
+      });
+    }
+    return output;
   }
 
-  function buildStatus() {
-    const cfg = getCfg() || {};
+  function buildLlmStatus(cfg) {
+    const dshReady = Boolean(isDshReady());
+    const dshDefault = resolveDshDefaults(cfg);
+    const providers = describeProviders(cfg);
+    const ready = dshReady || providers.some((provider) => provider.configured === true);
+    const explicit = normalizeStandaloneSelection(cfg?.standaloneModel);
+    let active;
+    if (explicit) {
+      if (explicit.source === 'dsh') {
+        active = {
+          source: 'dsh',
+          provider: explicit.provider,
+          model: explicit.model,
+          reasoningEffort: explicit.reasoningEffort || dshDefault.reasoningEffort || '',
+        };
+      } else {
+        active = {
+          source: 'provider',
+          provider: explicit.provider,
+          model: explicit.model,
+          reasoningEffort: explicit.reasoningEffort || '',
+        };
+      }
+    } else {
+      const configured = providers.find((provider) => provider.configured === true);
+      if (dshReady && !configured) {
+        active = { source: 'dsh', ...dshDefault };
+      } else if (configured) {
+        active = {
+          source: 'provider',
+          provider: configured.id,
+          model: configured.defaultModel || configured.models[0] || '',
+          reasoningEffort: '',
+        };
+      } else if (dshReady) {
+        active = { source: 'dsh', ...dshDefault };
+      } else if (providers[0]) {
+        active = {
+          source: 'provider',
+          provider: providers[0].id,
+          model: providers[0].defaultModel || providers[0].models[0] || '',
+          reasoningEffort: '',
+        };
+      } else {
+        active = { source: 'none', provider: '', model: '', reasoningEffort: '' };
+      }
+    }
+    return { ready, active, dshDefault, providers };
+  }
+
+  function buildBaseStatus(cfg = getCfg() || {}) {
     const launcher = resolveSnowlumaLauncher(cfg);
     const launcherExists = Boolean(launcher && LAUNCHER_EXT_RE.test(launcher) && isRegularFile(launcher));
     const managedPid = refreshManagedPid();
     const snowHealth = snowlumaHealthSnapshot() || {};
-    const providers = describeProviders(cfg);
-    const llmReady = providers.some((p) => p.configured === true);
     const startedAt = Number(getStartedAt()) || Date.now();
+    const llm = buildLlmStatus(cfg);
+    const dshDefault = llm.dshDefault;
     return {
       ok: true,
       bridge: {
@@ -172,11 +405,47 @@ export function createServicesRouteHandler({
       },
       dsh: {
         ready: Boolean(isDshReady()),
-        model: String(getDshModel() || cfg?.dsh?.model || ''),
+        provider: dshDefault.provider,
+        model: dshDefault.model,
+        reasoningEffort: dshDefault.reasoningEffort,
       },
-      llm: {
-        ready: llmReady,
-        providers,
+      llm,
+    };
+  }
+
+  async function resolveDshCatalog(dsh) {
+    let provided = null;
+    if (typeof getDshCatalog === 'function') {
+      try {
+        provided = await withTimeout(Promise.resolve().then(() => getDshCatalog()), DSH_CATALOG_TIMEOUT_MS, 'dsh-catalog');
+      } catch {
+        provided = null;
+      }
+    }
+    const rawGroups = provided?.groups ?? (Array.isArray(provided) ? provided : []);
+    const groups = normalizeCatalogGroups(rawGroups);
+    if (groups.length > 0 && provided?.source !== 'fallback') {
+      return { source: 'dsh', groups };
+    }
+    if (groups.length > 0 && provided?.source === 'fallback') {
+      return { source: 'fallback', groups };
+    }
+    return {
+      source: 'fallback',
+      groups: [buildFallbackCatalogGroup(dsh.provider, dsh.model, dsh.reasoningEffort)],
+    };
+  }
+
+  async function buildStatus() {
+    const cfg = getCfg() || {};
+    const base = buildBaseStatus(cfg);
+    const catalog = await resolveDshCatalog(base.dsh);
+    return {
+      ...base,
+      dsh: {
+        ...base.dsh,
+        catalogSource: catalog.source,
+        catalogGroups: catalog.groups,
       },
     };
   }
@@ -215,7 +484,7 @@ export function createServicesRouteHandler({
     const pathname = url?.pathname || '';
 
     if (method === 'GET' && pathname === '/api/services/status') {
-      sendJson(buildStatus());
+      sendJson(await buildStatus());
       return true;
     }
 
@@ -318,7 +587,53 @@ export function createServicesRouteHandler({
       }
       cfg.snowluma = nextSnow;
       persistCfg(cfg);
-      sendJson({ ok: true, snowluma: buildStatus().snowluma, note: 'SnowLuma 配置已保存' });
+      sendJson({ ok: true, snowluma: buildBaseStatus(cfg).snowluma, note: 'SnowLuma 配置已保存' });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/llm/select') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const source = body.source;
+      if (source !== 'dsh' && source !== 'provider') {
+        sendJson({ ok: false, error: 'source 必须是 dsh 或 provider' }, 400);
+        return true;
+      }
+      const provider = cleanToken(body.provider, 64);
+      if (!provider) {
+        sendJson({ ok: false, error: 'provider 必须是非空字符串（不含控制字符，最长 64 字符）' }, 400);
+        return true;
+      }
+      const model = cleanToken(body.model, MAX_MODEL_LENGTH);
+      if (!model) {
+        sendJson({ ok: false, error: 'model 必须是非空字符串（不含控制字符，最长 128 字符）' }, 400);
+        return true;
+      }
+      let reasoningEffort;
+      if (body.reasoningEffort !== undefined && body.reasoningEffort !== null && body.reasoningEffort !== '') {
+        if (typeof body.reasoningEffort !== 'string' || !REASONING_EFFORT_OPTIONS.includes(body.reasoningEffort.trim())) {
+          sendJson({ ok: false, error: 'reasoningEffort 必须是 off、low、medium、high 或 max' }, 400);
+          return true;
+        }
+        reasoningEffort = body.reasoningEffort.trim();
+      }
+      const cfg = getCfg() || {};
+      cfg.standaloneModel = {
+        source,
+        provider,
+        model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      };
+      if (source === 'dsh' && typeof onSelectDshModel === 'function') {
+        onSelectDshModel({ provider, model, reasoningEffort });
+      }
+      persistCfg(cfg);
+      try { resetStandaloneRouter?.(); } catch { /* ignore */ }
+      const next = buildBaseStatus(cfg).llm;
+      sendJson({ ok: true, active: next.active, note: '默认模型已切换并即时生效' });
       return true;
     }
 
@@ -333,7 +648,45 @@ export function createServicesRouteHandler({
         sendJson({ ok: false, error: 'preset 必须是 deepseek、openai 或 ollama' }, 400);
         return true;
       }
+      let providerId = preset;
+      if (body.id !== undefined && body.id !== null && body.id !== '') {
+        const candidate = typeof body.id === 'string' ? body.id.trim() : '';
+        if (!candidate || !isValidProviderId(candidate)) {
+          sendJson({ ok: false, error: '提供方 ID 不合法（需为 1-32 位字母、数字、下划线或短横线）' }, 400);
+          return true;
+        }
+        providerId = candidate;
+      }
+      if (body.models !== undefined && !Array.isArray(body.models)) {
+        sendJson({ ok: false, error: 'models 必须是字符串数组' }, 400);
+        return true;
+      }
+      const providedModels = body.models === undefined ? null : normalizeModelList(body.models);
       const cfg = getCfg() || {};
+
+      if (body.deleteProvider === true) {
+        const id = providerId;
+        const current = Array.isArray(cfg.providers) ? cfg.providers : [];
+        cfg.providers = current.filter((p) => p && typeof p === 'object' && String(p.id ?? '') !== id);
+        try { deleteProviderSecret(stateDir(), id); } catch { /* ignore */ }
+        if (id === 'ollama' || preset === 'ollama') cfg.standaloneOllama = { enabled: false };
+        if (cfg.standaloneModel && typeof cfg.standaloneModel === 'object' &&
+            String(cfg.standaloneModel.provider ?? '') === id) {
+          cfg.standaloneModel = undefined;
+        }
+        persistCfg(cfg);
+        try { resetStandaloneRouter?.(); } catch { /* ignore */ }
+        const next = buildBaseStatus(cfg).llm;
+        sendJson({
+          ok: true,
+          ready: next.ready,
+          active: next.active,
+          providers: next.providers,
+          note: '模型服务已删除并即时生效',
+        });
+        return true;
+      }
+
       let baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
       let defaultModel = String(body.defaultModel || '').trim();
 
@@ -362,31 +715,57 @@ export function createServicesRouteHandler({
         }
       }
 
-      if (CONTROL_RE.test(defaultModel) || defaultModel.length > 128) {
+      if (CONTROL_RE.test(defaultModel) || defaultModel.length > MAX_MODEL_LENGTH) {
         sendJson({ ok: false, error: '默认模型名称格式无效' }, 400);
         return true;
       }
 
+      const existingProvider = Array.isArray(cfg.providers)
+        ? cfg.providers.find((p) => p && typeof p === 'object' && String(p.id ?? '') === providerId)
+        : null;
+      const nextModels = providedModels !== null
+        ? providedModels
+        : normalizeModelList(existingProvider?.models);
+
       if (preset === 'ollama') {
+        if (body.clearKey === true) {
+          try { deleteProviderSecret(stateDir(), providerId); } catch { /* ignore */ }
+        }
         cfg.standaloneOllama = { enabled: true, baseUrl, model: defaultModel };
-        const existing = Array.isArray(cfg.providers) ? cfg.providers.filter((p) => p && p.id !== 'ollama') : [];
-        existing.push({ id: 'ollama', kind: 'ollama', baseUrl, defaultModel });
+        const existing = Array.isArray(cfg.providers)
+          ? cfg.providers.filter((p) => p && typeof p === 'object' && String(p.id ?? '') !== providerId)
+          : [];
+        existing.push({ id: providerId, kind: 'ollama', baseUrl, defaultModel, models: nextModels });
         cfg.providers = existing;
       } else {
-        if (body.clearKey === true) {
-          deleteProviderSecret(stateDir(), preset);
-        } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
-          writeProviderSecret(stateDir(), preset, body.apiKey);
+        try {
+          if (body.clearKey === true) {
+            deleteProviderSecret(stateDir(), providerId);
+          } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+            writeProviderSecret(stateDir(), providerId, body.apiKey);
+          }
+        } catch (error) {
+          const status = Number(error?.statusCode) === 400 ? 400 : 500;
+          sendJson({ ok: false, error: String(error?.message || 'API Key 保存失败') }, status);
+          return true;
         }
-        const existing = Array.isArray(cfg.providers) ? cfg.providers.filter((p) => p && p.id !== preset) : [];
-        existing.unshift({ id: preset, kind: 'openai-compat', baseUrl, defaultModel });
+        const existing = Array.isArray(cfg.providers)
+          ? cfg.providers.filter((p) => p && typeof p === 'object' && String(p.id ?? '') !== providerId)
+          : [];
+        existing.unshift({ id: providerId, kind: 'openai-compat', baseUrl, defaultModel, models: nextModels });
         cfg.providers = existing;
       }
 
       persistCfg(cfg);
       try { resetStandaloneRouter?.(); } catch { /* ignore */ }
-      const next = buildStatus().llm;
-      sendJson({ ok: true, ready: next.ready, providers: next.providers, note: '对话模型已保存并即时生效' });
+      const next = buildBaseStatus(cfg).llm;
+      sendJson({
+        ok: true,
+        ready: next.ready,
+        active: next.active,
+        providers: next.providers,
+        note: '对话模型已保存并即时生效',
+      });
       return true;
     }
 

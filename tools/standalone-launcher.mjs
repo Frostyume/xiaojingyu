@@ -620,6 +620,7 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
     isStorageReady: () => false,
     isDshReady: () => false,
     getDshModel: () => '',
+    getDshCatalog: () => ({ source: 'fallback', groups: [] }),
     snowlumaHealthSnapshot: () => ({ connected: false }),
     writeConfigFile: (next) => atomicWriteJson(path.join(root, 'config.json'), next),
     resetStandaloneRouter: () => standaloneApp.resetRouter(),

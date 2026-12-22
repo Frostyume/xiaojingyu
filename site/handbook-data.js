@@ -1,6 +1,6 @@
-// 小鲸鱼功能手册数据源 (v2.3.0) — 中英双语、零遗漏、纯静态
+// 小鲸鱼功能手册数据源 (v2.3.1) — 中英双语、零遗漏、纯静态
 window.WHALE_HB_DATA = {
-  "version": "2.3.0",
+  "version": "2.3.1",
   "stats": [
     {
       "num": "11",
@@ -45,7 +45,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "架构图览",
       "navGlossary": "术语表",
       "downloadOffline": "下载离线手册 ↓",
-      "heroBadge": "v2.3.0 · Local-First Personal Agent",
+      "heroBadge": "v2.3.1 · Local-First Personal Agent",
       "heroTitle": "小鲸鱼功能手册",
       "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 83 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
@@ -131,7 +131,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "Gallery",
       "navGlossary": "Glossary",
       "downloadOffline": "Download offline ↓",
-      "heroBadge": "v2.3.0 · Local-First Personal Agent",
+      "heroBadge": "v2.3.1 · Local-First Personal Agent",
       "heroTitle": "XiaoJingYu Handbook",
       "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 83 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",
@@ -760,10 +760,10 @@ window.WHALE_HB_DATA = {
         "Alt+Space",
         "免 DSH"
       ],
-      "sumZh": "All-in-One 一体化独立桌面版：无需另开终端或部署 DSH，一个窗口即可托管完整桥接引擎（SQLite + 13 视图运行中心 + 生活管家）、一键启停 SnowLuma QQ 网关，并在应用内直接配置对话模型。",
-      "sumEn": "All-in-One standalone desktop workspace: supervise the full bridge engine (SQLite + 13-view Control Center + Life Butler), manage SnowLuma QQ gateway in 1 click, and configure LLM providers right inside the app without DSH or a terminal.",
-      "useZh": "当你希望双击一个桌面应用就用上全部功能——不需要单独安装 DSH、不需要开命令行启停桥接和 SnowLuma——直接选独立工作台。启动器默认 `--engine auto`，检测到 `config.json` 与完整入口时自动托管全功能引擎（否则回退轻量模式）。应用内内置「配置模型」（DeepSeek / OpenAI 兼容 / 本地 Ollama，密钥只落 `0600` 本机密钥库 `state/provider-secrets.json` 并热重载）与「启动 / 停止托管 SnowLuma」按钮，全局呼出快捷键默认 `Alt+Space`，若被占用自动回退为 `Ctrl+Alt+Space`。",
-      "useEn": "Launch one native desktop app for everything without installing DSH or keeping terminals open. With `--engine auto`, the launcher supervises the full bridge engine whenever `config.json` and the bridge entry exist (falling back to lite mode otherwise). Configure DeepSeek, OpenAI-compatible APIs, or local Ollama directly in-app (keys stored in `0600` `state/provider-secrets.json` with instant hot-reload), toggle managed SnowLuma in 1 click, and summon the window with `Alt+Space` (auto-falling back to `Ctrl+Alt+Space` if occupied).",
+      "sumZh": "All-in-One 一体化独立桌面版：无需另开终端或部署 DSH，一个窗口即可托管完整桥接引擎（SQLite + 13 视图运行中心 + 生活管家）、一键启停 SnowLuma QQ 网关，并在应用内直接配置对话模型。默认复用并对齐 DSH 已登录模型（开箱即可对话），内置 DSH 同款两级模型切换器（模型 / 思考强度）与统一的「模型服务与默认模型」卡片（系统设置 / 运行中心总览 / 离线引导三处一致），5 个个人页（任务中心 / 应用中心 / 记忆管理 / 邮件中心 / 社交陪伴）开箱自动连接（记忆管理三项子资源串行发起，无「连接正忙」）。",
+      "sumEn": "All-in-One standalone desktop workspace: supervise the full bridge engine (SQLite + 13-view Control Center + Life Butler), manage SnowLuma QQ gateway in 1 click, and configure LLM providers right inside the app without DSH or a terminal. Reuses and mirrors the signed-in DSH model by default (chat works out of the box), ships a DSH-style two-level model switcher (model / reasoning effort) and a unified Model Services & Default Model panel consistent across System Settings, Control Center Overview, and the offline guide, and auto-connects five personal pages (Tasks, Apps, Memory, Mail, Social Companion) on first open, with Memory-Management sub-resources serialized to avoid concurrent busy prompts.",
+      "useZh": "当你希望双击一个桌面应用就用上全部功能——不需要单独安装 DSH、不需要开命令行启停桥接和 SnowLuma——直接选独立工作台。启动器默认 `--engine auto`，检测到 `config.json` 与完整入口时自动托管全功能引擎（否则回退轻量模式）。应用内内置「配置模型」（DeepSeek / OpenAI 兼容 / 本地 Ollama，密钥只落 `0600` 本机密钥库 `state/provider-secrets.json` 并热重载）与「启动 / 停止托管 SnowLuma」按钮，全局呼出快捷键默认 `Alt+Space`，若被占用自动回退为 `Ctrl+Alt+Space`。v2.3.1 起独立桌面端默认复用并对齐 DSH 已登录模型，「与我对话」输入框内置 DSH 同款两级模型切换器（选模型 / 思考强度），系统设置、运行中心总览与离线引导共用同一张「模型服务与默认模型」卡片（可编辑默认模型、自定义厂商与删除提供方）；任务中心、应用中心、记忆管理、邮件中心、社交陪伴 5 个个人页开箱自动连接，记忆管理三项子资源严格串行发起，不再出现「连接正忙」。",
+      "useEn": "Launch one native desktop app for everything without installing DSH or keeping terminals open. With `--engine auto`, the launcher supervises the full bridge engine whenever `config.json` and the bridge entry exist (falling back to lite mode otherwise). Configure DeepSeek, OpenAI-compatible APIs, or local Ollama directly in-app (keys stored in `0600` `state/provider-secrets.json` with instant hot-reload), toggle managed SnowLuma in 1 click, and summon the window with `Alt+Space` (auto-falling back to `Ctrl+Alt+Space` if occupied). Since v2.3.1 the standalone desktop reuses and mirrors the signed-in DSH model by default, embeds a DSH-style two-level model switcher (model / reasoning effort) in the chat composer, and shares one Model Services & Default Model panel across System Settings, Control Center Overview, and the offline guide (edit default models, add custom providers, delete providers). Five personal pages (Tasks, Apps, Memory, Mail, Social Companion) auto-connect on first open, with the three Memory-Management sub-resources serialized so no concurrent \"busy connecting\" prompt appears.",
       "sampleLabel": "独立启动与桌面壳握手命令",
       "sample": "npm run standalone\n# 浏览器访问：http://127.0.0.1:3100/app\n# Tauri 桌面壳内部拉起方式（auto / full / lite）：\nnode tools/standalone-launcher.mjs --engine auto --json-handshake",
       "sampleOutBanner": "单行 JSON 握手回执（令牌绝不落命令行或 URL）",
@@ -788,6 +788,16 @@ window.WHALE_HB_DATA = {
           "单源 UI 与锁/热键容错",
           "独立 `/app`、Tauri 壳与 DSH 插件共用同一份 `integrations/dsh/whale-workspace/lib/client.js`。心跳探测使用 `readLockCandidates(dir)` 防止陈旧 `bridge.lock` 遮蔽 `standalone.lock`；原生壳注册 `Alt+Space` 失败时自动回退绑定 `Ctrl+Alt+Space`，不再崩溃。",
           "Standalone `/app`, Tauri shell, and DSH plugin share one `client.js`. Heartbeat checks use `readLockCandidates(dir)` so stale `bridge.lock` files never shadow `standalone.lock`. If `Alt+Space` is occupied, the shell falls back to `Ctrl+Alt+Space` without crashing."
+        ],
+        [
+          "DSH 同款两级模型切换器与统一模型服务卡片",
+          "独立桌面端默认复用并对齐 DSH 已登录模型，开箱即可对话；「与我对话」输入框内置 DSH 同款两级模型切换器（模型 / 思考强度），系统设置、运行中心总览与离线引导三处共用同一张「模型服务与默认模型」卡片，支持编辑默认模型、自定义厂商与删除提供方，并新增 `POST /api/services/llm/select` 即时切换默认模型。",
+          "The standalone desktop reuses and mirrors the signed-in DSH model by default (chat works out of the box). The chat composer embeds a DSH-style two-level model switcher (model / reasoning effort), and System Settings, Control Center Overview, and the offline guide share one Model Services & Default Model panel with default-model editing, custom providers, and provider deletion, backed by the new `POST /api/services/llm/select` endpoint."
+        ],
+        [
+          "5 大个人页开箱自动连接（串行防锁忙）",
+          "任务中心、应用中心、记忆管理、邮件中心、社交陪伴 5 个个人页在独立桌面端首次打开即自动发起连接；所有自动连接统一追加到共享串行链，记忆管理的记忆 / 偏好 / 阅读清单三项子资源严格按顺序逐项发起，避免并发导致的「连接正忙」，失败不重试、切页跳过不锁死。",
+          "Tasks, Apps, Memory, Mail, and Social Companion auto-connect on first open in standalone mode. Every auto-connect runs on one shared serial promise chain; the three Memory-Management sub-resources (memory / preference / reading list) are issued strictly one by one, eliminating concurrent \"busy connecting\" prompts, with no retries on failure and skipped pages never getting stuck."
         ]
       ],
       "opts": [

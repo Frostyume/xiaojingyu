@@ -757,6 +757,206 @@ window.__ModuleLoader__.load({
         return el;
       };
       let page = 'chat', current = { state: 'loading' }, pending, timer, expires, disposed = false;
+      let servicesStatus = null, servicesFlight = null, centerEntry = '';
+      const servicesWatchers = new Set(), standaloneAutoTried = new Set();
+      let standaloneAutoChain = Promise.resolve();
+
+      const EFFORT_LEVELS = [
+        { id: 'off', name: '关闭', description: '不进行额外思考，响应更快。' },
+        { id: 'low', name: '低', description: '轻量思考，适合简单问答。' },
+        { id: 'medium', name: '中', description: '平衡速度与质量。' },
+        { id: 'high', name: '高', description: '更充分的推理，适合复杂任务。' },
+        { id: 'max', name: '极高', description: '最充分推理，耗时与消耗更高。' },
+      ];
+      const STANDARD_EFFORTS = new Set(EFFORT_LEVELS.map(item => item.id));
+      const STANDARD_EFFORT_NAMES = Object.fromEntries(EFFORT_LEVELS.map(item => [item.id, item.name]));
+      const EFFORT_DESCRIPTIONS = Object.fromEntries(EFFORT_LEVELS.map(item => [item.id, item.description]));
+      const PROVIDER_LABELS = { deepseek: 'DeepSeek 官方', openai: 'OpenAI 兼容', ollama: '本地 Ollama' };
+      const MODEL_LABELS = {
+        'deepseek-flash': 'DeepSeek Flash', 'deepseek-v4-flash': 'DeepSeek Flash',
+        'deepseek-pro': 'DeepSeek Pro', 'deepseek-v4-pro': 'DeepSeek Pro',
+        'deepseek-chat': 'DeepSeek Chat', 'deepseek-reasoner': 'DeepSeek Reasoner',
+      };
+      const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+      const validPort = port => Number.isInteger(port) && port > 0 && port <= 65535;
+      const httpOk = value => Number.isInteger(value?.status) && value.status >= 200 && value.status < 400;
+      function canCallServices() {
+        return typeof consoleCall === 'function' && (api.standalone === true || (api.local === true && validPort(current.consolePort)));
+      }
+      function isServicesStatus(value) {
+        return isObject(value) && value.ok !== false && isObject(value.llm);
+      }
+      function setServicesStatus(next) {
+        if (!isServicesStatus(next)) return;
+        servicesStatus = next;
+        for (const listener of [...servicesWatchers]) {
+          try { listener(next); } catch { /* UI sync is best effort. */ }
+        }
+      }
+      async function refreshServicesStatus() {
+        if (!canCallServices() || servicesFlight) return servicesStatus;
+        const flight = new AbortController();
+        servicesFlight = flight;
+        try {
+          const value = await consoleCall({ method: 'GET', path: '/api/services/status' }, flight.signal);
+          if (!disposed && !flight.signal.aborted && httpOk(value) && isServicesStatus(value.json)) setServicesStatus(value.json);
+          return servicesStatus;
+        } catch { return servicesStatus; }
+        finally { if (servicesFlight === flight) servicesFlight = null; }
+      }
+      function friendlyModelName(id) {
+        return MODEL_LABELS[id] || id || '';
+      }
+      function providersOf(status) {
+        const raw = status?.llm?.providers;
+        return Array.isArray(raw) ? raw.filter(provider => isObject(provider) && typeof provider.id === 'string' && provider.id.trim()) : [];
+      }
+      function providerModels(provider) {
+        const seen = new Set(), models = [];
+        const add = item => {
+          const id = typeof item === 'string' ? item.trim() : isObject(item) && typeof item.id === 'string' ? item.id.trim() : '';
+          if (!id || seen.has(id)) return;
+          seen.add(id);
+          const name = isObject(item) && typeof item.name === 'string' && item.name.trim() ? item.name.trim() : (friendlyModelName(id) || id);
+          models.push({ id, name });
+        };
+        if (Array.isArray(provider?.models)) for (const item of provider.models) add(item);
+        if (typeof provider?.defaultModel === 'string' && provider.defaultModel.trim()) add(provider.defaultModel);
+        return models;
+      }
+      function catalogGroupsOf(status) {
+        const raw = status?.dsh?.catalogGroups;
+        if (!Array.isArray(raw)) return [];
+        return raw.filter(isObject).map(group => {
+          const models = Array.isArray(group.models) ? group.models.filter(isObject).map(model => {
+            const reasoning = isObject(model.reasoning) ? model.reasoning : {};
+            const efforts = Array.isArray(reasoning.efforts) ? reasoning.efforts.filter(item =>
+              isObject(item) && typeof item.id === 'string' && STANDARD_EFFORTS.has(item.id)).map(item => ({
+              id: item.id,
+              name: String(item.name || STANDARD_EFFORT_NAMES[item.id] || item.id),
+              description: String(item.description || EFFORT_DESCRIPTIONS[item.id] || ''),
+            })) : [];
+            return {
+              id: String(model.id || ''),
+              name: String(model.name || model.id || ''),
+              reasoning: {
+                defaultEffort: typeof reasoning.defaultEffort === 'string' && STANDARD_EFFORTS.has(reasoning.defaultEffort) ? reasoning.defaultEffort : '',
+                efforts,
+              },
+            };
+          }).filter(model => model.id) : [];
+          return { id: String(group.id || ''), name: String(group.name || group.id || '模型'), models };
+        }).filter(group => group.id);
+      }
+      function catalogModel(status, provider, model) {
+        for (const group of catalogGroupsOf(status)) {
+          if (group.id !== provider) continue;
+          const match = group.models.find(item => item.id === model);
+          if (match) return match;
+        }
+        return null;
+      }
+      function activeSelection(status) {
+        const llm = isObject(status?.llm) ? status.llm : {};
+        const dsh = isObject(status?.dsh) ? status.dsh : {};
+        const active = isObject(llm.active) ? llm.active : null;
+        const source = active && ['dsh', 'provider', 'none'].includes(active.source) ? active.source : '';
+        if (source === 'dsh' || source === 'provider') {
+          return {
+            source,
+            provider: String(active.provider || ''),
+            model: String(active.model || ''),
+            reasoningEffort: STANDARD_EFFORTS.has(active.reasoningEffort) ? active.reasoningEffort : '',
+          };
+        }
+        if (source === 'none') return { source: 'none', provider: '', model: '', reasoningEffort: '' };
+        const defaults = isObject(llm.dshDefault) ? llm.dshDefault : {};
+        if (dsh.ready === true && (defaults.model || dsh.model)) {
+          return {
+            source: 'dsh',
+            provider: String(defaults.provider || dsh.provider || ''),
+            model: String(defaults.model || dsh.model || ''),
+            reasoningEffort: STANDARD_EFFORTS.has(defaults.reasoningEffort) ? defaults.reasoningEffort
+              : STANDARD_EFFORTS.has(dsh.reasoningEffort) ? dsh.reasoningEffort : '',
+          };
+        }
+        const configured = providersOf(status).find(provider => provider.configured === true && (provider.defaultModel || providerModels(provider).length));
+        if (configured) {
+          return {
+            source: 'provider', provider: configured.id,
+            model: configured.defaultModel || providerModels(configured)[0]?.id || '', reasoningEffort: '',
+          };
+        }
+        return { source: 'none', provider: '', model: '', reasoningEffort: '' };
+      }
+      function providerDisplayName(provider) {
+        const id = String(provider?.id || '');
+        return PROVIDER_LABELS[id] || id || '自定义服务';
+      }
+      function isOllamaProvider(provider) {
+        return provider?.kind === 'ollama' || provider?.local === true || provider?.id === 'ollama';
+      }
+      function protocolLabel(provider) {
+        return isOllamaProvider(provider) ? '本地 Ollama' : 'OpenAI 兼容';
+      }
+      function keySourceLabel(provider) {
+        if (isOllamaProvider(provider)) return '免 Key';
+        if (provider?.keySource === 'vault') return '密钥库 0600';
+        if (provider?.keySource === 'env') return '环境变量';
+        return '未配置密钥';
+      }
+      function modelGroups(status) {
+        const groups = [];
+        for (const group of catalogGroupsOf(status)) {
+          if (!group.models.length) continue;
+          groups.push({
+            key: 'dsh:' + group.id, source: 'dsh', id: group.id, label: group.name, tag: 'DSH 托管',
+            models: group.models.map(model => ({ id: model.id, name: model.name || friendlyModelName(model.id), reasoning: model.reasoning })),
+          });
+        }
+        for (const provider of providersOf(status)) {
+          if (provider.configured !== true && !isOllamaProvider(provider)) continue;
+          const models = providerModels(provider).map(model => ({ id: model.id, name: model.name || friendlyModelName(model.id), reasoning: null }));
+          if (!models.length) continue;
+          groups.push({
+            key: 'provider:' + provider.id, source: 'provider', id: provider.id, label: providerDisplayName(provider),
+            tag: protocolLabel(provider), models,
+          });
+        }
+        return groups;
+      }
+      function modelDisplayName(status, active) {
+        if (!active || active.source === 'none' || !active.model) return active?.model || '';
+        const found = catalogModel(status, active.provider, active.model);
+        if (found) return found.name || friendlyModelName(found.id);
+        const provider = providersOf(status).find(item => item.id === active.provider);
+        const model = provider ? providerModels(provider).find(item => item.id === active.model) : null;
+        return model?.name || friendlyModelName(active.model);
+      }
+      function effortChoices(status, active) {
+        const found = active?.source === 'dsh' ? catalogModel(status, active.provider, active.model) : null;
+        if (found?.reasoning?.efforts?.length) return found.reasoning.efforts;
+        return EFFORT_LEVELS.slice();
+      }
+      function effortDisplayName(status, active, effort) {
+        if (!effort) return '';
+        const choices = effortChoices(status, active);
+        return choices.find(item => item.id === effort)?.name || STANDARD_EFFORT_NAMES[effort] || effort;
+      }
+      function parseModelList(text) {
+        const seen = new Set(), list = [];
+        for (const raw of String(text || '').split(/[,，\n]/)) {
+          const id = raw.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          list.push(id);
+          if (list.length >= 32) break;
+        }
+        return list;
+      }
+      function activeSourceLabel(active) {
+        return active?.source === 'dsh' ? 'DSH 托管' : active?.source === 'provider' ? '自定义服务' : '未配置';
+      }
       const menu = element('nav');
       menu.setAttribute('aria-label', '小鲸鱼工作空间');
       const title = element('h2');
@@ -1027,6 +1227,8 @@ window.__ModuleLoader__.load({
         resetMemory();
         forgetTasks();
         page = key;
+        if (key !== 'chat') desktop?.closeModelMenu?.();
+        centerEntry = key === 'center' && typeof preset === 'string' ? preset : '';
         notificationEntry = key === 'tasks' && preset === 'notifications';
         calendarQuestion = key === 'chat' ? preset : '';
         desktopPresetDraft = key === 'chat' && preferDesktop && preset ? preset : '';
@@ -2392,6 +2594,8 @@ window.__ModuleLoader__.load({
         for (const audio of old.panel.querySelectorAll?.('audio') || []) { try { audio.pause?.(); } catch { /* ignore */ } }
         old.forgetFile?.();
         old.dismissAgent?.();
+        old.closeModelMenu?.();
+        if (old.onServices) servicesWatchers.delete(old.onServices);
         old.closeLibrary?.();
         stopFollowing?.();
         clearTimeout(old.poll);
@@ -2616,12 +2820,345 @@ window.__ModuleLoader__.load({
         stop.className = 'wh-stop';
         const foot = element('div', '', 'wh-compose-row');
         let model = 'auto', network = false, agentPrompt;
-        const mode = button('', () => agentOptions());
-        mode.className = 'wh-agent-toggle';
+        let modelMenuNode = null, modelMenuPane = 'root', modelMenuQuery = '', modelMenuNote = '', modelMenuBusy = false;
+        const modelNames = { auto: '自动', 'deepseek-flash': 'Flash', 'deepseek-pro': 'Pro' };
+        const modelBox = element('div', '', 'wh-model-picker');
+        const mode = button('', () => openModelPicker());
         mode.setAttribute('aria-label', '模型与联网');
-        mode.setAttribute('aria-haspopup', 'dialog');
-        const modeName = element('span', '自动');
+        const modeName = element('span', '', 'wh-model-trigger-name');
+        const modeModel = element('span', '自动', 'wh-model-trigger-model');
+        const modeEffort = element('span', '', 'wh-model-trigger-effort');
+        modeName.append(modeModel, modeEffort);
         mode.append(glyph('system'), modeName, glyph('down'));
+        modelBox.append(mode);
+        function modelStatus() {
+          return isServicesStatus(servicesStatus) ? servicesStatus : null;
+        }
+        function effectiveEffort(status, active) {
+          if (STANDARD_EFFORTS.has(active?.reasoningEffort)) return active.reasoningEffort;
+          if (active?.source === 'dsh') {
+            const found = catalogModel(status, active.provider, active.model);
+            if (found?.reasoning?.defaultEffort) return found.reasoning.defaultEffort;
+          }
+          return '';
+        }
+        function paintTrigger() {
+          const status = modelStatus();
+          if (status) {
+            const active = activeSelection(status);
+            const name = modelDisplayName(status, active) || '选择模型';
+            const effortId = effectiveEffort(status, active);
+            const effort = effortDisplayName(status, active, effortId);
+            modeModel.textContent = name;
+            modeEffort.textContent = effort ? ' · ' + effort : '';
+            mode.title = '模型与思考强度 · ' + name + (effort ? ' · ' + effort : '') + (network ? ' · 本轮联网' : '');
+            mode.setAttribute('aria-description', name + (effort ? ' · ' + effort : ''));
+            mode.className = 'wh-agent-toggle wh-model-trigger' + (network || active.source === 'provider' ? ' wh-agent-on' : '');
+            mode.setAttribute('aria-haspopup', 'menu');
+            mode.setAttribute('aria-expanded', String(!!modelMenuNode));
+            return;
+          }
+          const label = modelNames[model] || '自动';
+          modeModel.textContent = label;
+          modeEffort.textContent = network ? ' · 联网' : '';
+          mode.title = '模型与联网 · ' + label + (network ? ' · 联网' : '');
+          mode.setAttribute('aria-description', label + (network ? ' · 联网' : ''));
+          mode.className = 'wh-agent-toggle wh-model-trigger' + (network || model !== 'auto' ? ' wh-agent-on' : '');
+          mode.setAttribute('aria-haspopup', 'dialog');
+          mode.setAttribute('aria-expanded', 'false');
+        }
+        function closeModelMenu(focus = false) {
+          if (!modelMenuNode) return;
+          modelMenuNode.remove();
+          modelMenuNode = null;
+          modelBox.classList.remove('wh-model-picker-open');
+          doc.removeEventListener?.('pointerdown', modelMenuOutside, true);
+          doc.removeEventListener?.('keydown', modelMenuKeydown, true);
+          paintTrigger();
+          modelMenuBusy = false;
+          if (focus && !disposed && mode.isConnected !== false) mode.focus();
+        }
+        function modelMenuOutside(event) {
+          if (!modelMenuNode || modelBox.contains?.(event.target)) return;
+          closeModelMenu();
+        }
+        function modelMenuKeydown(event) {
+          if (!modelMenuNode || event.key !== 'Escape' || event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (modelMenuPane !== 'root') {
+            modelMenuPane = 'root';
+            modelMenuNote = '';
+            paintModelMenu();
+            mode.focus();
+          } else closeModelMenu(true);
+        }
+        function openModelPicker() {
+          if (modelMenuNode) { closeModelMenu(true); return; }
+          if (!modelStatus()) { agentOptions(); return; }
+          modelMenuPane = 'root';
+          modelMenuQuery = '';
+          modelMenuNote = '';
+          modelMenuBusy = false;
+          modelMenuNode = element('div', '', 'wh-model-menu');
+          modelMenuNode.setAttribute('role', 'menu');
+          modelMenuNode.setAttribute('aria-label', '模型与思考强度');
+          modelBox.append(modelMenuNode);
+          modelBox.classList.add('wh-model-picker-open');
+          paintModelMenu();
+          paintTrigger();
+          doc.addEventListener?.('pointerdown', modelMenuOutside, true);
+          doc.addEventListener?.('keydown', modelMenuKeydown, true);
+        }
+        function applyActive(active) {
+          const status = modelStatus();
+          if (!status || !active || !['dsh', 'provider', 'none'].includes(active.source)) return;
+          const clean = active.source === 'none' ? { source: 'none', provider: '', model: '', reasoningEffort: '' } : {
+            source: active.source, provider: String(active.provider || ''), model: String(active.model || ''),
+            reasoningEffort: STANDARD_EFFORTS.has(active.reasoningEffort) ? active.reasoningEffort : '',
+          };
+          const dsh = clean.source === 'dsh' ? {
+            ...(isObject(status.dsh) ? status.dsh : {}), provider: clean.provider, model: clean.model,
+            ...(clean.reasoningEffort ? { reasoningEffort: clean.reasoningEffort } : {}),
+          } : status.dsh;
+          setServicesStatus({ ...status, dsh, llm: { ...(status.llm || {}), active: clean } });
+        }
+        function legacyChoiceForModel(source, modelId) {
+          if (source !== 'dsh') return 'auto';
+          if (/pro/i.test(modelId)) return 'deepseek-pro';
+          if (/flash/i.test(modelId)) return 'deepseek-flash';
+          return 'auto';
+        }
+        function fallbackSelection(body) {
+          if (body.source === 'dsh') useModel(legacyChoiceForModel(body.source, body.model), network);
+          applyActive(body);
+          modelMenuNote = '';
+          closeModelMenu(true);
+          if (live()) void request('read');
+        }
+        async function submitModelSelect(body) {
+          if (modelMenuBusy) return;
+          if (!canCallServices()) { fallbackSelection(body); return; }
+          modelMenuBusy = true;
+          modelMenuNote = '';
+          paintModelMenu();
+          try {
+            const value = await consoleCall({ method: 'POST', path: '/api/services/llm/select', body });
+            const json = isObject(value?.json) ? value.json : {};
+            if (!httpOk(value) || json.ok !== true) {
+              modelMenuBusy = false;
+              modelMenuNote = '切换失败：' + (json.error || json.message || ('HTTP ' + (value?.status || 'err')));
+              paintModelMenu();
+              return;
+            }
+            const active = isObject(json.active) ? json.active : body;
+            modelMenuBusy = false;
+            applyActive(active);
+            modelMenuNote = '';
+            closeModelMenu(true);
+            if (live()) void request('read');
+          } catch (error) {
+            modelMenuBusy = false;
+            if (['unavailable', 'timeout', 'forbidden'].includes(error?.code)) {
+              fallbackSelection(body);
+              return;
+            }
+            modelMenuNote = '切换失败：' + (error?.message && error.message.length < 60 ? error.message : '无法连接本机服务');
+            paintModelMenu();
+          }
+        }
+        function chooseModel(group, item) {
+          if (modelMenuBusy) return;
+          const status = modelStatus();
+          if (!status) { closeModelMenu(); return; }
+          const active = activeSelection(status);
+          const allowed = item.reasoning?.efforts?.length ? new Set(item.reasoning.efforts.map(level => level.id)) : null;
+          let effort = effectiveEffort(status, active);
+          if (allowed && (!effort || !allowed.has(effort))) {
+            const preferred = item.reasoning.defaultEffort;
+            effort = preferred && allowed.has(preferred) ? preferred : allowed.has('low') ? 'low' : [...allowed][0] || '';
+          }
+          const body = { source: group.source, provider: group.id, model: item.id };
+          if (effort && STANDARD_EFFORTS.has(effort)) body.reasoningEffort = effort;
+          void submitModelSelect(body);
+        }
+        function chooseEffort(effortId) {
+          if (modelMenuBusy || !STANDARD_EFFORTS.has(effortId)) return;
+          const status = modelStatus();
+          if (!status) { closeModelMenu(); return; }
+          const active = activeSelection(status);
+          if (active.source === 'none' || !active.provider || !active.model) {
+            modelMenuNote = '请先选择模型，再调整思考强度。';
+            paintModelMenu();
+            return;
+          }
+          void submitModelSelect({ source: active.source, provider: active.provider, model: active.model, reasoningEffort: effortId });
+        }
+        function paintModelMenu() {
+          if (!modelMenuNode) return;
+          const status = modelStatus();
+          if (!status) { closeModelMenu(); return; }
+          const active = activeSelection(status);
+          const menu = modelMenuNode;
+          menu.replaceChildren();
+          menu.dataset.pane = modelMenuPane;
+          if (modelMenuBusy) menu.setAttribute('aria-busy', 'true');
+          else menu.removeAttribute('aria-busy');
+          if (modelMenuNote) menu.append(element('p', modelMenuNote, 'wh-model-note wh-model-menu-note'));
+          if (modelMenuPane === 'root') {
+            menu.setAttribute('role', 'menu');
+            const name = modelDisplayName(status, active) || '未选择模型';
+            const effortId = effectiveEffort(status, active);
+            const effort = effortDisplayName(status, active, effortId) || '默认';
+            const modelRow = button('', () => {
+              modelMenuPane = 'model';
+              modelMenuQuery = '';
+              modelMenuNote = '';
+              paintModelMenu();
+              modelMenuNode?.querySelector('.wh-model-search input')?.focus();
+            });
+            modelRow.className = 'wh-model-cell';
+            modelRow.setAttribute('role', 'menuitem');
+            modelRow.append(element('span', '模型', 'wh-model-cell-label'), element('span', name, 'wh-model-cell-value'),
+              element('span', '›', 'wh-model-cell-arrow'));
+            const effortRow = button('', () => {
+              modelMenuPane = 'effort';
+              modelMenuNote = '';
+              paintModelMenu();
+              modelMenuNode?.querySelector('[role="menuitemradio"][aria-checked="true"]')?.focus?.();
+            });
+            effortRow.className = 'wh-model-cell';
+            effortRow.setAttribute('role', 'menuitem');
+            effortRow.append(element('span', '思考强度', 'wh-model-cell-label'), element('span', effort, 'wh-model-cell-value'),
+              element('span', '›', 'wh-model-cell-arrow'));
+            const onlineRow = button('', () => { useModel(model, !network); paintModelMenu(); });
+            onlineRow.className = 'wh-model-cell wh-model-switch';
+            onlineRow.setAttribute('role', 'switch');
+            onlineRow.setAttribute('aria-checked', String(network));
+            onlineRow.append(element('span', '本轮联网', 'wh-model-cell-label'),
+              element('span', network ? '已开启' : '关闭', 'wh-model-cell-value'));
+            const track = element('span', '', 'wh-model-switch-track' + (network ? ' wh-on' : ''));
+            track.setAttribute('aria-hidden', 'true');
+            track.append(element('i', '', 'wh-model-switch-thumb'));
+            onlineRow.append(track);
+            const manage = button('管理模型服务 ↗', () => {
+              closeModelMenu();
+              if (!disposed && !doc.hidden) navigate('system');
+            });
+            manage.className = 'wh-model-manage';
+            menu.append(modelRow, effortRow, onlineRow, manage);
+            return;
+          }
+          if (modelMenuPane === 'model') {
+            menu.setAttribute('role', 'group');
+            const head = element('div', '', 'wh-model-pane-head');
+            const back = button('‹ 选择模型', () => {
+              modelMenuPane = 'root';
+              modelMenuQuery = '';
+              modelMenuNote = '';
+              paintModelMenu();
+              mode.focus();
+            });
+            back.className = 'wh-model-back';
+            head.append(back);
+            menu.append(head);
+            const groups = modelGroups(status);
+            const total = groups.reduce((sum, group) => sum + group.models.length, 0);
+            const matches = (group, item) => {
+              const query = modelMenuQuery.trim().toLowerCase();
+              if (!query) return true;
+              const hay = (item.name + ' ' + item.id + ' ' + group.label + ' ' + group.id).toLowerCase();
+              if (hay.includes(query)) return true;
+              let at = 0;
+              for (const ch of query) {
+                at = hay.indexOf(ch, at);
+                if (at < 0) return false;
+                at += 1;
+              }
+              return true;
+            };
+            const list = element('div', '', 'wh-model-list');
+            const paintList = () => {
+              list.replaceChildren();
+              let shown = 0;
+              for (const group of groups) {
+                const items = group.models.filter(item => matches(group, item));
+                if (!items.length) continue;
+                const section = element('div', '', 'wh-model-group');
+                const label = element('div', '', 'wh-model-group-label');
+                label.append(element('span', group.label), element('span', group.tag));
+                section.append(label);
+                for (const item of items) {
+                  const selected = active.source === group.source && active.provider === group.id && active.model === item.id;
+                  const row = button('', () => chooseModel(group, item));
+                  row.className = 'wh-model-option' + (selected ? ' wh-selected' : '');
+                  row.setAttribute('role', 'menuitemradio');
+                  row.setAttribute('aria-checked', String(selected));
+                  row.disabled = modelMenuBusy;
+                  const copy = element('span', '', 'wh-model-option-copy');
+                  copy.append(element('span', item.name, 'wh-model-option-name'));
+                  if (item.name !== item.id) copy.append(element('small', item.id, 'wh-model-option-id'));
+                  row.append(copy, element('span', selected ? '✓' : '', 'wh-model-check'));
+                  section.append(row);
+                  shown += 1;
+                }
+                list.append(section);
+              }
+              if (!shown) list.append(element('p', total ? '没有匹配的模型。' : '未发现可用模型，请先配置模型服务。', 'wh-model-empty'));
+            };
+            if (total > 4) {
+              const searchWrap = element('div', '', 'wh-model-search');
+              const input = element('input');
+              input.type = 'search';
+              input.placeholder = '搜索模型…';
+              input.setAttribute('aria-label', '搜索模型');
+              input.value = modelMenuQuery;
+              input.autocomplete = 'off';
+              input.oninput = () => { modelMenuQuery = input.value; paintList(); };
+              searchWrap.append(input);
+              menu.append(searchWrap);
+            }
+            paintList();
+            menu.append(list);
+            return;
+          }
+          menu.setAttribute('role', 'group');
+          const head = element('div', '', 'wh-model-pane-head');
+          const back = button('‹ 思考强度', () => {
+            modelMenuPane = 'root';
+            modelMenuNote = '';
+            paintModelMenu();
+            mode.focus();
+          });
+          back.className = 'wh-model-back';
+          head.append(back);
+          menu.append(head);
+          const levels = effortChoices(status, active);
+          const currentEffort = effectiveEffort(status, active);
+          const selectable = active.source !== 'none' && !!active.provider && !!active.model;
+          const list = element('div', '', 'wh-model-list');
+          for (const level of levels) {
+            const selected = currentEffort === level.id;
+            const row = button('', () => chooseEffort(level.id));
+            row.className = 'wh-model-option wh-model-effort-option' + (selected ? ' wh-selected' : '');
+            row.setAttribute('role', 'menuitemradio');
+            row.setAttribute('aria-checked', String(selected));
+            row.disabled = modelMenuBusy || !selectable;
+            const copy = element('span', '', 'wh-model-option-copy');
+            copy.append(element('span', level.name, 'wh-model-option-name'));
+            if (level.description) copy.append(element('small', level.description, 'wh-model-option-id'));
+            row.append(copy, element('span', selected ? '✓' : '', 'wh-model-check'));
+            list.append(row);
+          }
+          menu.append(list);
+          if (!selectable) menu.append(element('p', '请先选择一个模型。', 'wh-model-empty'));
+        }
+        function useModel(choice, online) {
+          model = choice;
+          network = online;
+          paintTrigger();
+        }
+        useModel('auto', false);
         const activity = element('div', '', 'wh-turn-lane');
         const turnState = element('div', '', 'wh-turn-state');
         turnState.setAttribute('role', 'status');
@@ -2633,16 +3170,6 @@ window.__ModuleLoader__.load({
         activity.append(turnState, toolLine);
         activity.hidden = true;
         let turnStage = '', toolsKey = '';
-        const modelNames = { auto: '自动', 'deepseek-flash': 'Flash', 'deepseek-pro': 'Pro' };
-        function useModel(choice, online) {
-          model = choice;
-          network = online;
-          modeName.textContent = modelNames[choice] + (online ? ' · 联网' : '');
-          mode.title = '模型与联网 · ' + modeName.textContent;
-          mode.setAttribute('aria-description', modeName.textContent);
-          mode.className = 'wh-agent-toggle' + (online || choice !== 'auto' ? ' wh-agent-on' : '');
-        }
-        useModel('auto', false);
         function turnStatus(frame) {
           const liveTurn = frame?.state === 'streaming';
           const stage = liveTurn ? (frame.messages.at(-1)?.role === 'assistant' ? 'replying' : 'thinking') : '';
@@ -3430,9 +3957,17 @@ window.__ModuleLoader__.load({
         info.append(fileHint, warn);
         panel.append(log, dock, confirm);
         followConversation(log);
-        const session = desktop = { panel, field, sync, dismissAgent, forgetFile, frame: null, call: null, fault: '', unconfirmed: false };
+        const session = desktop = { panel, field, sync, dismissAgent, forgetFile, closeModelMenu,
+          onServices: null, frame: null, call: null, fault: '', unconfirmed: false };
         const live = () => !disposed && desktop === session && page === 'chat' && !doc.hidden && panel.isConnected !== false;
         const busy = () => session.frame?.state === 'streaming';
+        session.onServices = () => {
+          if (!live()) return;
+          paintTrigger();
+          if (modelMenuNode && !modelMenuBusy) paintModelMenu();
+        };
+        servicesWatchers.add(session.onServices);
+        if (canCallServices()) void refreshServicesStatus();
         function showHandoff() {
           const text = field.value.trim();
           const intent = draftIntent(text);
@@ -3477,8 +4012,9 @@ window.__ModuleLoader__.load({
           void askDialog(dialogView ? 'dialogRead' : 'dialogConnect', dual);
         }
         function sync() {
+          paintTrigger();
           const tools = quickTools(pickFile, fill);
-          left.replaceChildren(tools.wrap, docChoose, choose, mode);
+          left.replaceChildren(tools.wrap, docChoose, choose, modelBox);
           if (dialogAccess() || dialogView) {
             const connect = async dual => {
               if (!live() || busy() || fileBusy() || !returnBar.hidden || session.call || dialogCall) return;
@@ -4271,10 +4807,10 @@ window.__ModuleLoader__.load({
                 const toggleBtn = button('配置模型', () => {
                   cfgBox.hidden = !cfgBox.hidden;
                   if (!cfgBox.hidden && !cfgBox.children.length) {
-                    cfgBox.append(cxModelConfigForm(consoleCall, () => {
+                    cfgBox.append(cxModelsSettingsPanel({ compact: true, onChanged: () => {
                       cfgBox.hidden = true;
                       void request('read');
-                    }));
+                    } }));
                   }
                 });
                 notices.append(toggleBtn, cfgBox);
@@ -9758,6 +10294,10 @@ window.__ModuleLoader__.load({
         return {
           draw, check, forget,
           release() { writing = false; forget(true); },
+          autoConnect() {
+            if (disposed || page !== destination || doc.hidden || pendingCall || view || !notificationAccess()) return false;
+            return ask('Connect');
+          },
           get active() { return !!(currentFrame || pendingCall); },
           get connected() { return !!view; },
           get visible() { return !!(view || noticeKey); },
@@ -10742,13 +11282,26 @@ window.__ModuleLoader__.load({
             const source = sources[key] && typeof sources[key] === 'object' ? sources[key] : {};
             const on = source.enabled === true;
             if (on) enabledSources += 1;
-            const pill = element('span', '', 'wh-proactive-source ' + (on ? 'wh-on' : 'wh-off'));
-            pill.dataset.source = key;
-            pill.dataset.enabled = on ? 'true' : 'false';
             const count = Math.max(0, Math.trunc(Number(countOf(source)) || 0));
-            pill.textContent = on ? label + ' · ' + count + ' ' + units[key] : label + ' · 未开启';
-            if (typeof source.summary === 'string' && source.summary) pill.title = source.summary;
-            pills.append(pill);
+            if (on) {
+              const pill = element('span', label + ' · ' + count + ' ' + units[key], 'wh-proactive-source wh-on');
+              pill.dataset.source = key;
+              pill.dataset.enabled = 'true';
+              if (typeof source.summary === 'string' && source.summary) pill.title = source.summary;
+              pills.append(pill);
+            } else {
+              const pill = button('', () => {
+                if (disposed || doc.hidden || page !== 'home') return;
+                navigate('center', 'features');
+              });
+              pill.className = 'wh-proactive-source wh-off wh-proactive-source-btn';
+              pill.dataset.source = key;
+              pill.dataset.enabled = 'false';
+              pill.append(element('span', label + ' · 未开启'), element('span', '按需开启 ↗', 'wh-proactive-source-cta'));
+              pill.title = (typeof source.summary === 'string' && source.summary ? source.summary + ' · ' : '') +
+                '按需前往运行中心 → 功能控制开启';
+              pills.append(pill);
+            }
           }
           const meta = element('p', '', 'wh-proactive-sources-meta');
           meta.textContent = '数据源已开启 ' + enabledSources + ' / ' + sourceSpecs.length;
@@ -13417,81 +13970,544 @@ window.__ModuleLoader__.load({
         return card;
       }
 
-      function cxModelConfigForm(callConsole, onSaved, initialPreset = 'deepseek') {
-        const wrap = element('div', '', 'wh-llm-form');
-        const presetLabel = element('label', '模型服务');
-        const presetSel = element('select');
-        for (const [val, text] of [['deepseek', 'DeepSeek 官方'], ['openai', 'OpenAI 兼容接口'], ['ollama', '本地 Ollama（免 Key）']]) {
-          const opt = element('option', text);
-          opt.value = val;
-          if (val === initialPreset) opt.selected = true;
-          presetSel.append(opt);
-        }
-        presetLabel.append(presetSel);
-        const urlLabel = element('label', '接口地址');
-        const urlInput = element('input');
-        urlInput.type = 'text';
-        urlInput.placeholder = 'https://api.deepseek.com';
-        urlLabel.append(urlInput);
-        const modelLabel = element('label', '默认模型');
-        const modelInput = element('input');
-        modelInput.type = 'text';
-        modelInput.placeholder = 'deepseek-chat';
-        modelLabel.append(modelInput);
-        const keyLabel = element('label', 'API Key（留空保留已存 Key）');
-        const keyInput = element('input');
-        keyInput.type = 'password';
-        keyInput.autocomplete = 'off';
-        keyInput.placeholder = 'sk-...';
-        keyLabel.append(keyInput);
-        const note = element('p', '', 'wh-note');
-        const applyPresetDefaults = () => {
-          const p = presetSel.value;
-          if (p === 'deepseek') {
-            urlInput.value = 'https://api.deepseek.com';
-            modelInput.value = 'deepseek-chat';
-            keyLabel.hidden = false;
-          } else if (p === 'openai') {
-            urlInput.value = 'https://api.openai.com';
-            modelInput.value = 'gpt-4o-mini';
-            keyLabel.hidden = false;
-          } else {
-            urlInput.value = 'http://127.0.0.1:11434';
-            modelInput.value = 'qwen2.5:7b';
-            keyLabel.hidden = true;
-            keyInput.value = '';
-          }
+      const MODEL_PRESETS = {
+        deepseek: { preset: 'deepseek', id: 'deepseek', label: 'DeepSeek 官方', baseUrl: 'https://api.deepseek.com', defaultModel: 'deepseek-chat', models: 'deepseek-chat, deepseek-reasoner' },
+        openai: { preset: 'openai', id: '', label: 'OpenAI 兼容 / 中转', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o-mini', models: '' },
+        ollama: { preset: 'ollama', id: 'ollama', label: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434', defaultModel: 'qwen2.5:7b', models: '' },
+      };
+      function modelPresetDraft(preset) {
+        const defaults = MODEL_PRESETS[preset] || MODEL_PRESETS.deepseek;
+        return { preset: defaults.preset, id: defaults.id, baseUrl: defaults.baseUrl, defaultModel: defaults.defaultModel,
+          models: defaults.models, key: '', showKey: false, clearKey: false, keySource: 'none' };
+      }
+      function providerPreset(provider) {
+        if (provider?.id === 'deepseek') return 'deepseek';
+        if (isOllamaProvider(provider)) return 'ollama';
+        return 'openai';
+      }
+
+      function cxModelsSettingsPanel({ initial = null, compact = false, onChanged = null } = {}) {
+        const root = element('section', '', 'wh-models-panel' + (compact ? ' wh-models-compact' : ' wh-panel'));
+        root.setAttribute('aria-label', '模型服务与默认模型');
+        let data = isServicesStatus(initial) ? initial : (isServicesStatus(servicesStatus) ? servicesStatus : null);
+        let loadToken = 0;
+        const view = {
+          loading: false, busy: false, error: '', notice: '', editor: '', deleteAsk: '',
+          addOpen: false, addPreset: 'deepseek', editDraft: null, addDraft: modelPresetDraft('deepseek'),
         };
-        presetSel.onchange = applyPresetDefaults;
-        applyPresetDefaults();
-        const saveBtn = button('保存并连接', async () => {
-          saveBtn.disabled = true;
-          note.textContent = '正在保存…';
-          try {
-            const payload = {
-              preset: presetSel.value,
-              baseUrl: urlInput.value.trim(),
-              defaultModel: modelInput.value.trim(),
-            };
-            const enteredKey = keyInput.value.trim();
-            if (presetSel.value !== 'ollama' && enteredKey) payload['api' + 'Key'] = enteredKey;
-            const res = await callConsole({ method: 'POST', path: '/api/services/llm/save', body: payload });
-            const json = res?.json || {};
-            if (res?.status < 400 && json.ok !== false) {
-              keyInput.value = '';
-              note.textContent = json.note || '已保存并即时生效';
-              if (typeof onSaved === 'function') onSaved(json);
-            } else {
-              note.textContent = '保存失败：' + (json.error || ('HTTP ' + (res?.status || 'err')));
-            }
-          } catch (err) {
-            note.textContent = '保存失败：' + (cxNotices[err?.code] || '无法连接本机服务');
-          } finally {
-            saveBtn.disabled = false;
+        const errorText = (json, value) => {
+          if (isObject(json) && (json.error || json.message)) return String(json.error || json.message);
+          return 'HTTP ' + (value?.status || 'err');
+        };
+        function updateFromSave(json) {
+          if (!isServicesStatus(data)) return;
+          const nextLlm = { ...(data.llm || {}) };
+          if (json.ready !== undefined) nextLlm.ready = json.ready === true;
+          if (Array.isArray(json.providers)) nextLlm.providers = json.providers;
+          if (isObject(json.active)) nextLlm.active = json.active;
+          data = { ...data, llm: nextLlm };
+        }
+        async function load(keepNotice = false) {
+          if (!canCallServices()) {
+            view.loading = false;
+            if (!data) view.error = '本机控制台未连接，暂时无法读取模型服务。';
+            paint();
+            return;
           }
-        });
-        wrap.append(presetLabel, urlLabel, modelLabel, keyLabel, saveBtn, note);
-        return wrap;
+          const token = ++loadToken;
+          view.loading = true;
+          view.error = '';
+          if (!keepNotice) view.notice = '';
+          paint();
+          try {
+            const value = await consoleCall({ method: 'GET', path: '/api/services/status' });
+            if (token !== loadToken) return;
+            const json = isObject(value?.json) ? value.json : null;
+            if (!httpOk(value) || !isServicesStatus(json)) throw Object.assign(new Error('bad-response'), { code: 'bad-response' });
+            data = json;
+            setServicesStatus(json);
+            view.loading = false;
+            view.error = '';
+            paint();
+          } catch (error) {
+            if (token !== loadToken) return;
+            view.loading = false;
+            const reason = cxNotices[error?.code] || '无法连接本机服务';
+            if (data) view.notice = '刷新失败：' + reason;
+            else view.error = '暂时无法读取模型服务：' + reason;
+            paint();
+          }
+        }
+        function field(labelText, input, hintText = '', wide = false) {
+          const wrap = element('div', '', 'wh-models-field' + (wide ? ' wh-models-field-wide' : ''));
+          const label = element('label', '', 'wh-models-field-label');
+          label.append(element('span', labelText), input);
+          wrap.append(label);
+          if (hintText) wrap.append(element('small', hintText, 'wh-models-hint'));
+          return wrap;
+        }
+        function textInput(value, placeholder, onInput, type = 'text') {
+          const input = element('input');
+          input.type = type;
+          input.value = value || '';
+          if (placeholder) input.placeholder = placeholder;
+          input.autocomplete = 'off';
+          input.oninput = event => { onInput(event.target.value); };
+          return input;
+        }
+        function keyField(draft, hint, clearable) {
+          const box = element('div', '', 'wh-models-field wh-models-field-wide');
+          box.append(element('span', 'API Key', 'wh-models-field-label'));
+          const row = element('div', '', 'wh-models-key-row');
+          const input = element('input');
+          input.type = draft.showKey ? 'text' : 'password';
+          input.setAttribute('aria-label', 'API Key');
+          input.value = draft.key || '';
+          input.autocomplete = 'off';
+          input.placeholder = draft.keySource === 'vault' ? '已保存在密钥库，留空保持不变' : '输入 API Key';
+          input.disabled = draft.clearKey === true;
+          input.oninput = () => { draft.key = input.value; };
+          const toggle = button(draft.showKey ? '隐藏' : '显示', () => {
+            draft.showKey = !draft.showKey;
+            input.type = draft.showKey ? 'text' : 'password';
+            toggle.textContent = draft.showKey ? '隐藏' : '显示';
+            toggle.setAttribute('aria-pressed', String(draft.showKey));
+            toggle.setAttribute('aria-label', draft.showKey ? '隐藏 API Key' : '显示 API Key');
+          });
+          toggle.className = 'wh-models-secondary wh-models-key-toggle';
+          toggle.setAttribute('aria-pressed', String(draft.showKey));
+          toggle.setAttribute('aria-label', draft.showKey ? '隐藏 API Key' : '显示 API Key');
+          row.append(input, toggle);
+          const note = element('small', hint || '', 'wh-models-hint');
+          if (clearable) {
+            const clear = button('清空 Key', () => {
+              draft.clearKey = !draft.clearKey;
+              input.disabled = draft.clearKey;
+              if (draft.clearKey) { draft.key = ''; input.value = ''; }
+              clear.setAttribute('aria-pressed', String(draft.clearKey));
+              note.textContent = draft.clearKey ? '保存后将清空已存密钥。' : (hint || '');
+            });
+            clear.className = 'wh-models-secondary wh-models-clear';
+            clear.setAttribute('aria-pressed', 'false');
+            row.append(clear);
+          }
+          box.append(row, note);
+          return { node: box, input };
+        }
+        function buildSavePayload(provider, draft) {
+          const payload = { preset: draft.preset };
+          if (provider.id !== draft.preset) payload.id = provider.id;
+          payload.baseUrl = String(draft.baseUrl || '').trim();
+          payload.defaultModel = String(draft.defaultModel || '').trim();
+          payload.models = parseModelList(draft.models);
+          if (draft.preset !== 'ollama') {
+            if (draft.clearKey) payload.clearKey = true;
+            else if (String(draft.key || '').trim()) payload['api' + 'Key'] = String(draft.key).trim();
+          }
+          return payload;
+        }
+        async function saveProvider(payload, { clearInput = null, keepAdd = false } = {}) {
+          if (view.busy) return false;
+          view.busy = true;
+          view.error = '';
+          view.notice = '正在保存模型服务…';
+          paint();
+          try {
+            const value = await consoleCall({ method: 'POST', path: '/api/services/llm/save', body: payload });
+            const json = isObject(value?.json) ? value.json : {};
+            if (!httpOk(value) || json.ok !== true) {
+              view.busy = false;
+              view.notice = '';
+              view.error = '保存失败：' + errorText(json, value);
+              paint();
+              return false;
+            }
+            if (clearInput) clearInput.value = '';
+            updateFromSave(json);
+            view.busy = false;
+            view.error = '';
+            view.notice = json.note || '模型服务已保存并即时生效';
+            if (keepAdd) {
+              view.addOpen = true;
+              if (view.addDraft) { view.addDraft.key = ''; view.addDraft.clearKey = false; view.addDraft.showKey = false; }
+            } else {
+              view.editor = '';
+              view.editDraft = null;
+              view.deleteAsk = '';
+              view.addOpen = false;
+              view.addDraft = modelPresetDraft(view.addPreset);
+            }
+            if (isServicesStatus(data)) setServicesStatus(data);
+            if (typeof onChanged === 'function') { try { onChanged(data); } catch { /* parent refresh is best effort. */ } }
+            paint();
+            return true;
+          } catch (error) {
+            view.busy = false;
+            view.notice = '';
+            view.error = '保存失败：' + (cxNotices[error?.code] || '无法连接本机服务');
+            paint();
+            return false;
+          }
+        }
+        async function deleteProvider(provider) {
+          if (view.busy) return;
+          const payload = { preset: providerPreset(provider), deleteProvider: true };
+          if (provider.id !== payload.preset) payload.id = provider.id;
+          view.busy = true;
+          view.error = '';
+          view.notice = '正在删除模型服务…';
+          paint();
+          try {
+            const value = await consoleCall({ method: 'POST', path: '/api/services/llm/save', body: payload });
+            const json = isObject(value?.json) ? value.json : {};
+            if (!httpOk(value) || json.ok !== true) {
+              view.busy = false;
+              view.notice = '';
+              view.error = '删除失败：' + errorText(json, value);
+              paint();
+              return;
+            }
+            updateFromSave(json);
+            view.busy = false;
+            view.error = '';
+            view.notice = json.note || ('已删除模型服务 ' + providerDisplayName(provider));
+            view.editor = '';
+            view.editDraft = null;
+            view.deleteAsk = '';
+            if (isServicesStatus(data)) setServicesStatus(data);
+            if (typeof onChanged === 'function') { try { onChanged(data); } catch { /* parent refresh is best effort. */ } }
+            paint();
+          } catch (error) {
+            view.busy = false;
+            view.notice = '';
+            view.error = '删除失败：' + (cxNotices[error?.code] || '无法连接本机服务');
+            paint();
+          }
+        }
+        async function selectDefault(body) {
+          if (view.busy) return;
+          if (!canCallServices()) {
+            view.error = '本机控制台未连接，暂时无法切换默认模型。';
+            paint();
+            return;
+          }
+          view.busy = true;
+          view.error = '';
+          view.notice = '正在切换默认模型…';
+          paint();
+          try {
+            const value = await consoleCall({ method: 'POST', path: '/api/services/llm/select', body });
+            const json = isObject(value?.json) ? value.json : {};
+            if (!httpOk(value) || json.ok !== true) {
+              view.busy = false;
+              view.notice = '';
+              view.error = '切换失败：' + errorText(json, value);
+              paint();
+              return;
+            }
+            const active = isObject(json.active) ? json.active : body;
+            if (isServicesStatus(data)) {
+              const next = { ...data, llm: { ...(data.llm || {}), active } };
+              if (active.source === 'dsh' && isObject(next.dsh)) {
+                next.dsh = { ...next.dsh, provider: String(active.provider || ''), model: String(active.model || ''),
+                  ...(STANDARD_EFFORTS.has(active.reasoningEffort) ? { reasoningEffort: active.reasoningEffort } : {}) };
+              }
+              data = next;
+              setServicesStatus(next);
+            }
+            view.busy = false;
+            view.error = '';
+            view.notice = json.note || '默认模型已切换并即时生效';
+            if (typeof onChanged === 'function') { try { onChanged(data); } catch { /* parent refresh is best effort. */ } }
+            paint();
+          } catch (error) {
+            view.busy = false;
+            view.notice = '';
+            view.error = '切换失败：' + (cxNotices[error?.code] || '无法连接本机服务');
+            paint();
+          }
+        }
+        function paintProviderEditor(provider, draft) {
+          const box = element('div', '', 'wh-models-editor');
+          const form = element('div', '', 'wh-models-form');
+          const idInput = textInput(draft.id, '', () => {}, 'text');
+          idInput.disabled = true;
+          form.append(field('提供方 ID', idInput, '编辑时保持原 ID 不变', true));
+          form.append(field('接口地址（Base URL）', textInput(draft.baseUrl, 'https://api.example.com/v1',
+            value => { draft.baseUrl = value; }, 'text'), '', true));
+          form.append(field('默认模型', textInput(draft.defaultModel, '例如 deepseek-chat',
+            value => { draft.defaultModel = value; }, 'text')));
+          form.append(field('可选模型列表（逗号分隔）', textInput(draft.models, '例如 deepseek-chat, deepseek-reasoner',
+            value => { draft.models = value; }, 'text'), '最多 32 个，可留空只使用默认模型。'));
+          let keyInput = null;
+          if (!isOllamaProvider(provider)) {
+            const keyBox = keyField(draft, provider.keySource === 'vault' ? '密钥已存入本机密钥库；留空保持不变。' : '密钥只保存在本机，不会回显明文。', true);
+            keyInput = keyBox.input;
+            form.append(keyBox.node);
+          } else {
+            form.append(element('p', '本地 Ollama 免 Key。', 'wh-models-hint wh-models-field-wide'));
+          }
+          const actions = element('div', '', 'wh-models-actions');
+          const save = button('保存模型服务', () => {
+            if (view.busy) return;
+            void saveProvider(buildSavePayload(provider, draft), { clearInput: keyInput });
+          });
+          save.className = 'wh-models-primary';
+          save.disabled = view.busy;
+          const cancel = button('取消', () => {
+            view.editor = '';
+            view.editDraft = null;
+            view.deleteAsk = '';
+            view.error = '';
+            paint();
+          });
+          cancel.className = 'wh-models-secondary';
+          actions.append(save, cancel);
+          const custom = !['deepseek', 'openai', 'ollama'].includes(provider.id);
+          if (custom) {
+            const remove = button('删除服务商', () => { view.deleteAsk = provider.id; paint(); });
+            remove.className = 'wh-models-danger';
+            remove.disabled = view.busy;
+            actions.append(remove);
+          }
+          box.append(form, actions);
+          if (custom && view.deleteAsk === provider.id) {
+            const confirm = element('div', '', 'wh-models-delete');
+            confirm.append(element('p', '删除“' + providerDisplayName(provider) + '”将移除服务商配置与已存密钥，且无法恢复。', 'wh-models-danger-note'));
+            const confirmActions = element('div', '', 'wh-models-actions');
+            const yes = button('确认删除', () => { if (!view.busy) void deleteProvider(provider); });
+            yes.className = 'wh-models-danger';
+            yes.disabled = view.busy;
+            const no = button('取消', () => { view.deleteAsk = ''; paint(); });
+            no.className = 'wh-models-secondary';
+            confirmActions.append(yes, no);
+            confirm.append(confirmActions);
+            box.append(confirm);
+          }
+          return box;
+        }
+        function paintAddCard() {
+          const draft = view.addDraft;
+          const box = element('div', '', 'wh-model-card wh-model-card-open wh-models-add');
+          const head = element('div', '', 'wh-model-card-head');
+          head.append(element('strong', '添加 / 配置模型服务', 'wh-models-card-name'));
+          const collapse = button('收起', () => { view.addOpen = false; view.error = ''; paint(); });
+          collapse.className = 'wh-models-secondary';
+          head.append(collapse);
+          box.append(head);
+          const tabs = element('div', '', 'wh-models-presets');
+          tabs.setAttribute('role', 'tablist');
+          tabs.setAttribute('aria-label', '模型服务类型');
+          for (const [preset, label] of [['deepseek', 'DeepSeek 官方'], ['openai', 'OpenAI 兼容 / 中转'], ['ollama', '本地 Ollama']]) {
+            const tab = button(label, () => {
+              if (view.busy || view.addPreset === preset) return;
+              view.addPreset = preset;
+              view.addDraft = modelPresetDraft(preset);
+              view.error = '';
+              paint();
+            });
+            tab.className = 'wh-models-preset';
+            tab.setAttribute('aria-pressed', String(view.addPreset === preset));
+            tabs.append(tab);
+          }
+          box.append(tabs);
+          const form = element('div', '', 'wh-models-form');
+          const presetDefaults = MODEL_PRESETS[view.addPreset] || MODEL_PRESETS.deepseek;
+          const idHint = view.addPreset === 'openai'
+            ? '留空使用预设 ID openai；自定义仅用小写字母、数字、-、_。'
+            : '留空使用预设 ID ' + presetDefaults.id + '。';
+          form.append(field('提供方 ID（自定义可选）',
+            textInput(draft.id, view.addPreset === 'openai' ? '自定义可选，如 openrouter' : presetDefaults.id,
+              value => { draft.id = value; }, 'text'), idHint));
+          form.append(field('接口地址（Base URL）',
+            textInput(draft.baseUrl, presetDefaults.baseUrl, value => { draft.baseUrl = value; }, 'text'), '', true));
+          form.append(field('默认模型',
+            textInput(draft.defaultModel, presetDefaults.defaultModel, value => { draft.defaultModel = value; }, 'text')));
+          form.append(field('可选模型列表（逗号分隔）',
+            textInput(draft.models, '例如 deepseek-chat, deepseek-reasoner', value => { draft.models = value; }, 'text'),
+            '最多 32 个，可留空。', true));
+          let keyInput = null;
+          if (view.addPreset !== 'ollama') {
+            const keyBox = keyField(draft, '保存后只写入本机密钥库，输入框会立即清空。', false);
+            keyInput = keyBox.input;
+            form.append(keyBox.node);
+          } else form.append(element('p', '本地 Ollama 免 Key。', 'wh-models-hint wh-models-field-wide'));
+          const actions = element('div', '', 'wh-models-actions');
+          const save = button('保存并连接', () => {
+            if (view.busy) return;
+            const payload = { preset: view.addPreset };
+            const custom = String(draft.id || '').trim();
+            if (custom) payload.id = custom;
+            payload.baseUrl = String(draft.baseUrl || '').trim();
+            payload.defaultModel = String(draft.defaultModel || '').trim();
+            const models = parseModelList(draft.models);
+            if (models.length) payload.models = models;
+            if (view.addPreset !== 'ollama') {
+              const val = String(draft.key || '').trim();
+              if (val) payload['api' + 'Key'] = val;
+            }
+            void saveProvider(payload, { clearInput: keyInput, keepAdd: true });
+          });
+          save.className = 'wh-models-primary';
+          save.disabled = view.busy;
+          const cancel = button('取消', () => {
+            view.addOpen = false;
+            view.error = '';
+            view.addDraft = modelPresetDraft(view.addPreset);
+            paint();
+          });
+          cancel.className = 'wh-models-secondary';
+          actions.append(save, cancel);
+          box.append(form, actions);
+          return box;
+        }
+        function paint() {
+          root.replaceChildren();
+          const head = element('div', '', 'wh-models-head');
+          head.append(element(compact ? 'h4' : 'h3', '模型服务与默认模型', 'wh-models-title'));
+          const refreshBtn = button('刷新模型', () => { if (!view.busy && !view.loading) void load(); });
+          refreshBtn.className = 'wh-models-refresh';
+          refreshBtn.disabled = view.loading || view.busy;
+          head.append(refreshBtn);
+          root.append(head);
+          if (!compact) root.append(element('p', '选择默认模型与思考强度，或配置 DeepSeek、OpenAI 兼容和本地 Ollama 服务。密钥只保存在本机，不会回显。', 'wh-models-intro'));
+          if (view.loading && !data) {
+            root.append(element('p', '正在读取模型服务状态…', 'wh-models-note'));
+            return;
+          }
+          if (!data) {
+            root.append(element('p', view.error || '暂时无法读取模型服务。', 'wh-models-note wh-models-error'));
+            return;
+          }
+          if (view.loading) root.append(element('p', '正在刷新模型服务…', 'wh-models-note'));
+          if (view.error) root.append(element('p', view.error, 'wh-models-note wh-models-error'));
+          if (view.notice) root.append(element('p', view.notice, 'wh-models-note wh-models-notice'));
+
+          const active = activeSelection(data);
+          const dsh = isObject(data.dsh) ? data.dsh : {};
+          const dshReady = dsh.ready === true;
+          const summary = element('div', '', 'wh-models-summary');
+          const summaryInfo = element('div', '', 'wh-models-summary-info');
+          const activeModel = modelDisplayName(data, active) || '暂无模型';
+          let activeEffort = active.reasoningEffort;
+          if (!activeEffort && active.source === 'dsh') {
+            activeEffort = catalogModel(data, active.provider, active.model)?.reasoning?.defaultEffort || '';
+          }
+          const effortLabel = effortDisplayName(data, active, activeEffort) || '—';
+          summaryInfo.append(element('small', '当前默认模型', 'wh-models-summary-label'),
+            element('strong', activeSourceLabel(active) + ' · ' + activeModel, 'wh-models-summary-model'),
+            element('span', '思考强度 ' + effortLabel, 'wh-models-summary-effort'));
+          const follow = button('恢复跟随 DSH 默认', () => {
+            const defaults = isObject(data.llm?.dshDefault) ? data.llm.dshDefault : {};
+            const body = { source: 'dsh', provider: String(defaults.provider || dsh.provider || ''),
+              model: String(defaults.model || dsh.model || '') };
+            const effort = defaults.reasoningEffort || dsh.reasoningEffort;
+            if (STANDARD_EFFORTS.has(effort)) body.reasoningEffort = effort;
+            void selectDefault(body);
+          });
+          follow.className = 'wh-models-secondary';
+          follow.disabled = !dshReady || view.busy;
+          summary.append(summaryInfo, follow);
+          root.append(summary);
+
+          const cards = element('div', '', 'wh-models-cards');
+          cards.setAttribute('role', 'list');
+          const dshCard = element('article', '', 'wh-model-card wh-model-card-dsh' + (active.source === 'dsh' ? ' wh-models-card-active' : ''));
+          dshCard.setAttribute('role', 'listitem');
+          const dshHead = element('div', '', 'wh-model-card-head');
+          const dshIdentity = element('div', '', 'wh-models-card-identity');
+          dshIdentity.append(element('span', '', 'wh-models-dot ' + (dshReady ? 'wh-models-dot-on' : 'wh-models-dot-off')),
+            element('strong', 'DSH 托管', 'wh-models-card-name'), element('span', '托管', 'wh-models-tag'),
+            element('span', dshReady ? '已就绪' : '未连接', 'wh-models-state ' + (dshReady ? 'wh-models-state-on' : 'wh-models-state-off')));
+          const dshActions = element('div', '', 'wh-models-card-actions');
+          const dshSelect = button('设为默认', () => {
+            const defaults = isObject(data.llm?.dshDefault) ? data.llm.dshDefault : {};
+            const body = { source: 'dsh', provider: String(defaults.provider || dsh.provider || ''),
+              model: String(defaults.model || dsh.model || '') };
+            const effort = defaults.reasoningEffort || dsh.reasoningEffort;
+            if (STANDARD_EFFORTS.has(effort)) body.reasoningEffort = effort;
+            void selectDefault(body);
+          });
+          dshSelect.className = 'wh-models-primary';
+          dshSelect.disabled = !dshReady || view.busy;
+          dshActions.append(dshSelect);
+          dshHead.append(dshIdentity, dshActions);
+          const dshIdentityActive = { source: 'dsh', provider: String(dsh.provider || ''), model: String(dsh.model || '') };
+          const dshModel = modelDisplayName(data, dshIdentityActive) || friendlyModelName(dsh.model) || '—';
+          const dshEffort = effortDisplayName(data, dshIdentityActive, dsh.reasoningEffort) || '默认';
+          const dshSource = dsh.catalogSource === 'dsh' ? ' · 目录来自 DSH' : dsh.catalogSource === 'fallback' ? ' · 内置回退目录' : '';
+          dshCard.append(dshHead, element('p', String(dsh.provider || '—') + ' / ' + dshModel + ' · 思考强度 ' + dshEffort + dshSource, 'wh-models-card-meta'));
+          cards.append(dshCard);
+
+          for (const provider of providersOf(data)) {
+            const open = view.editor === provider.id;
+            const card = element('article', '', 'wh-model-card' + (open ? ' wh-model-card-open' : '') + (provider.configured ? '' : ' wh-model-card-off'));
+            card.setAttribute('role', 'listitem');
+            const head = element('div', '', 'wh-model-card-head');
+            const identity = element('div', '', 'wh-models-card-identity');
+            identity.append(element('span', '', 'wh-models-dot ' + (provider.configured ? 'wh-models-dot-on' : 'wh-models-dot-off')),
+              element('strong', providerDisplayName(provider), 'wh-models-card-name'));
+            if (provider.id !== providerDisplayName(provider)) identity.append(element('small', provider.id, 'wh-models-card-id'));
+            identity.append(element('span', protocolLabel(provider), 'wh-models-tag'),
+              element('span', provider.configured ? '已配置' : '未配置', 'wh-models-state ' + (provider.configured ? 'wh-models-state-on' : 'wh-models-state-off')),
+              element('span', keySourceLabel(provider), 'wh-models-keyhint'));
+            const actions = element('div', '', 'wh-models-card-actions');
+            const models = providerModels(provider);
+            const select = button('设为默认', () => {
+              const model = provider.defaultModel || models[0]?.id || '';
+              if (!model) { view.error = '请先为这个服务配置默认模型。'; paint(); return; }
+              void selectDefault({ source: 'provider', provider: provider.id, model });
+            });
+            select.className = 'wh-models-primary';
+            select.disabled = !provider.configured || !(provider.defaultModel || models.length) || view.busy;
+            const edit = button('编辑', () => {
+              if (view.editor === provider.id) {
+                view.editor = '';
+                view.editDraft = null;
+                view.deleteAsk = '';
+                paint();
+                return;
+              }
+              view.addOpen = false;
+              view.deleteAsk = '';
+              view.editor = provider.id;
+              view.editDraft = {
+                preset: providerPreset(provider), id: provider.id, baseUrl: String(provider.baseUrl || ''),
+                defaultModel: String(provider.defaultModel || ''), models: models.map(item => item.id).join(', '),
+                key: '', showKey: false, clearKey: false, keySource: provider.keySource || 'none',
+              };
+              paint();
+            });
+            edit.className = 'wh-models-secondary';
+            edit.setAttribute('aria-expanded', String(open));
+            actions.append(select, edit);
+            head.append(identity, actions);
+            const meta = '默认模型 ' + (provider.defaultModel || '未填写') + ' · ' + (provider.baseUrl || '未填写接口地址') +
+              ' · 可选模型 ' + models.length + ' 个';
+            card.append(head, element('p', meta, 'wh-models-card-meta'));
+            if (open && view.editDraft) card.append(paintProviderEditor(provider, view.editDraft));
+            cards.append(card);
+          }
+          root.append(cards);
+          if (view.addOpen) root.append(paintAddCard());
+          else {
+            const add = button('+ 添加 / 配置模型服务', () => {
+              view.addOpen = true;
+              view.editor = '';
+              view.editDraft = null;
+              view.deleteAsk = '';
+              view.error = '';
+              view.addDraft = modelPresetDraft(view.addPreset);
+              paint();
+            });
+            add.className = 'wh-models-addbtn';
+            add.disabled = view.busy;
+            root.append(add);
+          }
+        }
+        if (!data && canCallServices()) void load();
+        else paint();
+        return root;
       }
 
       async function cxViewOverview({ get, act, select, refresh }) {
@@ -13504,8 +14520,9 @@ window.__ModuleLoader__.load({
         const out = [];
         if (svc && svc.ok !== false && svc.bridge) {
           const svcPanel = cxPanel('一体化服务与网关', svc.bridge.engine === 'full' ? '全功能引擎' : '轻量模式');
-          const snowState = svc.snowluma?.connected ? '已连接' : svc.snowluma?.managed ? '托管启动中' : svc.snowluma?.launcherExists ? '未启动' : '未配置路径';
-          const snowTone = svc.snowluma?.connected ? 'ok' : svc.snowluma?.launcherExists ? 'warn' : '';
+          const snow = isObject(svc.snowluma) ? svc.snowluma : {};
+          const snowState = snow.connected ? '已连接' : snow.managed ? '托管启动中' : snow.launcherExists ? '按需待机' : '未配置路径';
+          const snowTone = snow.connected ? 'ok' : snow.managed ? 'warn' : '';
           const llmReady = Boolean(svc.llm?.ready);
           svcPanel.append(cxTiles([
             ['核心引擎', svc.bridge.engine === 'full' ? '全功能' : '轻量', 'PID ' + svc.bridge.pid + ' · :' + svc.bridge.port + (svc.bridge.storageReady ? ' · SQLite' : ''), svc.bridge.storageReady ? 'ok' : 'warn'],
@@ -13521,9 +14538,9 @@ window.__ModuleLoader__.load({
             snowBtns.append(button('停止托管 SnowLuma', () => cxConfirm('停止托管 SnowLuma', '确认停止由本应用启动的 SnowLuma 进程？', () => act('停止 SnowLuma', 'POST', '/api/services/snowluma/stop', {}))));
           }
           svcPanel.append(snowBtns);
-          const llmDet = element('details', '', 'wh-card');
-          llmDet.append(element('summary', '配置对话模型（DeepSeek / OpenAI / 本地 Ollama）'));
-          llmDet.append(cxModelConfigForm(consoleCall, () => { if (typeof refresh === 'function') void refresh(); }));
+          svcPanel.append(cxModelsSettingsPanel({ initial: svc, compact: true, onChanged: () => {
+            if (typeof refresh === 'function' && page === 'center') void refresh();
+          } }));
           const snowDet = element('details', '', 'wh-card');
           snowDet.append(element('summary', '配置 SnowLuma 启动路径（launcher.bat）'));
           const snowPathField = cxField({ label: 'launcher.bat 完整路径', type: 'text', value: '' });
@@ -13536,7 +14553,7 @@ window.__ModuleLoader__.load({
             if (lp) payload.launcherPath = lp;
             void act('保存 SnowLuma 配置', 'POST', '/api/services/snowluma/config', payload);
           }));
-          svcPanel.append(llmDet, snowDet);
+          svcPanel.append(snowDet);
           out.push(svcPanel);
         }
         const modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
@@ -14936,7 +15953,7 @@ window.__ModuleLoader__.load({
         reference: ctx => cxViewReference(ctx),
       };
 
-      function createCenterPage() {
+      function createCenterPage(initialView = '') {
         const host = element('div', '', 'wh-center');
         const tabs = element('div', '', 'wh-chips');
         const statusLine = element('p', '', 'wh-note wh-live-status');
@@ -14947,7 +15964,8 @@ window.__ModuleLoader__.load({
         host.append(tabs, head, body);
         const ui = { open: new Set(), dossierKey: '', slang: { status: 'candidate', query: '' }, usage: { hours: 24, metric: 'cost' } };
         const chips = new Map();
-        let controller = null, timer = null, stopped = false, busy = false, view = 'overview';
+        let controller = null, timer = null, stopped = false, busy = false;
+        let view = Object.hasOwn(cxCenterRenderers, initialView) ? initialView : 'overview';
         const alive = () => !stopped && !disposed && host.isConnected !== false;
         const polled = new Set(['overview', 'usage', 'sessions', 'slang']);
         async function get(path) {
@@ -19870,6 +20888,66 @@ window.__ModuleLoader__.load({
         return [panel, theatre];
       }
 
+      function scheduleStandaloneAutoConnect() {
+        if (api.standalone !== true || disposed || doc.hidden || current.state !== 'snapshot') return;
+        const snapshot = current;
+        const atPage = page;
+        const steps = [];
+        const add = (key, ready, run) => {
+          if (standaloneAutoTried.has(key)) return;
+          steps.push({ key, ready, run });
+        };
+        const onPage = () => !disposed && !doc.hidden && page === atPage && current.state === 'snapshot';
+        const taskReady = () => onPage() && current.taskAccess === true && !current.historyAccess;
+        const appReady = () => onPage() && current.appAccess === true;
+        if (atPage === 'tasks' && snapshot.taskAccess === true && !snapshot.historyAccess &&
+            !taskView && !taskCall && (!tasks || tasks.state === 'idle')) {
+          add('tasks', () => taskReady() && !taskCall && !taskView && (!tasks || tasks.state === 'idle'),
+            () => taskRequest({ op: 'connect' }));
+        }
+        if (atPage === 'apps' && snapshot.appAccess === true &&
+            !appView && !taskCall && (!tasks || tasks.state === 'idle')) {
+          add('apps', () => appReady() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
+            () => taskRequest({ op: 'appConnect' }));
+        }
+        if (atPage === 'mail' && snapshot.taskAccess === true && !snapshot.historyAccess &&
+            !mailView && !mailCall && (!mailFrame || mailFrame.state === 'idle')) {
+          add('mail', () => taskReady() && !mailCall && !mailView && (!mailFrame || mailFrame.state === 'idle'),
+            () => askMail('mailConnect'));
+        }
+        if (atPage === 'memory' && snapshot.taskAccess === true && !snapshot.historyAccess) {
+          if (!memoryView && !memoryCall && (!memoryFrame || memoryFrame.state === 'idle')) {
+            add('memory:memory', () => taskReady() && !memoryCall && !memoryView && (!memoryFrame || memoryFrame.state === 'idle'),
+              () => askMemory('memoryConnect'));
+          }
+          if (!preferenceView && !preferenceCall && (!preferenceFrame || preferenceFrame.state === 'idle')) {
+            add('memory:preference', () => taskReady() && !preferenceCall && !preferenceView &&
+              (!preferenceFrame || preferenceFrame.state === 'idle'), () => askPreference('preferenceConnect'));
+          }
+          if (!readingView && !taskCall && (!tasks || tasks.state === 'idle')) {
+            add('memory:reading', () => taskReady() && !taskCall && !readingView && (!tasks || tasks.state === 'idle'),
+              () => taskRequest({ op: 'readingConnect' }));
+          }
+        }
+        if (atPage === 'social' && snapshot.taskAccess === true && !snapshot.historyAccess &&
+            !companionEditor.connected && !companionEditor.active) {
+          add('social:companion', () => taskReady() && !companionEditor.connected && !companionEditor.active,
+            () => companionEditor.autoConnect());
+        }
+        if (!steps.length) return;
+        standaloneAutoChain = standaloneAutoChain.then(async () => {
+          for (const step of steps) {
+            if (standaloneAutoTried.has(step.key) || !step.ready()) continue;
+            let pending;
+            try { pending = step.run(); }
+            catch { standaloneAutoTried.add(step.key); continue; }
+            if (pending === false) continue;
+            standaloneAutoTried.add(step.key);
+            try { await Promise.resolve(pending); } catch { /* A failed auto-connect stays marked and never retries. */ }
+          }
+        }).catch(() => {});
+      }
+
       function render(passive = false, pulse) {
         if (!desktop) stopFollowing?.();
         scheduleProbe();
@@ -19907,7 +20985,9 @@ window.__ModuleLoader__.load({
                 : (notices[current.state] || notices.failed), 'wh-initial'));
               return;
             }
-            cxPage = page === 'live' ? createLivePage() : createCenterPage();
+            const initialView = page === 'center' ? centerEntry : '';
+            centerEntry = '';
+            cxPage = page === 'live' ? createLivePage() : createCenterPage(initialView);
           }
           content.append(cxPage.panel);
           cxPage.start();
@@ -19997,7 +21077,10 @@ window.__ModuleLoader__.load({
           } else drawUnavailable(status.textContent);
           return;
         }
-        if (page === 'system') drawNotificationSettings();
+        if (page === 'system') {
+          content.append(cxModelsSettingsPanel({ initial: servicesStatus }));
+          drawNotificationSettings();
+        }
         const brief = page === 'home' || page === 'calendar' ? todayBrief() : null;
         if (page === 'home') {
           if (brief) drawBrief(brief);
@@ -20094,6 +21177,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (page === 'home') drawProactiveBrief();
+        scheduleStandaloneAutoConnect();
         if (page !== 'system') return;
         if (!permitted) {
           content.append(element('p', api.local ? '未核对本机控制台端口，已隐藏快捷入口。' : '远程工作台不提供本机控制台入口。'));
@@ -20429,6 +21513,7 @@ window.__ModuleLoader__.load({
         panelWindow?.removeEventListener?.('offline', connectionLost);
         unsubscribe?.();
         dismissOnboarding?.();
+        servicesWatchers.clear();
         releasePrivateViews();
         pending?.abort();
         clearTimeout(timer);
@@ -22541,6 +23626,124 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-desk-audio-close{min-height:34px;padding:5px 10px;border-radius:9px;font-size:13px;background:transparent;color:var(--wh-muted)}
       .wh-workspace .wh-desk-audio-close:hover{background:var(--wh-soft);color:var(--wh-text)}
       .wh-workspace .wh-desk-speak-note{margin:8px 0 0;padding:6px 10px;border-radius:9px;background:var(--wh-soft);color:var(--wh-muted);font-size:13px;line-height:1.55}
+      /* 跨源简报：未开启数据源可点击前往功能控制 */
+      .wh-workspace .wh-proactive-source-btn{appearance:none;border:1px dashed var(--wh-line);cursor:pointer;font-family:inherit;gap:6px;min-height:30px;color:var(--wh-muted);background:var(--wh-soft)}
+      .wh-workspace .wh-proactive-source-btn:hover{background:var(--wh-paper);color:var(--wh-accent);border-color:color-mix(in srgb,var(--wh-accent) 40%,var(--wh-line))}
+      .wh-workspace .wh-proactive-source-cta{font-size:11px;font-weight:500;color:var(--wh-accent);white-space:nowrap}
+      /* 对话输入框 DSH 同款模型选择器 */
+      .wh-workspace .wh-dialog .wh-model-picker{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%}
+      .wh-workspace .wh-dialog .wh-model-trigger{min-width:0;max-width:min(340px,100%)}
+      .wh-workspace .wh-model-trigger-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .wh-workspace .wh-model-trigger-effort{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wh-muted);font-size:12px;font-weight:400}
+      .wh-workspace .wh-model-menu{box-sizing:border-box;position:absolute;left:0;bottom:calc(100% + 8px);z-index:12;display:flex;flex-direction:column;width:min(324px,calc(100cqi - 24px));min-width:min(240px,calc(100cqi - 24px));max-height:min(390px,62dvh);padding:6px;border:1px solid var(--wh-line);border-radius:16px;background:var(--wh-paper);color:var(--wh-text);box-shadow:var(--wh-float);overflow:hidden;font-size:13px;line-height:1.45}
+      .wh-workspace .wh-model-menu:focus-visible{outline:none}
+      .wh-workspace .wh-model-menu-note{margin:2px 4px 6px;padding:6px 8px;border-radius:9px;background:var(--wh-soft);color:var(--wh-attention);font-size:12px;line-height:1.5}
+      .wh-workspace .wh-model-pane-head{display:flex;align-items:center;padding:2px 2px 6px;border-bottom:1px solid var(--wh-hairline);margin-bottom:4px;flex:none}
+      .wh-workspace .wh-model-back{display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:4px 8px;border:0;border-radius:9px;background:transparent;color:var(--wh-muted);font:inherit;font-size:12px;font-weight:550;cursor:pointer}
+      .wh-workspace .wh-model-back:hover{background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-model-cell{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:7px 9px;border:0;border-radius:10px;background:transparent;color:var(--wh-text);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+      .wh-workspace .wh-model-cell:hover,.wh-workspace .wh-model-cell:focus-visible{background:var(--wh-soft)}
+      .wh-workspace .wh-model-cell-label{flex:none;color:var(--wh-text);white-space:nowrap}
+      .wh-workspace .wh-model-cell-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--wh-muted);font-size:12px}
+      .wh-workspace .wh-model-cell-arrow{flex:none;color:var(--wh-muted);font-size:16px;line-height:1}
+      .wh-workspace .wh-model-switch-track{position:relative;flex:none;width:30px;height:18px;border-radius:999px;background:var(--wh-line);transition:background-color .14s}
+      .wh-workspace .wh-model-switch-track.wh-on{background:var(--wh-accent)}
+      .wh-workspace .wh-model-switch-thumb{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--wh-paper);box-shadow:0 1px 2px #0002;transition:transform .14s}
+      .wh-workspace .wh-model-switch-track.wh-on .wh-model-switch-thumb{transform:translateX(12px);background:#fff}
+      .wh-workspace .wh-model-manage{margin-top:4px;padding:9px 10px 7px;border:0;border-top:1px solid var(--wh-hairline);border-radius:0 0 10px 10px;background:transparent;color:var(--wh-accent);font:inherit;font-size:12px;font-weight:550;text-align:left;cursor:pointer;flex:none}
+      .wh-workspace .wh-model-manage:hover{background:var(--wh-soft)}
+      .wh-workspace .wh-model-search{flex:none;padding:2px 2px 6px}
+      .wh-workspace .wh-model-search input{box-sizing:border-box;width:100%;height:34px;padding:6px 10px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:12px;outline:none}
+      .wh-workspace .wh-model-search input:focus{border-color:var(--wh-accent)}
+      .wh-workspace .wh-model-list{min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px;padding:1px 0 2px;scrollbar-width:thin}
+      .wh-workspace .wh-model-group{display:flex;flex-direction:column;gap:1px}
+      .wh-workspace .wh-model-group+.wh-model-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--wh-hairline)}
+      .wh-workspace .wh-model-group-label{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:4px 8px 2px;color:var(--wh-muted);font-size:11px;font-weight:600;letter-spacing:.02em}
+      .wh-workspace .wh-model-group-label span:last-child{font-weight:400;opacity:.8}
+      .wh-workspace .wh-model-option{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 9px;border:0;border-radius:9px;background:transparent;color:var(--wh-text);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+      .wh-workspace .wh-model-option:hover:not(:disabled),.wh-workspace .wh-model-option:focus-visible{background:var(--wh-soft)}
+      .wh-workspace .wh-model-option:disabled{opacity:.5;cursor:default}
+      .wh-workspace .wh-model-option.wh-selected{color:var(--wh-accent);font-weight:600}
+      .wh-workspace .wh-model-option-copy{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;gap:1px}
+      .wh-workspace .wh-model-option-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .wh-workspace .wh-model-option-id{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wh-muted);font-size:11px;font-weight:400;line-height:1.4}
+      .wh-workspace .wh-model-check{flex:0 0 16px;text-align:center;color:var(--wh-accent);font-size:13px;font-weight:700}
+      .wh-workspace .wh-model-empty{margin:0;padding:12px 8px;color:var(--wh-muted);font-size:12px;line-height:1.55;text-align:center}
+      @container(max-width:420px),(max-height:610px){
+        .wh-workspace .wh-model-menu{max-height:min(330px,52dvh)}
+      }
+      /* 模型服务与默认模型设置 */
+      .wh-workspace .wh-models-panel{display:flex;flex-direction:column;gap:12px;box-sizing:border-box;min-width:0;color:var(--wh-text);font-size:13px;line-height:1.55}
+      .wh-workspace .wh-models-compact{margin-top:12px;padding:12px 14px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-fog);max-width:100%}
+      .wh-workspace .wh-models-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-models-panel .wh-models-title{margin:0;margin-inline-end:auto;font-size:16px;font-weight:600;line-height:1.4;color:var(--wh-text)}
+      .wh-workspace .wh-models-panel.wh-models-compact .wh-models-title{font-size:14px}
+      .wh-workspace .wh-models-intro{margin:0;color:var(--wh-muted);font-size:13px;line-height:1.65}
+      .wh-workspace .wh-models-note{margin:0;color:var(--wh-muted);font-size:12px;line-height:1.55}
+      .wh-workspace .wh-models-error{color:var(--wh-attention)}
+      .wh-workspace .wh-models-notice{color:var(--wh-accent)}
+      .wh-workspace .wh-models-summary{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--wh-accent) 24%,var(--wh-line));border-radius:14px;background:var(--wh-soft)}
+      .wh-workspace .wh-models-summary-info{display:flex;flex:1 1 190px;flex-direction:column;min-width:0;gap:2px}
+      .wh-workspace .wh-models-summary-label{color:var(--wh-muted);font-size:11px;font-weight:600;letter-spacing:.02em}
+      .wh-workspace .wh-models-summary-model{overflow-wrap:anywhere;font-size:15px;font-weight:600;color:var(--wh-text)}
+      .wh-workspace .wh-models-summary-effort{color:var(--wh-muted);font-size:12px}
+      .wh-workspace .wh-models-cards{display:flex;flex-direction:column;gap:10px}
+      .wh-workspace .wh-model-card{display:flex;flex-direction:column;gap:8px;min-width:0;box-sizing:border-box;padding:12px 14px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-paper);transition:border-color .14s,background-color .14s}
+      .wh-workspace .wh-model-card.wh-model-card-open{background:var(--wh-fog);border-color:color-mix(in srgb,var(--wh-accent) 42%,var(--wh-line))}
+      .wh-workspace .wh-model-card.wh-models-card-active{box-shadow:inset 3px 0 var(--wh-accent)}
+      .wh-workspace .wh-model-card-off{opacity:.92}
+      .wh-workspace .wh-model-card-head{display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px 10px;min-width:0}
+      .wh-workspace .wh-models-card-identity{display:flex;align-items:center;flex-wrap:wrap;flex:1 1 200px;gap:6px 8px;min-width:0}
+      .wh-workspace .wh-models-card-name{font-size:14px;font-weight:600;color:var(--wh-text);overflow-wrap:anywhere}
+      .wh-workspace .wh-models-card-id{color:var(--wh-muted);font-size:11px;font-family:ui-monospace,Consolas,monospace}
+      .wh-workspace .wh-models-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--wh-muted)}
+      .wh-workspace .wh-models-dot-on{background:#2f9e6e}
+      .wh-workspace .wh-models-dot-off{background:#9aa0a6}
+      .wh-workspace .wh-models-state{font-size:12px;font-weight:550;color:var(--wh-muted)}
+      .wh-workspace .wh-models-state-on{color:color-mix(in srgb,#23815a 85%,currentColor)}
+      .wh-workspace .wh-models-tag{flex:none;padding:1px 7px;border:1px solid var(--wh-line);border-radius:999px;color:var(--wh-muted);font-size:11px;line-height:1.6;white-space:nowrap}
+      .wh-workspace .wh-models-keyhint{color:var(--wh-muted);font-size:11px;white-space:nowrap}
+      .wh-workspace .wh-models-card-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-inline-start:auto}
+      .wh-workspace .wh-models-card-meta{margin:0;color:var(--wh-muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+      .wh-workspace .wh-models-primary,.wh-workspace .wh-models-secondary,.wh-workspace .wh-models-danger,.wh-workspace .wh-models-addbtn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:34px;padding:5px 11px;border:1px solid var(--wh-line);border-radius:9px;background:transparent;color:var(--wh-text);font:inherit;font-size:12px;line-height:1.4;font-weight:550;cursor:pointer;white-space:nowrap}
+      .wh-workspace .wh-models-primary{background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action)}
+      .wh-workspace .wh-models-primary:hover:not(:disabled){background:var(--wh-accent);border-color:var(--wh-accent)}
+      .wh-workspace .wh-models-secondary:hover:not(:disabled),.wh-workspace .wh-models-addbtn:hover:not(:disabled){background:var(--wh-soft)}
+      .wh-workspace .wh-models-danger{color:var(--wh-attention);border-color:color-mix(in srgb,var(--wh-attention) 32%,var(--wh-line))}
+      .wh-workspace .wh-models-danger:hover:not(:disabled){background:color-mix(in srgb,var(--wh-attention) 9%,transparent)}
+      .wh-workspace .wh-models-addbtn{width:100%;min-height:42px;border-style:dashed;color:var(--wh-accent);background:transparent}
+      .wh-workspace .wh-models-refresh{min-height:32px;padding:4px 10px;border:1px solid var(--wh-line);border-radius:9px;background:transparent;color:var(--wh-muted);font-size:12px}
+      .wh-workspace .wh-models-refresh:hover:not(:disabled){background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace :is(.wh-models-primary,.wh-models-secondary,.wh-models-danger,.wh-models-addbtn,.wh-models-refresh,.wh-models-preset,.wh-models-key-toggle,.wh-models-clear):disabled{opacity:.48;cursor:default}
+      .wh-workspace .wh-models-editor{display:flex;flex-direction:column;gap:12px;margin-top:2px;padding-top:12px;border-top:1px solid var(--wh-hairline)}
+      .wh-workspace .wh-models-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+      .wh-workspace .wh-models-field{display:flex;flex-direction:column;gap:5px;min-width:0;color:var(--wh-muted);font-size:12px;line-height:1.45}
+      .wh-workspace .wh-models-field-wide{grid-column:1/-1}
+      .wh-workspace .wh-models-field-label{font-weight:550;color:var(--wh-muted)}
+      .wh-workspace label.wh-models-field-label{display:flex;flex-direction:column;gap:5px;min-width:0}
+      .wh-workspace .wh-models-field input{box-sizing:border-box;width:100%;min-width:0;height:36px;padding:6px 10px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-paper);color:var(--wh-text);font:inherit;font-size:13px;outline:none}
+      .wh-workspace .wh-models-field input:focus{border-color:var(--wh-accent)}
+      .wh-workspace .wh-models-field input:disabled{opacity:.62;cursor:default}
+      .wh-workspace .wh-models-hint{margin:0;color:var(--wh-muted);font-size:11px;line-height:1.5}
+      .wh-workspace .wh-models-key-row{display:flex;align-items:center;gap:6px;min-width:0}
+      .wh-workspace .wh-models-key-row input{flex:1 1 160px}
+      .wh-workspace .wh-models-key-toggle,.wh-workspace .wh-models-clear{min-height:36px;padding-inline:9px}
+      .wh-workspace .wh-models-clear[aria-pressed=true]{color:var(--wh-attention);border-color:var(--wh-attention);background:color-mix(in srgb,var(--wh-attention) 8%,transparent)}
+      .wh-workspace .wh-models-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-models-actions .wh-models-danger{margin-inline-start:auto}
+      .wh-workspace .wh-models-delete{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--wh-attention) 32%,var(--wh-line));border-radius:11px;background:color-mix(in srgb,var(--wh-attention) 6%,transparent)}
+      .wh-workspace .wh-models-danger-note{margin:0;color:var(--wh-attention);font-size:12px;line-height:1.55}
+      .wh-workspace .wh-model-card.wh-models-add{gap:12px}
+      .wh-workspace .wh-models-presets{display:flex;flex-wrap:wrap;gap:6px}
+      .wh-workspace .wh-models-preset{box-sizing:border-box;min-height:34px;padding:5px 11px;border:1px solid var(--wh-line);border-radius:999px;background:transparent;color:var(--wh-muted);font:inherit;font-size:12px;font-weight:550;cursor:pointer}
+      .wh-workspace .wh-models-preset:hover{background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-models-preset[aria-pressed=true]{border-color:currentColor;background:var(--wh-soft);color:var(--wh-accent)}
+      @container(max-width:520px){
+        .wh-workspace .wh-models-form{grid-template-columns:minmax(0,1fr)}
+        .wh-workspace .wh-models-card-actions{width:100%;margin-inline-start:0}
+        .wh-workspace .wh-models-summary{gap:8px}
+        .wh-workspace .wh-models-summary .wh-models-secondary{width:100%}
+      }
       `,
     ].join('');
     return { inject: ['slots', 'connection', 'layout'], apply };

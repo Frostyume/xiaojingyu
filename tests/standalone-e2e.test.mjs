@@ -37,6 +37,71 @@ const PROVIDERS = [
   { id: 'mock-openai', kind: 'openai-compat', local: false, defaultModel: 'mock-chat', configured: true, baseUrlKind: 'remote' },
 ];
 
+// 一体化服务状态夹具：与 routes-services.js 的 GET /api/services/status 输出同形。
+function makeServicesStatus() {
+  return {
+    ok: true,
+    bridge: { engine: 'standalone', pid: PID, port: 0, uptimeSec: 40, storageReady: true },
+    snowluma: {
+      connected: false, configured: false, launcherExists: false, managed: false,
+      managedPid: null, wsUrl: 'ws://127.0.0.1:3001', httpUrl: 'http://127.0.0.1:3000',
+    },
+    dsh: {
+      ready: true,
+      provider: 'deepseek-account',
+      model: 'deepseek-flash',
+      reasoningEffort: 'low',
+      catalogSource: 'dsh',
+      catalogGroups: [{
+        id: 'deepseek-account',
+        name: 'DeepSeek 账号',
+        models: [
+          {
+            id: 'deepseek-flash',
+            name: 'DeepSeek Flash',
+            reasoning: {
+              defaultEffort: 'low',
+              efforts: [
+                { id: 'off', name: '关闭', description: '不启用深度思考，响应更快' },
+                { id: 'low', name: '低', description: '轻量思考，适合日常对话' },
+                { id: 'medium', name: '中', description: '均衡速度与思考深度' },
+                { id: 'high', name: '高', description: '更深入的推理与检查' },
+                { id: 'max', name: '最高', description: '最大化思考深度与推理预算' },
+              ],
+            },
+          },
+          {
+            id: 'deepseek-v4-pro',
+            name: 'DeepSeek V4 Pro',
+            reasoning: {
+              defaultEffort: 'high',
+              efforts: [
+                { id: 'low', name: '低', description: '轻量思考，适合日常对话' },
+                { id: 'high', name: '高', description: '更深入的推理与检查' },
+              ],
+            },
+          },
+        ],
+      }],
+    },
+    llm: {
+      ready: true,
+      active: { source: 'dsh', provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+      dshDefault: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+      providers: [{
+        id: 'openai',
+        kind: 'openai-compat',
+        local: false,
+        configured: true,
+        baseUrl: 'https://api.openai.example/v1',
+        defaultModel: 'gpt-4o-mini',
+        models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1'],
+        keySource: 'vault',
+      }],
+    },
+  };
+}
+
 function makeBoard() {
   return {
     ok: true,
@@ -157,7 +222,7 @@ async function waitFor(predicate, { timeout = 8000, interval = 25, message = 'co
 }
 
 // 临时夹具：真实 createStandaloneAppHandler + 四道闸门 + handleLiveRequest + 极简 /api/* 桩。
-async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
+async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-standalone-e2e-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -182,6 +247,8 @@ async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
   const instance = crypto.randomUUID();
   const startedAt = Date.now() - 40_000;
   const gov = { emergencyStop: false };
+  const services = makeServicesStatus();
+  const taskRpc = { inFlight: 0, maxInFlight: 0, events: [] };
   const apiCalls = [];
   const mock = mockRouter(reply);
   let port = 0;
@@ -205,6 +272,11 @@ async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
       volatileJobResult: true,
       privateStateUnverified: false,
       unknown: 'PRIVATE',
+      ...(taskAccess ? {
+        workspacePublic: '02' + 'a'.repeat(64),
+        workspaceTasks: true,
+        delegations: { enabled: true, active: 0, awaiting: 0, paused: 0, blocked: 0, completedToday: 0 },
+      } : {}),
     }));
   };
 
@@ -272,6 +344,36 @@ async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
       apiCalls.push(recorded);
     }
     if (handleLiveRequest({ req, res, url, root: REPO_ROOT, headers, snapshot: () => makeLiveFixture(), sendJson })) return;
+    // 开启 taskAccess 的会话里，tasks RPC 由夹具直接应答（模拟桥接延迟），
+    // 用来记录自动连接请求的并发度与顺序；其余 RPC 仍走真实 standalone host。
+    if (taskAccess && url.pathname === '/api/standalone/rpc' && req.method === 'POST') {
+      let rpcBody;
+      try { rpcBody = await readBody(3.5 * 1024 * 1024); } catch {
+        sendJson({ ok: false, error: { code: 'bad-request', message: 'bad-request', details: {} } }, 400);
+        return;
+      }
+      if (rpcBody?.endpoint === 'tasks') {
+        const request = rpcBody.payload?.request && typeof rpcBody.payload.request === 'object' ? rpcBody.payload.request : {};
+        const op = typeof request.op === 'string' ? request.op : '';
+        const entry = { op, view: String(rpcBody.payload?.view || ''), start: Date.now(), end: 0 };
+        taskRpc.events.push(entry);
+        taskRpc.inFlight += 1;
+        taskRpc.maxInFlight = Math.max(taskRpc.maxInFlight, taskRpc.inFlight);
+        await sleep(220);
+        entry.end = Date.now();
+        taskRpc.inFlight -= 1;
+        const now = Date.now();
+        if (['memoryConnect', 'preferenceConnect', 'readingConnect'].includes(op)) {
+          sendJson({ ok: true, value: { state: 'pending', code: 'abc123def456', until: now + 15 * 60 * 1000, remainingMs: 120000 } });
+        } else {
+          sendJson({ ok: true, value: { state: 'closed' } });
+        }
+        return;
+      }
+      if (await app.handle({ req, res, url, headers, readBody: async () => rpcBody, sendJson })) return;
+      sendJson({ ok: false, error: 'not found' }, 404);
+      return;
+    }
     if (await app.handle({ req, res, url, headers, readBody, sendJson })) return;
     if (url.pathname.startsWith('/api/')) {
       let body = {};
@@ -289,6 +391,26 @@ async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
       if (url.pathname === '/api/governance/audit/emergency-stop' && req.method === 'POST') {
         gov.emergencyStop = body?.active === true;
         sendJson({ ok: true, emergencyStop: gov.emergencyStop });
+        return;
+      }
+      if (url.pathname === '/api/services/status' && req.method === 'GET') {
+        sendJson(services);
+        return;
+      }
+      if (url.pathname === '/api/services/llm/select' && req.method === 'POST') {
+        const source = body?.source;
+        const provider = typeof body?.provider === 'string' ? body.provider.trim() : '';
+        const model = typeof body?.model === 'string' ? body.model.trim() : '';
+        if ((source !== 'dsh' && source !== 'provider') || !provider || !model) {
+          sendJson({ ok: false, error: 'source / provider / model 参数无效' }, 400);
+          return;
+        }
+        const active = {
+          source, provider, model,
+          ...(typeof body.reasoningEffort === 'string' && body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}),
+        };
+        services.llm.active = active;
+        sendJson({ ok: true, active, note: '默认模型已切换并即时生效' });
         return;
       }
       sendJson({ ok: true });
@@ -309,7 +431,7 @@ async function startFixture(t, { reply = DEFAULT_REPLY } = {}) {
     server.closeAllConnections?.();
     server.close(() => resolve());
   }));
-  return { root, stateDir, token, port, server, app, mock, gov, apiCalls, portraitsPath };
+  return { root, stateDir, token, port, server, app, mock, gov, services, taskRpc, apiCalls, portraitsPath };
 }
 
 async function launchChromium(t) {
@@ -331,11 +453,11 @@ async function launchChromium(t) {
   }
 }
 
-async function openStandalone(t, { reply = DEFAULT_REPLY } = {}) {
+async function openStandalone(t, { reply = DEFAULT_REPLY, taskAccess = false } = {}) {
   const browser = await launchChromium(t);
   if (!browser) return null;
   t.after(() => browser.close());
-  const fixture = await startFixture(t, { reply });
+  const fixture = await startFixture(t, { reply, taskAccess });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     serviceWorkers: 'allow',
@@ -718,4 +840,273 @@ test('6. 实时状态页 + SW 作用域 + 零报错：无报错渲染、/app/sw.
   assert.equal(handle.errors.length, 0, 'pageerror 必须为 0');
   assert.equal(handle.external.length, 0, '外部请求必须为 0');
   assertClean(handle, '实时状态');
+});
+
+test('7. 独立工作台「与我对话」：DSH 同款 .wh-model-trigger 与双层 .wh-model-menu 可钻取、返回并切换思考强度', async (t) => {
+  const handle = await openStandalone(t);
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+  await openSection(page, '与我对话');
+  await page.locator('.wh-desktop').waitFor({ state: 'visible' });
+
+  const trigger = page.locator('.wh-desktop .wh-model-picker .wh-model-trigger');
+  await trigger.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-desktop .wh-model-trigger');
+    return !!el && el.getAttribute('aria-haspopup') === 'menu';
+  });
+  assert.equal(await page.locator('.wh-desktop .wh-model-trigger').count(), 1, '对话区应只有一个模型触发按钮');
+  assert.equal(await trigger.evaluate((el) => el.tagName), 'BUTTON');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(await trigger.getAttribute('aria-label'), '模型与联网');
+  assert.equal((await trigger.locator('.wh-model-trigger-model').innerText()).trim(), 'DeepSeek Flash');
+  assert.ok((await trigger.locator('.wh-model-trigger-effort').innerText()).includes('低'), '触发器应显示当前思考强度');
+  assert.equal(fixture.apiCalls.some((call) => call.method === 'GET' && call.path === '/api/services/status'), true, '应通过控制台通道读取 /api/services/status');
+
+  // 展开根面板：模型 / 思考强度 / 本轮联网 / 管理入口。
+  await trigger.click();
+  const menu = page.locator('.wh-desktop .wh-model-menu');
+  await menu.waitFor({ state: 'visible' });
+  assert.equal(await menu.getAttribute('role'), 'menu');
+  assert.equal(await menu.getAttribute('aria-label'), '模型与思考强度');
+  assert.equal(await menu.getAttribute('data-pane'), 'root');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('.wh-desktop .wh-model-picker-open').count(), 1);
+  const cells = menu.locator('.wh-model-cell');
+  assert.equal(await cells.count(), 3, '根面板应有 3 行：模型 / 思考强度 / 本轮联网');
+  const modelCell = (await cells.nth(0).innerText()).replace(/\s+/g, ' ');
+  assert.ok(modelCell.includes('模型') && modelCell.includes('DeepSeek Flash'), '模型行: ' + modelCell);
+  const effortCell = (await cells.nth(1).innerText()).replace(/\s+/g, ' ');
+  assert.ok(effortCell.includes('思考强度') && effortCell.includes('低'), '思考强度行: ' + effortCell);
+  assert.equal(await cells.nth(2).getAttribute('role'), 'switch');
+  assert.equal(await cells.nth(2).getAttribute('aria-checked'), 'false');
+  assert.ok((await cells.nth(2).innerText()).includes('本轮联网'));
+  assert.ok((await menu.locator('.wh-model-manage').innerText()).includes('管理模型服务'));
+
+  // 钻取「模型」面板：分组、唯一选中项与搜索过滤；返回根面板。
+  await cells.nth(0).click();
+  await page.waitForFunction(() => document.querySelector('.wh-desktop .wh-model-menu')?.dataset.pane === 'model');
+  assert.equal(await menu.getAttribute('role'), 'group');
+  const modelBack = menu.locator('.wh-model-back');
+  await modelBack.waitFor({ state: 'visible' });
+  assert.ok((await modelBack.innerText()).includes('选择模型'));
+  const groupLabels = await menu.locator('.wh-model-group .wh-model-group-label').evaluateAll(
+    (nodes) => nodes.map((node) => (node.textContent || '').replace(/\s+/g, ' ').trim()),
+  );
+  assert.equal(groupLabels.length, 2, '模型列表应包含 DSH 托管与自定义服务商两组');
+  assert.ok(groupLabels[0].includes('DeepSeek 账号') && groupLabels[0].includes('DSH 托管'), groupLabels[0]);
+  assert.ok(groupLabels[1].includes('OpenAI 兼容'), groupLabels[1]);
+  const options = menu.locator('.wh-model-option');
+  assert.equal(await options.count(), 5, 'DSH 2 个模型 + OpenAI 3 个模型');
+  const selected = menu.locator('.wh-model-option.wh-selected');
+  assert.equal(await selected.count(), 1, '当前默认模型应唯一选中');
+  assert.equal(await selected.getAttribute('aria-checked'), 'true');
+  assert.ok((await selected.innerText()).includes('DeepSeek Flash'));
+  const search = menu.locator('.wh-model-search input');
+  await search.waitFor({ state: 'visible' });
+  await search.fill('pro');
+  await page.waitForFunction(() => document.querySelectorAll('.wh-desktop .wh-model-menu .wh-model-option').length === 1);
+  assert.ok((await menu.locator('.wh-model-option').first().innerText()).includes('DeepSeek V4 Pro'));
+  await search.fill('');
+  await page.waitForFunction(() => document.querySelectorAll('.wh-desktop .wh-model-menu .wh-model-option').length === 5);
+  await modelBack.click();
+  await page.waitForFunction(() => document.querySelector('.wh-desktop .wh-model-menu')?.dataset.pane === 'root');
+  assert.equal(await menu.locator('.wh-model-cell').count(), 3, '返回后回到根面板');
+
+  // 钻取「思考强度」面板：五档可选，当前档为「低」；返回根面板。
+  await menu.locator('.wh-model-cell').nth(1).click();
+  await page.waitForFunction(() => document.querySelector('.wh-desktop .wh-model-menu')?.dataset.pane === 'effort');
+  const effortOptions = menu.locator('.wh-model-option.wh-model-effort-option');
+  assert.equal(await effortOptions.count(), 5, '应展示目录中的 5 档思考强度');
+  const effortNames = await effortOptions.evaluateAll(
+    (nodes) => nodes.map((node) => (node.querySelector('.wh-model-option-name')?.textContent || '').trim()),
+  );
+  assert.deepEqual(effortNames, ['关闭', '低', '中', '高', '最高']);
+  const checkedEffort = menu.locator('.wh-model-effort-option[aria-checked="true"]');
+  assert.equal(await checkedEffort.count(), 1);
+  assert.ok((await checkedEffort.innerText()).includes('低'));
+  const effortBack = menu.locator('.wh-model-back');
+  assert.ok((await effortBack.innerText()).includes('思考强度'));
+  await effortBack.click();
+  await page.waitForFunction(() => document.querySelector('.wh-desktop .wh-model-menu')?.dataset.pane === 'root');
+
+  // 选择「高」：发 POST /api/services/llm/select，菜单收起且触发器同步更新。
+  await menu.locator('.wh-model-cell').nth(1).click();
+  await page.waitForFunction(() => document.querySelector('.wh-desktop .wh-model-menu')?.dataset.pane === 'effort');
+  await menu.locator('.wh-model-option.wh-model-effort-option').nth(3).click();
+  const selectCall = await waitFor(
+    () => fixture.apiCalls.find((call) => call.method === 'POST' && call.path === '/api/services/llm/select'),
+    { message: '模型切换 POST 未到达测试服务' },
+  );
+  assert.deepEqual(selectCall.body, { source: 'dsh', provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' });
+  await page.locator('.wh-desktop .wh-model-menu').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-desktop .wh-model-trigger');
+    return !!el && el.getAttribute('aria-expanded') === 'false' &&
+      (el.querySelector('.wh-model-trigger-effort')?.textContent || '').includes('高');
+  });
+  assert.equal(fixture.services.llm.active.reasoningEffort, 'high');
+
+  // 再次展开回到根面板，思考强度已显示「高」；Escape 关闭菜单。
+  await trigger.click();
+  await menu.waitFor({ state: 'visible' });
+  assert.equal(await menu.getAttribute('data-pane'), 'root');
+  assert.ok((await menu.locator('.wh-model-cell').nth(1).innerText()).includes('高'));
+  await page.keyboard.press('Escape');
+  await page.locator('.wh-desktop .wh-model-menu').waitFor({ state: 'detached' });
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+
+  // 零存储泄漏与零报错。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, '模型菜单');
+});
+
+test('8. 「系统设置」与「运行中心 → 总览」：DSH 同款模型服务管理卡片（.wh-models-* / .wh-model-card）', async (t) => {
+  const handle = await openStandalone(t);
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  // 系统设置：完整面板（.wh-panel.wh-models-panel）。
+  await openSection(page, '系统设置');
+  const sysPanel = page.locator('.wh-personal-stage .wh-models-panel:not(.wh-models-compact)');
+  await sysPanel.waitFor({ state: 'visible' });
+  assert.equal(await sysPanel.getAttribute('aria-label'), '模型服务与默认模型');
+  assert.equal((await sysPanel.locator('.wh-models-title').innerText()).trim(), '模型服务与默认模型');
+  assert.ok((await sysPanel.locator('.wh-models-intro').innerText()).includes('密钥只保存在本机，不会回显'));
+  await page.waitForFunction(() => document.querySelectorAll('.wh-personal-stage .wh-models-panel:not(.wh-models-compact) .wh-models-cards .wh-model-card').length === 2);
+  const sysCards = sysPanel.locator('.wh-models-cards .wh-model-card');
+  assert.equal(await sysCards.count(), 2, '应渲染 DSH 托管卡片与 1 个自定义服务商卡片');
+  const summaryText = (await sysPanel.locator('.wh-models-summary').innerText()).replace(/\s+/g, ' ');
+  assert.ok(summaryText.includes('当前默认模型'), summaryText);
+  assert.ok(summaryText.includes('DSH 托管 · DeepSeek Flash'), summaryText);
+  assert.ok(summaryText.includes('思考强度 低'), summaryText);
+  assert.equal(await sysPanel.locator('.wh-models-summary .wh-models-secondary').isEnabled(), true, 'DSH 就绪时恢复跟随按钮可用');
+
+  const dshCard = sysPanel.locator('.wh-model-card.wh-model-card-dsh');
+  assert.equal(await dshCard.count(), 1);
+  const dshText = (await dshCard.innerText()).replace(/\s+/g, ' ');
+  assert.ok(dshText.includes('DSH 托管') && dshText.includes('已就绪'), dshText);
+  assert.ok(dshText.includes('deepseek-account / DeepSeek Flash · 思考强度 低'), dshText);
+  assert.equal(await dshCard.locator('.wh-models-dot-on').count(), 1);
+  assert.equal(await dshCard.getByRole('button', { name: '设为默认' }).isEnabled(), true);
+
+  const providerCard = sysCards.nth(1);
+  const providerText = (await providerCard.innerText()).replace(/\s+/g, ' ');
+  assert.equal((await providerCard.locator('.wh-models-card-name').innerText()).trim(), 'OpenAI 兼容');
+  assert.equal((await providerCard.locator('.wh-models-state').innerText()).trim(), '已配置');
+  assert.equal((await providerCard.locator('.wh-models-keyhint').innerText()).trim(), '密钥库 0600');
+  assert.ok(providerText.includes('默认模型 gpt-4o-mini'), providerText);
+  assert.ok(providerText.includes('可选模型 3 个'), providerText);
+  assert.equal(await providerCard.locator('.wh-models-dot-on').count(), 1);
+
+  // 编辑卡片展开 .wh-models-editor：API Key 默认 password 且不回显明文；取消后收起。
+  await providerCard.getByRole('button', { name: '编辑' }).click();
+  const editor = providerCard.locator('.wh-models-editor');
+  await editor.waitFor({ state: 'visible' });
+  assert.equal(await providerCard.evaluate((el) => el.classList.contains('wh-model-card-open')), true);
+  assert.equal(await editor.locator('input[aria-label="API Key"]').getAttribute('type'), 'password');
+  assert.equal(await editor.locator('input[aria-label="API Key"]').inputValue(), '');
+  assert.ok((await editor.locator('.wh-models-field-label').first().innerText()).includes('提供方 ID'));
+  await editor.getByRole('button', { name: '取消' }).click();
+  await page.waitForFunction(() => !document.querySelector('.wh-personal-stage .wh-models-editor'));
+
+  // 添加 / 配置模型服务入口存在，展开后为同款卡片 + 三个预设标签。
+  const addBtn = sysPanel.locator('.wh-models-addbtn');
+  assert.equal(await addBtn.isVisible(), true);
+  await addBtn.click();
+  const addCard = sysPanel.locator('.wh-model-card.wh-models-add');
+  await addCard.waitFor({ state: 'visible' });
+  const presetLabels = await addCard.locator('.wh-models-preset').evaluateAll(
+    (nodes) => nodes.map((node) => (node.textContent || '').trim()),
+  );
+  assert.deepEqual(presetLabels, ['DeepSeek 官方', 'OpenAI 兼容 / 中转', '本地 Ollama']);
+  await addCard.getByRole('button', { name: '取消' }).click();
+  await page.waitForFunction(() => !document.querySelector('.wh-models-add'));
+  assert.equal(await sysPanel.locator('.wh-models-addbtn').isVisible(), true);
+
+  // 运行中心 → 总览：紧凑复用同一套模型服务卡片。
+  const chips = await openCenter(page);
+  assert.equal(await chips.count(), 13, '运行中心仍应保留 13 个视图');
+  await waitCenterStatus(page, CENTER_VIEWS[0]);
+  const overviewPanel = page.locator('.wh-center-body .wh-models-panel.wh-models-compact');
+  await overviewPanel.waitFor({ state: 'visible' });
+  assert.equal(await overviewPanel.getAttribute('aria-label'), '模型服务与默认模型');
+  assert.equal(await page.locator('.wh-center-body .wh-panel', { hasText: '一体化服务与网关' }).count(), 1, '总览应包含一体化服务与网关面板');
+  await page.waitForFunction(() => document.querySelectorAll('.wh-center-body .wh-models-panel.wh-models-compact .wh-models-cards .wh-model-card').length === 2);
+  assert.equal(await overviewPanel.locator('.wh-model-card.wh-model-card-dsh').count(), 1, '总览应渲染 DSH 托管卡片');
+  assert.ok((await overviewPanel.locator('.wh-model-card.wh-model-card-dsh').innerText()).includes('DSH 托管'));
+  assert.ok((await overviewPanel.innerText()).includes('OpenAI 兼容'));
+  assert.equal((await overviewPanel.locator('.wh-models-title').innerText()).trim(), '模型服务与默认模型');
+  assert.ok((await page.locator('.wh-center-body .wh-panel', { hasText: '一体化服务与网关' }).innerText()).includes('对话模型'));
+
+  // 全程零报错、零外部请求、零存储 / Cookie。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, '模型服务卡片');
+});
+
+test('9. 独立桌面端「记忆管理」串行自动连接：memoryConnect → preferenceConnect → readingConnect 严格串行（maxInFlight<=1）且不出现「连接正忙」', async (t) => {
+  const handle = await openStandalone(t, { taskAccess: true });
+  if (!handle) return;
+  const { page, fixture, rpcRequests } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  await openSection(page, '记忆管理');
+  await page.locator('.wh-memory').waitFor({ state: 'visible' });
+
+  const autoOps = () => fixture.taskRpc.events.filter((event) => ['memoryConnect', 'preferenceConnect', 'readingConnect'].includes(event.op));
+  await waitFor(() => autoOps().length >= 3, { timeout: 12000, message: '记忆管理三项自动连接未全部发起' });
+  await page.waitForFunction(() => {
+    const text = document.body.innerText || '';
+    return text.includes('授权记忆 abc123def456') &&
+      text.includes('授权偏好 abc123def456') &&
+      text.includes('授权阅读清单 abc123def456');
+  }, null, { timeout: 12000 });
+
+  // 1) 三项子资源严格按 memory → preference → reading 顺序发起，且请求区间首尾相接不重叠。
+  const ops = autoOps();
+  assert.deepEqual(ops.map((event) => event.op), ['memoryConnect', 'preferenceConnect', 'readingConnect'], '自动连接必须严格按 记忆 → 偏好 → 阅读清单 顺序发起');
+  assert.equal(fixture.taskRpc.maxInFlight, 1, '自动连接请求并发度必须 <= 1（不得并发重叠）');
+  for (let i = 1; i < ops.length; i++) {
+    assert.ok(ops[i - 1].end > 0 && ops[i].start >= ops[i - 1].end, '第 ' + (i + 1) + ' 项必须在第 ' + i + ' 项结束后才发起');
+  }
+  const rpcOps = rpcRequests.filter((entry) => entry.endpoint === 'tasks').map((entry) => entry.payload?.request?.op);
+  assert.deepEqual(rpcOps, ['memoryConnect', 'preferenceConnect', 'readingConnect'], '浏览器侧 RPC 发起顺序也必须串行一致');
+
+  // 2) 三个资源都以 pending 状态呈现，整页不得出现「连接正忙」。
+  const memoryText = (await page.locator('.wh-memory').innerText()).replace(/\s+/g, ' ');
+  assert.ok(memoryText.includes('授权记忆 abc123def456'), memoryText.slice(0, 200));
+  assert.ok(memoryText.includes('两分钟内把整行发到 QQ 主人私聊'), memoryText.slice(0, 200));
+  const preferenceText = (await page.locator('.wh-preference').innerText()).replace(/\s+/g, ' ');
+  assert.ok(preferenceText.includes('授权偏好 abc123def456'), preferenceText.slice(0, 200));
+  const readingText = (await page.locator('.wh-reading').innerText()).replace(/\s+/g, ' ');
+  assert.ok(readingText.includes('授权阅读清单 abc123def456'), readingText.slice(0, 200));
+  const bodyText = await page.locator('body').innerText();
+  assert.equal(bodyText.includes('连接正忙'), false, '串行自动连接不得出现「连接正忙」');
+
+  // 3) 已启动的 key 不重试：等待一段时间后任务 RPC 仍只有这 3 条，无成环重试。
+  await sleep(600);
+  assert.equal(autoOps().length, 3, '已启动的自动连接项不得重试');
+  assert.equal(fixture.taskRpc.events.length, 3, '不应出现额外的 tasks 请求');
+  assert.equal(fixture.taskRpc.maxInFlight, 1);
+
+  // 4) 零存储 / Cookie 泄漏与零报错。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, '记忆管理串行自动连接');
 });

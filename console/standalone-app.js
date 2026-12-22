@@ -393,6 +393,66 @@ function isPlainObject(value) {
   return Object.getPrototypeOf(proto) === null && proto.constructor?.name === 'Object';
 }
 
+function normalizeActiveSelection(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = typeof raw.source === 'string' ? raw.source.trim() : '';
+  if (source !== 'dsh' && source !== 'provider') return null;
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  if (!provider || !model) return null;
+  const reasoningEffort = typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort.trim() : '';
+  return { source, provider, model, reasoningEffort };
+}
+
+function resolveActiveSelection({ cfg, providers, dshProvider }) {
+  const config = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
+  let dshDesc = {};
+  try {
+    const described = typeof dshProvider?.describe === 'function' ? dshProvider.describe() : null;
+    if (described && typeof described === 'object' && !Array.isArray(described)) dshDesc = described;
+  } catch { /* ignore */ }
+  const dshReady = dshDesc.configured === true;
+  const dshProviderName = String(config?.dsh?.provider || 'deepseek-account').trim() || 'deepseek-account';
+  const dshModel = String(config?.dsh?.model || dshDesc.defaultModel || 'deepseek-flash').trim() || 'deepseek-flash';
+  const dshEffort = String(config?.dsh?.reasoningEffort || 'low').trim() || 'low';
+  const list = (Array.isArray(providers) ? providers : [])
+    .filter((provider) => provider && provider.id !== 'dsh' && provider.kind !== 'dsh');
+  const explicit = normalizeActiveSelection(config.standaloneModel);
+  if (explicit) {
+    if (explicit.source === 'dsh' && !explicit.reasoningEffort) {
+      return { ...explicit, reasoningEffort: dshEffort };
+    }
+    return explicit;
+  }
+  const cfgHasHints = Boolean(config && typeof config === 'object' && (
+    Object.hasOwn(config, 'dsh') || Object.hasOwn(config, 'standaloneModel') ||
+    Object.hasOwn(config, 'providers') || Object.hasOwn(config, 'standaloneOllama')
+  ));
+  if (!dshReady && !cfgHasHints) return undefined;
+  const configured = list.find((provider) => provider?.configured === true);
+  if (configured) {
+    return {
+      source: 'provider',
+      provider: String(configured.id || ''),
+      model: String(configured.defaultModel || (Array.isArray(configured.models) ? configured.models[0] : '') || ''),
+      reasoningEffort: '',
+    };
+  }
+  if (dshReady) {
+    return { source: 'dsh', provider: dshProviderName, model: dshModel, reasoningEffort: dshEffort };
+  }
+  if (list.length > 0) {
+    const first = list[0];
+    return {
+      source: 'provider',
+      provider: String(first.id || ''),
+      model: String(first.defaultModel || (Array.isArray(first.models) ? first.models[0] : '') || ''),
+      reasoningEffort: '',
+    };
+  }
+  return { source: 'none', provider: '', model: '', reasoningEffort: '' };
+}
+
 function failure(code, message = code, details = {}) {
   return { ok: false, error: { code, message, details } };
 }
@@ -407,6 +467,7 @@ export function createStandaloneAppHandler({
   router,
   portraitsPath,
   fetchImpl,
+  dshProvider,
 } = {}) {
   const rootDir = typeof root === 'string' && root ? root : process.cwd();
   const pubClientPath = path.join(rootDir, 'integrations', 'dsh', 'whale-workspace', 'lib', 'client.js');
@@ -430,7 +491,7 @@ export function createStandaloneAppHandler({
     let key = null;
     try { key = JSON.stringify(cfg); } catch {}
     if (!hasCachedRouter || key === null || key !== cachedRouterKey) {
-      cachedRouter = buildStandaloneProviderRouter({ cfg, stateDir: resolvedStateDir, fetchImpl });
+      cachedRouter = buildStandaloneProviderRouter({ cfg, stateDir: resolvedStateDir, dshProvider, fetchImpl });
       cachedRouterKey = key;
       hasCachedRouter = true;
     }
@@ -527,16 +588,20 @@ export function createStandaloneAppHandler({
 
     if (pathname === '/api/standalone/info') {
       if (method !== 'GET') return false;
+      const cfg = callGetCfg() ?? {};
       let providers = [];
       try { providers = activeRouter()?.list?.() ?? []; } catch { providers = []; }
       const portraits = readPortraits();
-      sendJson({
+      const payload = {
         ok: true,
         mode: 'standalone',
         authRequired: Boolean(callGetAuthRequired()),
         providers,
         hasPortraits: Object.keys(portraits).length > 0,
-      });
+      };
+      const activeSelection = resolveActiveSelection({ cfg, providers, dshProvider });
+      if (activeSelection !== undefined) payload.activeSelection = activeSelection;
+      sendJson(payload);
       return true;
     }
 

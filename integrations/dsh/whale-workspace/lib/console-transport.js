@@ -82,7 +82,7 @@ const post = new Set([
   '/api/simulation/initial-prompt', '/api/simulation/tool-log/clear', '/api/simulation/feedback-clear',
   '/api/simulation/memory-update', '/api/simulation/memory-remove', '/api/simulation/memory-clear',
   '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
-  '/api/services/snowluma/start', '/api/services/snowluma/stop', '/api/services/snowluma/config', '/api/services/llm/save',
+  '/api/services/snowluma/start', '/api/services/snowluma/stop', '/api/services/snowluma/config', '/api/services/llm/select', '/api/services/llm/save',
   '/api/simulation/person-dossier',
 ]);
 // 动态条目：黑话单条操作。方法逐条判定，未列出的方法一律拒绝。

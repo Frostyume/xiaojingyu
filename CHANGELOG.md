@@ -6,6 +6,32 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.3.1
+
+v2.3.1 让**独立桌面端开箱即用**：默认复用并对齐 DSH 已登录的模型配置（无需再单独填 API Key 即可对话），内置 DSH 同款两级模型切换器与统一的「模型服务与默认模型」卡片，并让 5 个个人页开箱自动连接（记忆管理三项子资源串行发起，不再出现「连接正忙」）。全部向后兼容 `v2.3.0`。
+
+### 新增与改进
+
+- **默认复用并对齐 DSH 模型（`console/standalone-llm-ctx.js` / `console/standalone-app.js` / `console/routes-services.js`）**：
+  - 独立工作台 / 桌面壳在 DSH 已就绪时默认选中 DSH 托管模型（`provider` / `model` / `reasoningEffort`），零 API Key 也可直接对话；`GET /api/services/status` 新增 `llm.active`、`llm.dshDefault` 与 `dsh.catalogGroups`（DSH 目录超时自动回退内置目录：`deepseek-flash`、`deepseek-v4-pro` 与 5 档思考强度）。
+  - 新增 `POST /api/services/llm/select`：校验 `source`（`dsh` / `provider`）、`provider`、`model`、`reasoningEffort` 后持久化 `standaloneModel`，同步更新 `cfg.dsh` 并即时热重载路由；`console-transport.js` 白名单同步放行该路由（仅管理端，智能体令牌仍 403）。
+  - 增强 `POST /api/services/llm/save`：支持自定义提供方 ID、可选模型列表（trim/去重/过滤控制字符并封顶 32）、`deleteProvider` 删除提供方（同时清理密钥库与指向它的默认选择）与强制清空密钥；API Key 仍只写 `state/provider-secrets.json`，绝不进入 `config.json`。
+  - `app/whale.js` 新增 DSH 隔离的独立工作台对话会话（`invokeDshStandaloneTurn`）：独立 workspace / session 与 QQ 会话互不干扰；选择模型时经 `session.selectModel` 透传思考强度，失败按 `independent-chat-*` 语义收敛。
+- **DSH 同款两级模型切换器与统一「模型服务」配置卡（`integrations/dsh/whale-workspace/lib/client.js`）**：
+  - 「与我对话」输入框内置 DSH 同款两级模型选择器：根面板显示当前模型 / 思考深度 / 本轮联网开关 / 管理入口；「模型」面板按 DSH 托管与自定义服务商分组并支持搜索，「思考强度」面板可选 5 档；切换即调用 `POST /api/services/llm/select`。
+  - 新增统一的「模型服务与默认模型」面板（`.wh-models-panel`），在**系统设置**、**运行中心 · 总览**（紧凑版）与**离线引导**三处一致复用：展示当前默认模型、DSH 托管卡片与各服务商卡片（状态 / 协议 / 密钥来源），支持「设为默认」「恢复跟随 DSH 默认」、编辑（Base URL / 默认模型 / 可选模型 / API Key 显示隐藏与清空）、添加自定义厂商与删除提供方（二次确认）。
+- **独立桌面端 5 个个人页开箱自动连接（`client.js`）**：
+  - 进入**任务中心 / 应用中心 / 记忆管理 / 邮件中心 / 社交陪伴**时，若对应源未开启历史权限且尚未连接，会自动发起连接；所有自动连接统一追加到共享串行链 `standaloneAutoChain` 逐项 `await`，**记忆管理**的记忆 → 偏好 → 阅读清单三项子资源严格串行，消除并发触发的「连接正忙」；已启动项失败不重试，切页 / 隐藏导致未启动的项下次进入仍可自动连接；非独立模式行为不变。
+- **手册与文档（`site/`、`README.md`、`README.en.md`）**：
+  - 功能手册升级至 **v2.3.1**，扩写 `ws-standalone` 条目（两级模型切换器、统一模型服务卡片与 5 页自动连接）。
+
+### 修复
+
+- **独立工作台配置持久化字段缺失**：`app/whale.js` 的 `loadConfig` 补读 `providers`、`standaloneOllama` 与 `standaloneModel`，并让服务路由的 `writeConfigFile` 合并写回这些字段，重启后模型选择与自定义提供方不再丢失。
+- **今日概览未启用源胶囊可直达功能总控**：未开启的数据源胶囊改为可点击按钮（「按需开启 ↗」），点击跳转「运行中心 → 功能控制」对应项。
+- **SnowLuma 状态文案**：未启动但已配置路径时显示中性的「按需待机」标签（不再误标为告警色）。
+- **独立工作台思考强度透传**：`standalone-llm-ctx.js` 将 `model` / `reasoningEffort` 随请求透传至 DSH / Provider，显式 `standaloneModel` 优先，`cfg.dsh.reasoningEffort` 作默认。
+
 ## 2.3.0
 
 v2.3.0 升级为 **All-in-One 桌面一体版**：启动独立桌面应用即可在一个窗口内托管完整桥接引擎（SQLite + 任务/日程/邮件/记忆/13 视图运行中心 + 生活管家）、管理 **SnowLuma QQ 网关**、并直接配置对话模型 API Key 与本地 Ollama（全部向后兼容 `v2.2.x`）。

@@ -100,6 +100,7 @@ import { deepMerge as deepMergeConfig } from '../runtime/kernel/health.js';
 import { assembleSections, estimateTokens } from '../runtime/kernel/prompt-budget.js';
 import { scoreMessage, scoreInputsFromState, VALUE_SCORE_DEFAULTS, topicOverlapScore } from '../runtime/kernel/wake-score.js';
 import { resolveModelRoutes, routeSignature } from '../runtime/kernel/model-routing.js';
+import { createDshProviderAdapter } from '../runtime/kernel/providers.js';
 import { MemoryStore } from '../runtime/kernel/memory.js';
 import { SessionMapStore, SessionResetJournal, validateSessionMap, restoreMessageWindow,
   promptTurnId, capturePrivateTurns, mergePrivateTurns, restorePrivateTurns } from '../runtime/kernel/session-map.js';
@@ -1637,6 +1638,13 @@ function loadConfig() {
     fallback: [],
     ...(file.routing && typeof file.routing === 'object' && !Array.isArray(file.routing) ? file.routing : {})
   };
+  if (Array.isArray(file.providers)) cfg.providers = file.providers;
+  if (file.standaloneOllama && typeof file.standaloneOllama === 'object' && !Array.isArray(file.standaloneOllama)) {
+    cfg.standaloneOllama = file.standaloneOllama;
+  }
+  if (file.standaloneModel && typeof file.standaloneModel === 'object' && !Array.isArray(file.standaloneModel)) {
+    cfg.standaloneModel = file.standaloneModel;
+  }
   cfg.features = normalizeFeatureConfig(file.features);
   cfg.transport = {
     kind: 'snowluma',
@@ -2496,6 +2504,13 @@ async function main() {
   let slangTasksPending = 0;
   const learnerSessions = new Set();    // sessionId -> 学习会话（不映射 QQ，不发送）
   const learnerWaiters = new Map(); // One outstanding prompt per learning session.
+  const standaloneSessions = new Set(); // sessionId -> 独立工作台对话会话（不映射 QQ，不发送）
+  const standaloneWaiters = new Map(); // One outstanding prompt per standalone desktop session.
+  let standaloneDesktopSessionId = null;
+  let standaloneDesktopPreset = '';
+  let standaloneDesktopModelKey = '';
+  let standaloneDesktopSessionPromise = null;
+  let standaloneTurnInFlight = false;
   const agentErrorNotifyAt = new Map(); // key -> timestamp：Agent 异常私下提醒主人的限频
   const pendingToolRepairs = new Map();
   const toolJsonRepairAt = new Map(); // key -> timestamp：工具参数 JSON 损坏后的自动重试限频
@@ -7275,6 +7290,204 @@ async function main() {
     }
   }
 
+  function invalidateStandaloneDesktopSession() {
+    const oldId = standaloneDesktopSessionId;
+    standaloneDesktopSessionId = null;
+    standaloneDesktopPreset = '';
+    standaloneDesktopModelKey = '';
+    standaloneDesktopSessionPromise = null;
+    if (oldId) {
+      const waiter = standaloneWaiters.get(oldId);
+      if (waiter && !waiter.done) {
+        waiter.done = true;
+        waiter.reject(new Error('independent-chat-session-invalid'));
+      }
+      standaloneWaiters.delete(oldId);
+      standaloneSessions.delete(oldId);
+      modelAppliedSessions.delete(oldId);
+      try { api.events.forget?.(oldId); } catch {}
+    }
+  }
+
+  function buildStandalonePrompt(messages) {
+    const contentText = (content) => {
+      if (typeof content === 'string') return content;
+      if (!Array.isArray(content)) {
+        return content && typeof content === 'object' && typeof content.text === 'string' ? content.text : '';
+      }
+      return content.map((block) => {
+        if (typeof block === 'string') return block;
+        if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+        if (block?.type === 'image_url' || block?.type === 'image') return '[图片]';
+        return '';
+      }).filter(Boolean).join('\n');
+    };
+    const parts = [];
+    for (const message of Array.isArray(messages) ? messages : []) {
+      if (!message || typeof message !== 'object') continue;
+      const text = contentText(message.content).trim();
+      if (!text) continue;
+      if (message.role === 'system') parts.push(text);
+      else if (message.role === 'assistant') parts.push('助手：' + text);
+      else if (message.role === 'tool') parts.push('工具：' + text);
+      else parts.push('用户：' + text);
+    }
+    return parts.join('\n\n');
+  }
+
+  function handleStandaloneEvent(sessionId, event) {
+    const waiter = standaloneWaiters.get(sessionId);
+    if (!waiter || waiter.done) return;
+    if (event.type === 'turn/start') {
+      if (waiter.collector) {
+        waiter.done = true;
+        waiter.reject(new Error('independent-chat-turn-overlap'));
+        return;
+      }
+      waiter.collector = createTurnCollector();
+    }
+    const ended = waiter.collector?.push(event);
+    if (!ended) return;
+    waiter.done = true;
+    if (ended.reason?.kind === 'completed' && ended.text.trim()) waiter.resolve(ended.text);
+    else waiter.reject(new Error('independent-chat-turn-failed'));
+  }
+
+  async function ensureStandaloneDesktopSession() {
+    if (!dshReady || !inboundModeReady) throw new Error('independent-chat-unavailable');
+    const preset = resolvePresetName(cfg.agentPreset, { strict: true });
+    if (!preset) throw new Error('independent-chat-unavailable');
+    const epoch = sessionEpoch;
+    if (standaloneDesktopSessionId && standaloneWaiters.has(standaloneDesktopSessionId)) {
+      throw new Error('independent-chat-busy');
+    }
+    if (standaloneDesktopSessionPromise) return standaloneDesktopSessionPromise;
+    if (standaloneDesktopSessionId && standaloneDesktopPreset === preset) {
+      standaloneSessions.add(standaloneDesktopSessionId);
+      return standaloneDesktopSessionId;
+    }
+    if (standaloneDesktopSessionId && standaloneDesktopPreset !== preset) invalidateStandaloneDesktopSession();
+    const createTask = (async () => {
+      const dir = path.join(STATE_DIR, 'agents', 'standalone-chat');
+      fs.mkdirSync(dir, { recursive: true });
+      const wsValue = unwrap(await api.workspace.create({ path: dir }), 'standalone workspace.create');
+      if (!dshReady || epoch !== sessionEpoch) throw new Error('independent-chat-unavailable');
+      const workspaceId = workspaceIdFromCreate(wsValue);
+      if (wsValue.created) {
+        try { await api.workspace.rename({ workspaceId, title: '独立工作台对话' }); } catch {}
+      }
+      if (!dshReady || epoch !== sessionEpoch) throw new Error('independent-chat-unavailable');
+      const params = { workspaceId, agentPreset: preset };
+      const value = unwrap(await api.sessions.create(params), 'standalone session.create');
+      if (!dshReady || epoch !== sessionEpoch) throw new Error('independent-chat-unavailable');
+      const sessionId = sessionIdFromCreate(value, preset);
+      standaloneDesktopSessionId = sessionId;
+      standaloneDesktopPreset = preset;
+      standaloneDesktopModelKey = '';
+      standaloneSessions.add(sessionId);
+      api.events.follow(sessionId);
+      return sessionId;
+    })();
+    standaloneDesktopSessionPromise = createTask;
+    try {
+      return await createTask;
+    } finally {
+      if (standaloneDesktopSessionPromise === createTask) standaloneDesktopSessionPromise = null;
+    }
+  }
+
+  async function applyStandaloneDshSelection(sessionId, model, reasoningEffort) {
+    if (!dshReady) throw new Error('independent-chat-unavailable');
+    const provider = String(cfg.dsh?.provider || 'deepseek-account').trim() || 'deepseek-account';
+    const selectedModel = String(model || cfg.dsh?.model || 'deepseek-flash').trim() || 'deepseek-flash';
+    const selectedEffort = String(reasoningEffort || cfg.dsh?.reasoningEffort || '').trim();
+    const key = [modelSelectionEpoch, provider, selectedModel, selectedEffort, reasoningEffortUnsupported ? 1 : 0].join('|');
+    if (standaloneDesktopModelKey === key) return;
+    const params = { sessionId, provider, model: selectedModel };
+    if (selectedEffort && !reasoningEffortUnsupported) params.reasoningEffort = selectedEffort;
+    try {
+      await unwrap(await api.sessions.selectModel(params), 'session.selectModel');
+    } catch (error) {
+      const detail = String(error?.message ?? '');
+      if (params.reasoningEffort && /does not support reasoning effort/i.test(detail)) {
+        reasoningEffortUnsupported = true;
+        const retryParams = { sessionId, provider, model: selectedModel };
+        await unwrap(await api.sessions.selectModel(retryParams), 'session.selectModel');
+        standaloneDesktopModelKey = [modelSelectionEpoch, provider, selectedModel, selectedEffort, 1].join('|');
+        return;
+      }
+      throw error;
+    }
+    standaloneDesktopModelKey = key;
+  }
+
+  async function invokeDshStandaloneTurn({ messages, model, reasoningEffort, signal } = {}) {
+    let sessionId = null;
+    let onAbort = null;
+    let claimed = false;
+    try {
+      if (!dshReady || !inboundModeReady || signal?.aborted) throw new Error('independent-chat-unavailable');
+      if (standaloneTurnInFlight) throw new Error('independent-chat-busy');
+      standaloneTurnInFlight = true;
+      claimed = true;
+      const prompt = buildStandalonePrompt(messages);
+      if (!prompt) throw new Error('independent-chat-empty');
+      const epoch = sessionEpoch;
+      sessionId = await ensureStandaloneDesktopSession();
+      if (!sessionId || epoch !== sessionEpoch) throw new Error('independent-chat-unavailable');
+      if (standaloneWaiters.has(sessionId)) throw new Error('independent-chat-busy');
+      await applyStandaloneDshSelection(sessionId, model, reasoningEffort);
+      if (!dshReady || epoch !== sessionEpoch) throw new Error('independent-chat-unavailable');
+      const result = new Promise((resolve, reject) => {
+        const waiter = {
+          reject,
+          resolve(text) {
+            waiter.output = text;
+            if (waiter.accepted) resolve(text);
+          },
+          accept() {
+            waiter.accepted = true;
+            if (waiter.done) resolve(waiter.output);
+          }
+        };
+        standaloneWaiters.set(sessionId, waiter);
+        const submit = async () => {
+          const reply = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: prompt }] });
+          const receipt = reply?.result;
+          if (receipt?.ok !== true || receipt.value?.accepted !== true || receipt.value?.command) {
+            throw new Error('independent-chat-rejected');
+          }
+          waiter.accept();
+        };
+        submit().catch(reject);
+      });
+      if (signal && typeof signal.addEventListener === 'function') {
+        onAbort = () => {
+          const waiter = standaloneWaiters.get(sessionId);
+          if (waiter && !waiter.done) {
+            waiter.done = true;
+            waiter.reject(new Error('independent-chat-aborted'));
+          }
+          try { api.stopSessionWork?.(sessionId); } catch {}
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const output = await withTimeout(result, 120000, '独立工作台对话');
+      if (!dshReady || epoch !== sessionEpoch || typeof output !== 'string' || !output.trim()) {
+        throw new Error('independent-chat-failed');
+      }
+      return output;
+    } catch {
+      if (sessionId && sessionId === standaloneDesktopSessionId) invalidateStandaloneDesktopSession();
+      throw new Error('independent-chat-unavailable');
+    } finally {
+      if (claimed) standaloneTurnInFlight = false;
+      if (signal && onAbort) signal.removeEventListener?.('abort', onAbort);
+      if (sessionId) standaloneWaiters.delete(sessionId);
+    }
+  }
+
   async function runSlangExtraction(key) {
     const source = slangWindows.get(key);
     const current = () => slangWindows.get(key) === source && isSessionAllowedInCurrentMode(key);
@@ -7579,7 +7792,9 @@ async function main() {
     resolveKey: (sessionId) => reverse.get(sessionId)
       ?? (learnerSessions.has(sessionId) || (slangLearnerSessionId && sessionId === slangLearnerSessionId)
         ? 'internal:黑话学习'
-        : undefined)
+        : (standaloneSessions.has(sessionId) || (standaloneDesktopSessionId && sessionId === standaloneDesktopSessionId)
+          ? 'internal:独立工作台'
+          : undefined))
   });
   exitSavers.push(() => tokenLedger.flushBudget(holdsExitLock));
 
@@ -8965,7 +9180,7 @@ async function main() {
     // bound to this instance's fixed private session do not.
     if (ownerCommitments?.workspace?.dialogBusy?.() || ownerCommitments?.workspace?.memoryBusy?.() ||
         ownerCommitments?.preferenceBusy?.() || privatePromptParked()) return true;
-    if (slangTasksPending || learnerWaiters.size || modeUpdateInFlight || activePromptWork.size || flushingQueue || queued.size || pending.size
+    if (slangTasksPending || learnerWaiters.size || standaloneWaiters.size || modeUpdateInFlight || activePromptWork.size || flushingQueue || queued.size || pending.size
         || social.pendingTimers.size || pendingWakeKeys.size) return true;
     for (const st of simulation.conversations.values()) {
       if (st.pendingWakeTimer || st.rateLimitRetryTimer) return true;
@@ -9354,6 +9569,14 @@ async function main() {
       },
     });
     let standaloneApp = null;
+    const standaloneDshProvider = typeof createDshProviderAdapter === 'function'
+      ? createDshProviderAdapter({
+        id: 'dsh',
+        defaultModel: cfg.dsh?.model || 'deepseek-flash',
+        invoke: (input) => invokeDshStandaloneTurn(input),
+        healthCheck: () => ({ ok: dshReady }),
+      })
+      : null;
     if (typeof createStandaloneAppHandler === 'function') {
       standaloneApp = createStandaloneAppHandler({
         root: ROOT,
@@ -9361,6 +9584,7 @@ async function main() {
         getPort: () => server.address()?.port ?? port,
         getCfg: () => cfg,
         getAuthRequired: () => authRequired,
+        dshProvider: standaloneDshProvider,
       });
     }
     const servicesStartedAt = Date.now();
@@ -9374,13 +9598,51 @@ async function main() {
         getStartedAt: () => servicesStartedAt,
         isStorageReady: () => storageReady,
         isDshReady: () => dshReady,
-        getDshModel: () => cfg.dsh?.model || '',
+        getDshProvider: () => String(cfg.dsh?.provider || 'deepseek-account'),
+        getDshModel: () => String(cfg.dsh?.model || 'deepseek-flash'),
+        getDshEffort: () => String(cfg.dsh?.reasoningEffort || 'low'),
+        getDshCatalog: async () => {
+          if (!dshReady) return { source: 'fallback', groups: [] };
+          try {
+            const response = await withTimeout(fetchModelCatalog(), 2500, 'models/catalog');
+            const catalog = unwrap(response, 'models.catalog');
+            const groups = Array.isArray(catalog?.groups) ? catalog.groups : [];
+            return groups.length ? { source: 'dsh', groups } : { source: 'fallback', groups: [] };
+          } catch {
+            return { source: 'fallback', groups: [] };
+          }
+        },
+        onSelectDshModel: ({ provider, model, reasoningEffort } = {}) => {
+          cfg.dsh = {
+            ...(cfg.dsh || {}),
+            provider: String(provider || cfg.dsh?.provider || 'deepseek-account'),
+            model: String(model || cfg.dsh?.model || 'deepseek-flash'),
+            ...(reasoningEffort ? { reasoningEffort: String(reasoningEffort) } : {}),
+          };
+          reasoningEffortUnsupported = false;
+          modelSelectionEpoch += 1;
+        },
         snowlumaHealthSnapshot,
         writeConfigFile: (next) => {
           const disk = readConfigObject(path.join(ROOT, 'config.json'));
-          if (next?.snowluma) disk.snowluma = { ...(disk.snowluma || {}), ...next.snowluma };
-          if (Array.isArray(next?.providers)) disk.providers = next.providers;
-          if (next?.standaloneOllama) disk.standaloneOllama = next.standaloneOllama;
+          const sourceCfg = next && typeof next === 'object' ? next : {};
+          if (sourceCfg.snowluma) disk.snowluma = { ...(disk.snowluma || {}), ...sourceCfg.snowluma };
+          if (Array.isArray(sourceCfg.providers)) disk.providers = sourceCfg.providers;
+          if (Object.hasOwn(sourceCfg, 'standaloneOllama')) {
+            if (sourceCfg.standaloneOllama === undefined) delete disk.standaloneOllama;
+            else disk.standaloneOllama = sourceCfg.standaloneOllama;
+          }
+          if (Object.hasOwn(sourceCfg, 'standaloneModel')) {
+            if (sourceCfg.standaloneModel === undefined) delete disk.standaloneModel;
+            else disk.standaloneModel = sourceCfg.standaloneModel;
+          }
+          if (sourceCfg.dsh && typeof sourceCfg.dsh === 'object' && !Array.isArray(sourceCfg.dsh)) {
+            const nextDsh = { ...(disk.dsh || {}) };
+            for (const key of ['provider', 'model', 'reasoningEffort']) {
+              if (sourceCfg.dsh[key] !== undefined) nextDsh[key] = sourceCfg.dsh[key];
+            }
+            disk.dsh = nextDsh;
+          }
           return writeConfigFile(disk);
         },
         resetStandaloneRouter: () => standaloneApp?.resetRouter?.(),
@@ -24258,8 +24520,9 @@ async function main() {
             }
             const key = reverse.get(frame.sessionId);
             if (!key) {
-              // 黑话学习会话：只收集 turn，不发送 QQ，并唤醒等待中的学习任务。
-              if (learnerSessions.has(frame.sessionId)) handleLearnerEvent(frame.sessionId, frame.event);
+              // 黑话学习 / 独立工作台会话：只收集 turn，不发送 QQ，并唤醒等待中的任务。
+              if (standaloneSessions.has(frame.sessionId)) handleStandaloneEvent(frame.sessionId, frame.event);
+              else if (learnerSessions.has(frame.sessionId)) handleLearnerEvent(frame.sessionId, frame.event);
               continue;
             }
             // 仅当前会话可以处理工具结果。
@@ -24623,8 +24886,9 @@ async function main() {
                 }
               }
             }
-          } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested') && learnerSessions.has(frame.sessionId)) {
-            // 黑话学习会话不应向用户提问/请求审批；自动跳过，避免阻塞学习任务。
+          } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested')
+              && (learnerSessions.has(frame.sessionId) || standaloneSessions.has(frame.sessionId))) {
+            // 黑话学习 / 独立工作台会话不应向用户提问/请求审批；自动跳过，避免阻塞任务。
             try {
               if (frame.type === 'question/requested') {
                 await api.respond({
@@ -24700,6 +24964,7 @@ async function main() {
         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
         if (learnerWaiters.size) invalidateSlangLearnerSession();
+        if ([...standaloneWaiters.values()].some(waiter => !waiter.done)) invalidateStandaloneDesktopSession();
         collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
         for (const queue of social.promptTurns.values()) {
           for (const entry of queue) if (!entry.turnId) entry.uncertain = true;

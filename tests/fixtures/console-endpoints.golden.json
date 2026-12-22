@@ -101,6 +101,7 @@
     "/api/send/reply",
     "/api/send/voice",
     "/api/services/llm/save",
+    "/api/services/llm/select",
     "/api/services/snowluma/config",
     "/api/services/snowluma/start",
     "/api/services/snowluma/stop",

@@ -25,35 +25,88 @@ const stableEntry = Object.freeze({
   fiber: stableFiber,
 });
 
-export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, stateDir, fetchImpl } = {}) {
+function cleanString(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function describeProvider(provider) {
+  try {
+    const described = typeof provider?.describe === 'function' ? provider.describe() : null;
+    return described && typeof described === 'object' && !Array.isArray(described) ? described : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeStandaloneSelection(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = cleanString(raw.source);
+  if (source !== 'dsh' && source !== 'provider') return null;
+  const provider = cleanString(raw.provider);
+  const model = cleanString(raw.model);
+  if (!provider || !model) return null;
+  const reasoningEffort = cleanString(raw.reasoningEffort);
+  return { source, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+}
+
+function wrapProvider(provider, reasoningEffort) {
+  const described = describeProvider(provider);
+  const id = cleanString(provider?.id) || cleanString(described.id);
+  return {
+    id,
+    kind: cleanString(provider?.kind) || cleanString(described.kind),
+    local: provider?.local === true || described.local === true,
+    describe: () => ({ ...described, id: cleanString(described.id) || id }),
+    complete: (params = {}) => provider.complete({
+      ...params,
+      reasoningEffort: reasoningEffort !== undefined
+        ? reasoningEffort
+        : (typeof params?.reasoningEffort === 'string' ? params.reasoningEffort : ''),
+    }),
+  };
+}
+
+export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, stateDir, dshProvider, fetchImpl } = {}) {
+  const config = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
   const environment = env && typeof env === 'object' ? env : {};
   const secrets = stateDir ? readProviderSecrets(stateDir) : {};
   const mergedEnv = { ...environment };
-  const vaultEnv = (name, value) => { if (!mergedEnv[name] && value) mergedEnv[name] = value; };
+  const vaultEnv = (key, value) => { if (!mergedEnv[key] && value) mergedEnv[key] = value; };
   vaultEnv('DEEPSEEK_API_KEY', secrets.deepseek);
   vaultEnv('OPENAI_API_KEY', secrets.openai);
-  const providers = [];
+  const entries = [];
   const ids = new Set();
-  const add = (options) => {
+  const addOpenAI = (options) => {
     const id = typeof options?.id === 'string' ? options.id.trim() : '';
     if (!id || ids.has(id)) return;
     ids.add(id);
-    let next = { ...options, id };
+    const next = { ...options, id };
     if (secrets[id] && next.kind !== 'ollama' && (!next.apiKeyEnv || !mergedEnv[next.apiKeyEnv])) {
       const secretKey = '__WHALE_VAULT_' + id.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-      mergedEnv[secretKey] = secrets[id];
+      vaultEnv(secretKey, secrets[id]);
       next.apiKeyEnv = secretKey;
     }
-    providers.push(createOpenAICompatProvider({ ...next, env: mergedEnv, fetchImpl }));
+    entries.push({
+      id,
+      isDsh: false,
+      raw: createOpenAICompatProvider({ ...next, env: mergedEnv, fetchImpl }),
+    });
   };
-  if (Array.isArray(cfg?.providers)) {
-    for (const item of cfg.providers) {
+  const dshDesc = describeProvider(dshProvider);
+  const dshId = cleanString(dshProvider?.id) || cleanString(dshDesc.id) || (dshProvider ? 'dsh' : '');
+  const dshConfigured = Boolean(dshProvider && typeof dshProvider.complete === 'function' && dshId && dshDesc.configured === true);
+  if (dshConfigured) {
+    ids.add(dshId);
+    entries.push({ id: dshId, isDsh: true, raw: dshProvider });
+  }
+  if (Array.isArray(config.providers)) {
+    for (const item of config.providers) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      add(item);
+      addOpenAI(item);
     }
   }
-  if (!ids.has('deepseek') && typeof mergedEnv.DEEPSEEK_API_KEY === 'string' && mergedEnv.DEEPSEEK_API_KEY.trim()) {
-    add({
+  if (!ids.has('deepseek') && cleanString(mergedEnv.DEEPSEEK_API_KEY)) {
+    addOpenAI({
       id: 'deepseek',
       kind: 'openai-compat',
       baseUrl: 'https://api.deepseek.com',
@@ -61,8 +114,8 @@ export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, sta
       apiKeyEnv: 'DEEPSEEK_API_KEY',
     });
   }
-  if (!ids.has('openai') && typeof mergedEnv.OPENAI_API_KEY === 'string' && mergedEnv.OPENAI_API_KEY.trim()) {
-    add({
+  if (!ids.has('openai') && cleanString(mergedEnv.OPENAI_API_KEY)) {
+    addOpenAI({
       id: 'openai',
       kind: 'openai-compat',
       baseUrl: String(mergedEnv.OPENAI_BASE_URL || 'https://api.openai.com').trim(),
@@ -70,19 +123,122 @@ export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, sta
       apiKeyEnv: 'OPENAI_API_KEY',
     });
   }
-  if (!ids.has('ollama') && cfg?.standaloneOllama?.enabled === true) {
-    add({
+  if (!ids.has('ollama') && config?.standaloneOllama?.enabled === true) {
+    addOpenAI({
       id: 'ollama',
       kind: 'ollama',
-      baseUrl: String(cfg.standaloneOllama.baseUrl || 'http://127.0.0.1:11434').trim(),
-      defaultModel: String(cfg.standaloneOllama.model || 'qwen2.5:7b').trim(),
+      baseUrl: String(config.standaloneOllama.baseUrl || 'http://127.0.0.1:11434').trim(),
+      defaultModel: String(config.standaloneOllama.model || 'qwen2.5:7b').trim(),
     });
   }
-  const firstConfigured = providers.find((provider) => provider.describe().configured) ?? providers[0];
-  const dsh = firstConfigured
-    ? { provider: firstConfigured.id, model: firstConfigured.describe().defaultModel || 'deepseek-chat', reasoningEffort: '' }
+  const explicit = normalizeStandaloneSelection(config.standaloneModel);
+  const configuredEntries = entries.filter((entry) => describeProvider(entry.raw).configured === true);
+  const firstConfigured = configuredEntries.find((entry) => !entry.isDsh) ?? null;
+  const dshEntry = entries.find((entry) => entry.isDsh) ?? null;
+  const dshDefaultModel = cleanString(dshDesc.defaultModel) || 'deepseek-flash';
+  const dshDefaultEffort = cleanString(config?.dsh?.reasoningEffort);
+  const hasProviderInputs = (Array.isArray(config.providers) && config.providers.length > 0)
+    || Boolean(cleanString(mergedEnv.DEEPSEEK_API_KEY))
+    || Boolean(cleanString(mergedEnv.OPENAI_API_KEY));
+  const providerEntry = (id) => entries.find((entry) => !entry.isDsh && entry.id === id) ?? null;
+  const defaultModelOf = (entry, fallback = 'deepseek-chat') => cleanString(describeProvider(entry.raw).defaultModel) || fallback;
+  let active = null;
+  if (explicit?.source === 'provider') {
+    const chosen = providerEntry(explicit.provider);
+    if (chosen) {
+      active = {
+        source: 'provider',
+        entry: chosen,
+        model: explicit.model || defaultModelOf(chosen),
+        effort: explicit.reasoningEffort || '',
+      };
+    }
+  }
+  if (!active && explicit?.source === 'dsh' && dshEntry) {
+    active = {
+      source: 'dsh',
+      entry: dshEntry,
+      model: explicit.model || dshDefaultModel,
+      effort: explicit.reasoningEffort || dshDefaultEffort || '',
+    };
+  }
+  if (!active && dshEntry && !hasProviderInputs) {
+    active = {
+      source: 'dsh',
+      entry: dshEntry,
+      model: (explicit?.source === 'dsh' ? explicit.model : '') || cleanString(config.standaloneModel?.model) || dshDefaultModel,
+      effort: (explicit?.source === 'dsh' ? explicit.reasoningEffort : '')
+        || cleanString(config.standaloneModel?.reasoningEffort) || dshDefaultEffort || '',
+    };
+  }
+  if (!active && firstConfigured) {
+    active = {
+      source: 'provider',
+      entry: firstConfigured,
+      model: defaultModelOf(firstConfigured),
+      effort: '',
+    };
+  }
+  if (!active && dshEntry) {
+    active = {
+      source: 'dsh',
+      entry: dshEntry,
+      model: (explicit?.source === 'dsh' ? explicit.model : '') || cleanString(config.standaloneModel?.model) || dshDefaultModel,
+      effort: (explicit?.source === 'dsh' ? explicit.reasoningEffort : '')
+        || cleanString(config.standaloneModel?.reasoningEffort) || dshDefaultEffort || '',
+    };
+  }
+  if (!active && entries.length) {
+    active = {
+      source: 'provider',
+      entry: entries[0],
+      model: defaultModelOf(entries[0]),
+      effort: '',
+    };
+  }
+  const routing = config?.modelRouting ?? config?.routing ?? null;
+  const baseRoute = active
+    ? { provider: active.entry.id, model: active.model, reasoningEffort: active.effort || '' }
     : {};
-  return createProviderRouter({ providers, routing: cfg?.modelRouting ?? cfg?.routing ?? null, dsh });
+  const listRouter = createProviderRouter({
+    providers: entries.map((entry) => wrapProvider(entry.raw, '')),
+    routing,
+    dsh: baseRoute,
+  });
+  return Object.freeze({
+    list: () => listRouter.list(),
+    complete: async (params = {}) => {
+      const input = params && typeof params === 'object' ? params : {};
+      if (!active) {
+        const emptyRouter = createProviderRouter({
+          providers: entries.map((entry) => wrapProvider(entry.raw, '')),
+          routing,
+          dsh: {},
+        });
+        return emptyRouter.complete(input);
+      }
+      const requestedModel = cleanString(input.model);
+      const requestedEffort = cleanString(input.reasoningEffort);
+      let model = active.model;
+      if (active.source === 'dsh' && !explicit && requestedModel && requestedModel !== 'deepseek-flash') {
+        model = requestedModel;
+      }
+      let effort = active.effort;
+      if (active.source === 'dsh') {
+        if (explicit?.reasoningEffort) effort = explicit.reasoningEffort;
+        else if (requestedEffort && (requestedEffort !== 'off' || !effort)) effort = requestedEffort;
+      } else if (!effort && requestedEffort) {
+        effort = requestedEffort;
+      }
+      const callRoute = { provider: active.entry.id, model, reasoningEffort: effort || '' };
+      const callRouter = createProviderRouter({
+        providers: entries.map((entry) => wrapProvider(entry.raw, callRoute.reasoningEffort)),
+        routing,
+        dsh: callRoute,
+      });
+      return callRouter.complete(input);
+    },
+  });
 }
 
 function contentBlocks(content) {
@@ -163,7 +319,15 @@ export function createStandaloneLlmContext({ router, getRouter, supportsImage = 
     const signal = callerSignal && options?.signal
       ? AbortSignal.any([callerSignal, options.signal])
       : (options?.signal || callerSignal);
-    const res = await activeRouter().complete({ tier, messages, tools, maxTokens: options?.maxTokens, signal });
+    const res = await activeRouter().complete({
+      tier,
+      model: options?.model,
+      reasoningEffort: options?.reasoningEffort,
+      messages,
+      tools,
+      maxTokens: options?.maxTokens,
+      signal,
+    });
     if (!res || res.ok !== true) throw new Error('provider-unavailable');
     const text = cleanText(res.text);
     const toolCalls = Array.isArray(res.toolCalls) ? res.toolCalls : [];
