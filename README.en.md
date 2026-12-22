@@ -10,6 +10,7 @@
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-2.1.2-5B8DEF?style=flat-square">
+  <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-57_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -30,6 +31,10 @@
 ---
 
 > **v2.1.2** brings together the **DSH Desktop Personal Agent Workspace**, **QQ Companion AI**, and a **lightweight mobile PWA companion shell (`/mobile`)** on one local SQLite core. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
+
+> [!TIP]
+> **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
+> Browse all **10 categories / 57 entries** right on the homepage, press `/` in the top-right header to search **83 MCP tools** and **9 boards / 48 switches**, toggle light/dark & `中文 / EN`, and follow quickstart paths with screenshots.
 
 ## Surfaces at a Glance
 
@@ -148,6 +153,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 
 | Document | Summary |
 | --- | --- |
+| **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 57 features, 83 MCP tools & `/` instant search (start here)** |
 | [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.1.2` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
