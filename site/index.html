@@ -41,6 +41,17 @@
         <a class="top-link" href="#gallery" data-nav="gallery" data-i18n="navGallery">架构图览</a>
         <a class="top-link" href="#glossary" data-nav="glossary" data-i18n="navGlossary">术语表</a>
         <a class="top-link ext-link" href="https://github.com/Frostyume/xiaojingyu" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <div id="top-search-wrap" class="top-search-wrap">
+          <form id="top-search-form" class="top-search" role="search">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="top-q" type="search" autocomplete="off" aria-keyshortcuts="/" role="combobox" placeholder="搜索功能、工具名…">
+            <kbd>/</kbd>
+          </form>
+          <div id="top-hits" class="hits top-hits" hidden></div>
+        </div>
+        <button id="mob-search-btn" class="icon-btn mob-search-btn" type="button" aria-label="打开搜索" aria-expanded="false" title="搜索">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
         <button id="theme" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换主题">☾</button>
         <button id="lang" class="lang-btn" type="button" aria-label="Switch language">EN</button>
       </div>

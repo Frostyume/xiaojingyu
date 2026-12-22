@@ -53,6 +53,8 @@
       brain: 'M9 4a3 3 0 0 0-3 3v1a3 3 0 0 0-2 5.2A3 3 0 0 0 6 18v1a2 2 0 0 0 4 0V4H9zm6 0h-1v15a2 2 0 0 0 4 0v-1a3 3 0 0 0 2-4.8A3 3 0 0 0 18 8V7a3 3 0 0 0-3-3z',
       shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z',
       wrench: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2-2 2.4-2.4z',
+      cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+      code: 'M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 5l-3 14',
     };
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
@@ -116,6 +118,8 @@
     $('#theme').textContent = document.documentElement.dataset.theme === 'dark' ? '☀' : '☾';
     $('#lang').textContent = lang === 'en' ? '中文' : 'EN';
     $('#search').placeholder = T('sideSearchPh');
+    const topQ = $('#top-q');
+    if (topQ) topQ.placeholder = T('topSearchPh');
     const coreCount = ITEMS.filter(x => x.core).length;
     const allBtn = $('#scope button[data-scope="all"]');
     const coreBtn = $('#scope button[data-scope="core"]');
@@ -180,6 +184,60 @@
     $('#hamb').setAttribute('aria-expanded', 'false');
   }
 
+  function updateTopHits() {
+    const input = $('#top-q');
+    const hits = $('#top-hits');
+    if (!input || !hits) return;
+    const q = input.value.trim();
+    hits.textContent = '';
+    if (!q) { hits.hidden = true; return; }
+    const matches = ITEMS.filter(x => matchItem(x, q));
+    if (!matches.length) {
+      hits.appendChild(el('div', 'hit-item', T('empty')));
+      hits.hidden = false;
+      return;
+    }
+    for (const item of matches.slice(0, 6)) {
+      const b = el('button', 'hit-item');
+      b.type = 'button';
+      const head = el('div', 'hit-head');
+      head.append(el('span', 'hit-code', pick(item, 'titleZh', 'titleEn')), el('span', 'hit-cat', catLabel(item.cat)));
+      b.append(head, richEl('div', 'hit-desc', pick(item, 'sumZh', 'sumEn')));
+      b.addEventListener('click', () => {
+        hits.hidden = true;
+        closeMobSearch();
+        location.hash = '#item/' + item.id;
+      });
+      hits.appendChild(b);
+    }
+    const all = el('button', 'hit-all', `${T('seeAll')} (${matches.length})`);
+    all.type = 'button';
+    all.addEventListener('click', () => {
+      hits.hidden = true;
+      closeMobSearch();
+      location.hash = '#index?q=' + encodeURIComponent(q);
+    });
+    hits.appendChild(all);
+    hits.hidden = false;
+  }
+
+  function openMobSearch() {
+    const wrap = $('#top-search-wrap');
+    if (!wrap) return;
+    wrap.classList.add('open');
+    const btn = $('#mob-search-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+  function closeMobSearch() {
+    const wrap = $('#top-search-wrap');
+    if (!wrap) return;
+    wrap.classList.remove('open');
+    const btn = $('#mob-search-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    const hits = $('#top-hits');
+    if (hits) hits.hidden = true;
+  }
+
   function renderLanding() {
     const host = $('#landing-view');
     host.textContent = '';
@@ -191,85 +249,20 @@
     badge.append(el('span', 'dot'), el('span', '', T('heroBadge')));
     inner.append(badge, el('h1', '', T('heroTitle')), el('p', 'hero-lead', T('heroLead')));
 
-    const wrap = el('div', 'lookup-wrap');
-    const bar = el('form', 'lookup');
-    bar.setAttribute('role', 'search');
-    const ns = 'http://www.w3.org/2000/svg';
-    const mag = document.createElementNS(ns, 'svg');
-    mag.setAttribute('viewBox', '0 0 24 24');
-    mag.setAttribute('width', '20');
-    mag.setAttribute('height', '20');
-    mag.setAttribute('fill', 'none');
-    mag.setAttribute('stroke', 'currentColor');
-    mag.setAttribute('stroke-width', '2');
-    const c = document.createElementNS(ns, 'circle');
-    c.setAttribute('cx', '11'); c.setAttribute('cy', '11'); c.setAttribute('r', '7');
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', 'M20 20l-3.5-3.5');
-    mag.append(c, p);
-
-    const input = el('input');
-    input.id = 'hero-q';
-    input.type = 'search';
-    input.autocomplete = 'off';
-    input.setAttribute('aria-keyshortcuts', '/');
-    input.setAttribute('role', 'combobox');
-    input.placeholder = T('searchPh');
-
-    const kbd = el('kbd', '', '/');
-    const btn = el('button', 'lookup-btn', T('searchBtn'));
-    btn.type = 'submit';
-    bar.append(mag, input, kbd, btn);
-
-    const hits = el('div', 'hits');
-    hits.id = 'hits';
-    hits.hidden = true;
-    wrap.append(bar, hits);
-    inner.appendChild(wrap);
-
-    const updateHits = () => {
-      const q = input.value.trim();
-      hits.textContent = '';
-      if (!q) { hits.hidden = true; return; }
-      const matches = ITEMS.filter(x => matchItem(x, q));
-      if (!matches.length) {
-        hits.appendChild(el('div', 'hit-item', T('empty')));
-        hits.hidden = false;
-        return;
-      }
-      for (const item of matches.slice(0, 5)) {
-        const b = el('button', 'hit-item');
-        b.type = 'button';
-        const head = el('div', 'hit-head');
-        head.append(el('span', 'hit-code', pick(item, 'titleZh', 'titleEn')), el('span', 'hit-cat', catLabel(item.cat)));
-        b.append(head, el('div', 'hit-desc', pick(item, 'sumZh', 'sumEn')));
-        b.addEventListener('click', () => { location.hash = '#item/' + item.id; });
-        hits.appendChild(b);
-      }
-      const all = el('button', 'hit-all', `${T('seeAll')} (${matches.length})`);
-      all.type = 'button';
-      all.addEventListener('click', () => { location.hash = '#index?q=' + encodeURIComponent(q); });
-      hits.appendChild(all);
-      hits.hidden = false;
-    };
-
-    input.addEventListener('input', updateHits);
-    input.addEventListener('focus', () => { if (input.value.trim()) updateHits(); });
-    bar.addEventListener('submit', e => {
-      e.preventDefault();
-      const q = input.value.trim();
-      location.hash = q ? '#index?q=' + encodeURIComponent(q) : '#index';
-    });
-    document.addEventListener('click', e => {
-      if (!wrap.contains(e.target)) hits.hidden = true;
-    });
-
     const tryRow = el('div', 'try-row');
     tryRow.appendChild(el('span', '', T('tryLbl')));
     for (const chip of DATA.quickChips) {
       const b = el('button', 'try-chip', chip);
       b.type = 'button';
-      b.addEventListener('click', () => { input.value = chip; input.focus(); updateHits(); });
+      b.addEventListener('click', () => {
+        if (window.innerWidth <= 760) openMobSearch();
+        const input = $('#top-q');
+        if (input) {
+          input.value = chip;
+          input.focus();
+          updateTopHits();
+        }
+      });
       tryRow.appendChild(b);
     }
     inner.appendChild(tryRow);
@@ -287,49 +280,75 @@
     strip.appendChild(sbox);
     host.appendChild(strip);
 
-    // Directory
-    const dir = el('section', 'directory');
-    const left = el('div');
-    const lHead = el('div', 'dir-head');
-    const allLink = el('a', '', T('allFeatures'));
-    allLink.href = '#index';
-    lHead.append(el('h2', '', T('browseByTask')), allLink);
-    left.appendChild(lHead);
-    for (const task of DATA.tasks) {
-      const row = el('div', 'task-row');
-      const t = el('div', 'task-title');
-      t.append(iconSvg(task.icon), el('span', '', lang === 'en' ? task.en : task.zh));
-      const pills = el('div', 'task-pills');
-      for (const id of task.ids) {
-        const item = BY_ID.get(id);
-        if (!item) continue;
-        const a = el('a', 'pill-link', item.code.split('·')[0].trim().split(' ')[0]);
-        a.href = '#item/' + id;
-        a.title = pick(item, 'titleZh', 'titleEn');
-        pills.appendChild(a);
-      }
-      row.append(t, pills);
-      left.appendChild(row);
+    // All 10 Categories Showcase
+    const catsSec = el('section', 'cats-section');
+    const cHead = el('div', 'cats-head');
+    const headingText = lang === 'en'
+      ? `${T('allCategories')} (${DATA.categories.length} · ${ITEMS.length})`
+      : `${T('allCategories')}（${DATA.categories.length} 大分类 · ${ITEMS.length} 项）`;
+    const cRight = el('div', 'cats-head-right');
+    const legend = el('div', 'cat-legend');
+    for (const [cls, lbl] of [['st-dot-on', T('legendOn')], ['st-dot-off', T('legendOff')], ['st-dot-guard', T('legendGuard')]]) {
+      const sp = el('span');
+      sp.append(el('i', 'st-dot ' + cls), el('span', '', lbl));
+      legend.appendChild(sp);
     }
+    const idxLink = el('a', '', T('fullIndexLink'));
+    idxLink.href = '#index';
+    cRight.append(legend, idxLink);
+    cHead.append(el('h2', '', headingText), cRight);
+    catsSec.appendChild(cHead);
 
-    const right = el('div');
-    const rHead = el('div', 'dir-head');
+    const grid = el('div', 'cat-grid');
+    for (const cat of DATA.categories) {
+      const list = ITEMS.filter(x => x.cat === cat.id);
+      const card = el('div', 'cat-card');
+      const head = el('div', 'cat-card-head');
+      const titleBox = el('div', 'cat-card-title');
+      titleBox.append(
+        iconSvg(cat.icon || 'grid'),
+        el('span', '', lang === 'en' ? cat.en : cat.zh),
+        el('span', 'cat-cnt-pill', list.length),
+      );
+      const vLink = el('a', 'cat-view-link', T('viewCat'));
+      vLink.href = '#index?cat=' + encodeURIComponent(cat.id);
+      head.append(titleBox, vLink);
+
+      const desc = el('p', 'cat-card-desc', lang === 'en' ? (cat.descEn || '') : (cat.descZh || ''));
+      const itemsBox = el('div', 'cat-card-items');
+      for (const item of list) {
+        const a = el('a', 'cat-pill');
+        a.href = '#item/' + item.id;
+        a.title = `${item.code} — ${pick(item, 'sumZh', 'sumEn')}`;
+        const dotCls = item.defaultState === 'on' ? 'st-dot-on' : item.defaultState === 'off' ? 'st-dot-off' : 'st-dot-guard';
+        a.append(el('i', 'st-dot ' + dotCls), el('span', '', pick(item, 'titleZh', 'titleEn').replace(/`/g, '')));
+        itemsBox.appendChild(a);
+      }
+      card.append(head, desc, itemsBox);
+      grid.appendChild(card);
+    }
+    catsSec.appendChild(grid);
+    host.appendChild(catsSec);
+
+    // Quickstart Paths
+    const pathsSec = el('section', 'paths-section');
+    const pHead = el('div', 'dir-head');
     const pLink = el('a', '', T('allPaths'));
     pLink.href = '#paths';
-    rHead.append(el('h2', '', T('learnPaths')), pLink);
-    right.appendChild(rHead);
-    for (const path of DATA.paths.slice(0, 4)) {
+    pHead.append(el('h2', '', T('learnPaths')), pLink);
+    pathsSec.appendChild(pHead);
+    const pGrid = el('div', 'paths-grid');
+    for (const path of DATA.paths) {
       const card = el('a', 'course');
       card.href = '#paths';
       card.append(el('strong', '', lang === 'en' ? path.en : path.zh), el('span', 'course-chain', path.chain));
-      right.appendChild(card);
+      pGrid.appendChild(card);
     }
+    pathsSec.appendChild(pGrid);
     const setup = el('a', 'dir-sublink', T('setupLink'));
     setup.href = '#item/op-cli';
-    right.appendChild(setup);
-
-    dir.append(left, right);
-    host.appendChild(dir);
+    pathsSec.appendChild(setup);
+    host.appendChild(pathsSec);
   }
 
   function buildToc(sections) {
@@ -553,7 +572,7 @@
     buildToc(sections);
   }
 
-  function renderIndex(initQ = '') {
+  function renderIndex(initQ = '', initCat = '') {
     const art = $('#article');
     art.className = 'article wide';
     art.textContent = '';
@@ -567,6 +586,7 @@
     const cSel = el('select');
     cSel.appendChild(new Option(T('fltAllCat'), ''));
     for (const c of DATA.categories) cSel.appendChild(new Option(lang === 'en' ? c.en : c.zh, c.id));
+    if (initCat && CAT_MAP.has(initCat)) cSel.value = initCat;
     const dSel = el('select');
     dSel.appendChild(new Option(T('fltAllDefault'), ''));
     for (const k of ['on', 'off', 'guard']) dSel.appendChild(new Option(stateLabel(k), k));
@@ -739,7 +759,7 @@
       document.body.className = '';
       $('#landing-view').hidden = true;
       $('#doc-grid').hidden = false;
-      if (pathPart === 'index') { view = 'index'; renderIndex(params.get('q') || ''); }
+      if (pathPart === 'index') { view = 'index'; renderIndex(params.get('q') || '', params.get('cat') || ''); }
       else if (pathPart === 'paths') { view = 'paths'; renderPaths(); }
       else if (pathPart === 'gallery') { view = 'gallery'; renderGallery(); }
       else if (pathPart === 'glossary') { view = 'glossary'; renderGlossary(); }
@@ -776,15 +796,46 @@
   $('#lightbox').addEventListener('click', e => { if (e.target === $('#lightbox')) closeLightbox(); });
   $('#dl-offline').addEventListener('click', exportOffline);
 
+  const topWrap = $('#top-search-wrap');
+  const topForm = $('#top-search-form');
+  const topQ = $('#top-q');
+  const mobSearchBtn = $('#mob-search-btn');
+  if (topQ) {
+    topQ.addEventListener('input', updateTopHits);
+    topQ.addEventListener('focus', () => { if (topQ.value.trim()) updateTopHits(); });
+  }
+  if (topForm) {
+    topForm.addEventListener('submit', e => {
+      e.preventDefault();
+      const q = topQ ? topQ.value.trim() : '';
+      const hits = $('#top-hits'); if (hits) hits.hidden = true;
+      closeMobSearch();
+      location.hash = q ? '#index?q=' + encodeURIComponent(q) : '#index';
+    });
+  }
+  if (mobSearchBtn) {
+    mobSearchBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (topWrap?.classList.contains('open')) closeMobSearch();
+      else { openMobSearch(); topQ?.focus(); }
+    });
+  }
+  document.addEventListener('click', e => {
+    if (topWrap && !topWrap.contains(e.target) && e.target !== mobSearchBtn && !mobSearchBtn?.contains(e.target)) {
+      const hits = $('#top-hits'); if (hits) hits.hidden = true;
+      if (window.innerWidth <= 760) closeMobSearch();
+    }
+  });
+
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       closeLightbox();
       closeDrawer();
-      const hits = $('#hits'); if (hits) hits.hidden = true;
+      closeMobSearch();
     } else if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
       e.preventDefault();
-      const target = view === 'landing' ? $('#hero-q') : $('#search');
-      if (target) target.focus();
+      if (window.innerWidth <= 760) openMobSearch();
+      if (topQ) { topQ.focus(); topQ.select?.(); }
     }
   });
 
