@@ -261,5 +261,6 @@ export const auditCases = [
   'standalone-app.test.mjs',
   'standalone-e2e.test.mjs',
   'standalone-launcher.test.mjs',
+  'services-integration.test.mjs',
   'desktop-tauri-contract.test.mjs',
 ];

@@ -417,6 +417,7 @@ export function createStandaloneAppHandler({
   const callGetPort = typeof getPort === 'function' ? getPort : () => undefined;
   const peerController = new AbortController();
   const peer = { principal: { kind: 'owner' }, signal: peerController.signal };
+  const resolvedStateDir = stateDir || path.join(rootDir, 'state');
   let host = null;
   let cachedRouter = null;
   let cachedRouterKey = null;
@@ -429,11 +430,17 @@ export function createStandaloneAppHandler({
     let key = null;
     try { key = JSON.stringify(cfg); } catch {}
     if (!hasCachedRouter || key === null || key !== cachedRouterKey) {
-      cachedRouter = buildStandaloneProviderRouter({ cfg, fetchImpl });
+      cachedRouter = buildStandaloneProviderRouter({ cfg, stateDir: resolvedStateDir, fetchImpl });
       cachedRouterKey = key;
       hasCachedRouter = true;
     }
     return cachedRouter;
+  }
+
+  function resetRouter() {
+    cachedRouter = null;
+    cachedRouterKey = null;
+    hasCachedRouter = false;
   }
 
   function readPortraits() {
@@ -581,5 +588,5 @@ export function createStandaloneAppHandler({
     return false;
   }
 
-  return { handle, dispose };
+  return { handle, dispose, resetRouter, activeRouter };
 }

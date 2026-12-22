@@ -229,6 +229,8 @@ const required = [
   'services/social/life/ports/notice-window.js',
   'console/standalone-llm-ctx.js',
   'console/standalone-app.js',
+  'console/standalone-secrets.js',
+  'console/routes-services.js',
   'tools/standalone-launcher.mjs',
   '.github/workflows/desktop-build.yml',
   'apps/desktop-tauri/Cargo.toml',

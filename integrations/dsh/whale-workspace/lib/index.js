@@ -602,21 +602,32 @@ export function readWorkspace(config, now = Date.now(), onKey = null) {
   return readStatus(config, now, key => onKey?.(key));
 }
 
-function readActiveLock(dir) {
+function readLockCandidates(dir) {
+  let bridge = null;
+  let standalone = null;
+  let lastError = null;
+  let found = false;
   try {
-    return { kind: 'bridge', pid: smallFile(dir, 'bridge.lock', 32) };
+    const raw = smallFile(dir, 'bridge.lock', 32);
+    found = true;
+    if (/^[1-9]\d*$/.test(raw)) bridge = raw;
   } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
+    if (error?.code !== 'ENOENT') lastError = error;
   }
-  const raw = smallFile(dir, 'standalone.lock', 512);
   try {
+    const raw = smallFile(dir, 'standalone.lock', 512);
+    found = true;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
         parsed.ownerTag === 'whale-standalone' && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
-      return { kind: 'standalone', pid: String(parsed.pid) };
+      standalone = String(parsed.pid);
     }
-  } catch { /* malformed standalone.lock fails closed as invalid below */ }
-  return { kind: 'standalone', pid: '' };
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) lastError = error;
+  }
+  if (!found) throw lastError ?? Object.assign(new Error('offline'), { code: 'ENOENT' });
+  if (lastError && bridge === null && standalone === null) throw lastError;
+  return { bridge, standalone };
 }
 
 function readStatus(config, now, onPrivate) {
@@ -630,11 +641,15 @@ function readStatus(config, now, onPrivate) {
   try {
     const dir = customStateDir || path.join(root, 'state');
     if (!fs.lstatSync(dir).isDirectory()) return { state: 'invalid' };
-    const lock = readActiveLock(dir);
+    const locks1 = readLockCandidates(dir);
     const row = JSON.parse(smallFile(dir, 'runtime-health.json', 16_384));
-    const lock2 = readActiveLock(dir);
-    if (!/^[1-9]\d*$/.test(lock.pid) || row?.protocol !== 2 || !Number.isSafeInteger(row.pid) ||
-        String(row.pid) !== lock.pid || lock2.kind !== lock.kind || lock2.pid !== lock.pid ||
+    const locks2 = readLockCandidates(dir);
+    const pidStr = row?.protocol === 2 && Number.isSafeInteger(row.pid) && row.pid > 0 ? String(row.pid) : '';
+    const lockMatched = pidStr && (
+      (locks1.bridge === pidStr && locks2.bridge === pidStr) ||
+      (locks1.standalone === pidStr && locks2.standalone === pidStr)
+    );
+    if (!lockMatched ||
         typeof row.instance !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(row.instance) ||
         !Number.isSafeInteger(row.startedAt) || !Number.isSafeInteger(row.at) ||
         row.startedAt < 0 || row.at < row.startedAt || row.at > now) return { state: 'invalid' };

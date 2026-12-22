@@ -3,6 +3,7 @@
 // - 单实例探测与复用（防止与 QQ 桥接争抢同一份 SQLite 状态库）；
 // - 零 QQ / 零 DSH 独立 HTTP 服务（/app + /api/standalone/* + 极简只读路由）；
 // - --json-handshake 单行 JSON stdout 握手 + stdin 私有命令（令牌绝不出现在 ready 事件、命令行或 URL）。
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -16,10 +17,12 @@ import { validConsoleTokenShape } from '../console/policy.js';
 import { handleLiveRequest } from '../console/live.js';
 import { handleMobileRequest } from '../console/mobile.js';
 import { createStandaloneAppHandler } from '../console/standalone-app.js';
+import { createServicesRouteHandler } from '../console/routes-services.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { createMemoryRouteHandler } from '../console/routes-memory.js';
 import { createGovernanceRouteHandler } from '../console/routes-governance.js';
 import { createActionLedger } from '../runtime/kernel/action-envelope.js';
+import { requestRestart } from '../runtime/kernel/supervisor.js';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -47,6 +50,9 @@ const state = {
   instanceLock: null,
   ownsInstanceLock: false,
   standaloneApp: null,
+  handleServices: null,
+  managedBridge: null,
+  engineKind: 'lite',
   actionLedger: null,
   readline: null,
   shuttingDown: false,
@@ -79,7 +85,7 @@ function badArg(message) {
 }
 
 function parseArgs(argv) {
-  const parsed = { root: null, port: null, stateDir: null, portraits: null, jsonHandshake: false };
+  const parsed = { root: null, port: null, stateDir: null, portraits: null, engine: 'auto', jsonHandshake: false };
   const valueFor = (name, index) => {
     const arg = argv[index];
     if (arg === name) {
@@ -105,6 +111,14 @@ function parseArgs(argv) {
     if (hit) { parsed.stateDir = hit.value; i = hit.nextIndex; continue; }
     hit = valueFor('--portraits', i);
     if (hit) { parsed.portraits = hit.value; i = hit.nextIndex; continue; }
+    hit = valueFor('--engine', i);
+    if (hit) {
+      const val = String(hit.value || '').trim().toLowerCase();
+      if (!['auto', 'full', 'lite'].includes(val)) throw badArg('--engine 必须是 auto、full 或 lite');
+      parsed.engine = val;
+      i = hit.nextIndex;
+      continue;
+    }
     throw badArg(`未知参数：${arg}`);
   }
   return parsed;
@@ -227,13 +241,12 @@ function loadOrCreateConsoleToken(stateDir) {
   return token;
 }
 
-function readPersistedToken(stateDir) {
+function readConsoleTokenForDir(root, stateDir) {
   try {
-    const token = fs.readFileSync(path.join(stateDir, 'console-token'), 'utf8').trim();
-    return validConsoleTokenShape(token) ? token : null;
-  } catch {
-    return null;
-  }
+    const cfg = readJsonSafe(path.join(root, 'config.json'), {});
+    if (validConsoleTokenShape(cfg?.consoleToken)) return cfg.consoleToken;
+  } catch { /* fallback to state/console-token */ }
+  return readPersistedToken(stateDir);
 }
 
 function makeReadBody(req) {
@@ -306,6 +319,43 @@ function failStartup(code, exitCode = 1) {
   }
 }
 
+function readPersistedToken(stateDir) {
+  try {
+    const token = fs.readFileSync(path.join(stateDir, 'console-token'), 'utf8').trim();
+    return validConsoleTokenShape(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+function stopManagedBridge() {
+  const child = state.managedBridge;
+  if (!child || child.exitCode !== null) {
+    state.managedBridge = null;
+    return Promise.resolve();
+  }
+  state.managedBridge = null;
+  return new Promise((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+    child.once('exit', done);
+    try {
+      requestRestart(state.stateDir, child.pid);
+    } catch {
+      try { child.kill(); } catch { done(); }
+    }
+    const timer = setTimeout(() => {
+      try { if (child.exitCode === null) child.kill(); } catch { /* ignore */ }
+      setTimeout(done, 400).unref?.();
+    }, 6000);
+    timer.unref?.();
+  });
+}
+
 function shutdown() {
   if (state.shutdownPromise) return state.shutdownPromise;
   if (state.shuttingDown) return Promise.resolve();
@@ -313,6 +363,8 @@ function shutdown() {
   state.shutdownPromise = (async () => {
     if (state.heartbeatTimer) { clearInterval(state.heartbeatTimer); state.heartbeatTimer = null; }
     if (state.keepAliveTimer) { clearInterval(state.keepAliveTimer); state.keepAliveTimer = null; }
+    try { state.handleServices?.dispose?.(); } catch { /* ignore */ }
+    await stopManagedBridge();
     const server = state.server;
     if (server && server.listening) {
       await new Promise((resolve) => {
@@ -346,7 +398,7 @@ function issueToken() {
     writeLine({ event: 'token-denied', code: 'already-consumed' });
     return;
   }
-  const token = state.reused ? readPersistedToken(state.stateDir) : state.sessionToken;
+  const token = state.reused ? readConsoleTokenForDir(state.root, state.stateDir) : state.sessionToken;
   if (typeof token !== 'string' || !validConsoleTokenShape(token)) {
     writeLine({ event: 'token-denied', code: 'token-unavailable' });
     return;
@@ -396,6 +448,7 @@ function announceReady() {
     event: 'ready',
     port: state.boundPort,
     reused: state.reused === true,
+    engine: state.engineKind,
     authRequired: true,
     url: `http://${LISTEN_HOST}:${state.boundPort}/app`,
   };
@@ -403,7 +456,72 @@ function announceReady() {
     writeLine(payload);
     return;
   }
-  process.stdout.write(`小鲸鱼独立工作台${state.reused ? '已复用存活实例' : '已启动'}：${payload.url}\n`);
+  process.stdout.write(`小鲸鱼独立工作台${state.reused ? '已复用存活实例' : '已启动'}（${state.engineKind}）：${payload.url}\n`);
+}
+
+function resolveFullBridgeEntry(root) {
+  const override = String(process.env.WHALE_FULL_BRIDGE_ENTRY || '').trim();
+  if (override && fs.existsSync(override)) return override;
+  for (const rel of ['src/bridge.js', 'app/whale.js']) {
+    const candidate = path.join(root, rel);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+async function startFullEngine({ stateDir, root, portraitsPath, entryFile }) {
+  const env = { ...process.env, QQ_BRIDGE_GUARDED: '1' };
+  if (portraitsPath) env.XIAOJINGYU_PORTRAITS_FILE = portraitsPath;
+  const child = spawn(process.execPath, [entryFile], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    windowsHide: true,
+  });
+  let errTail = '';
+  child.stderr?.on('data', (chunk) => {
+    errTail = (errTail + chunk.toString('utf8')).slice(-1024);
+  });
+  state.managedBridge = child;
+  state.engineKind = 'full';
+
+  const deadline = Date.now() + 25_000;
+  let readyPort = 0;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      stderrLog(`完整桥接进程提前退出（code=${child.exitCode}）：${errTail.trim()}`);
+      failStartup('bridge-exited', 1);
+      return false;
+    }
+    const row = readJsonFile(path.join(stateDir, 'runtime-health.json'));
+    const port = Number(row?.consolePort);
+    if (row && Number(row.pid) === child.pid && row.console === true &&
+        Number.isInteger(port) && port > 0 && port <= 65535) {
+      if (await probeStandaloneManifest(port)) {
+        readyPort = port;
+        break;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  if (!readyPort) {
+    stderrLog(`完整桥接启动超时：${errTail.trim()}`);
+    await stopManagedBridge();
+    failStartup('bridge-timeout', 1);
+    return false;
+  }
+  child.once('exit', (code) => {
+    if (state.managedBridge === child && !state.shuttingDown) {
+      stderrLog(`托管桥接已退出（code=${code}），同步结束启动器`);
+      state.managedBridge = null;
+      void shutdown();
+    }
+  });
+  state.boundPort = readyPort;
+  state.sessionToken = readConsoleTokenForDir(root, stateDir);
+  attachLifecycle();
+  announceReady();
+  return true;
 }
 
 async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
@@ -492,6 +610,22 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
       : []),
     getDailyTokenCost: () => 0,
   });
+  const handleServicesRequest = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    getEngineKind: () => 'lite',
+    getConsolePort: () => state.server?.address()?.port ?? state.boundPort,
+    getStartedAt: () => state.startedAt,
+    isStorageReady: () => false,
+    isDshReady: () => false,
+    getDshModel: () => '',
+    snowlumaHealthSnapshot: () => ({ connected: false }),
+    writeConfigFile: (next) => atomicWriteJson(path.join(root, 'config.json'), next),
+    resetStandaloneRouter: () => standaloneApp.resetRouter(),
+    getProviderList: () => standaloneApp.activeRouter?.()?.list?.() ?? [],
+  });
+  state.handleServices = handleServicesRequest;
 
   const buildLiveSnapshot = () => ({
     ok: true,
@@ -576,6 +710,7 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
       if (await handlePersonalRequest({ req, url, readBody, sendJson })) return;
       if (await handleMemoryRequest({ req, url, readBody, sendJson })) return;
       if (await handleGovernanceRequest({ req, url, readBody, sendJson })) return;
+      if (await handleServicesRequest({ req, url, readBody, sendJson })) return;
       sendJson({ ok: false, error: 'not found' }, 404);
     } catch (error) {
       const status = Number(error?.statusCode) || 500;
@@ -688,11 +823,30 @@ async function main() {
   if (reusable) {
     state.reused = true;
     state.boundPort = reusable.port;
+    state.engineKind = 'reused';
     attachLifecycle();
     announceReady();
     return;
   }
 
+  const fullEntry = resolveFullBridgeEntry(root);
+  const shouldUseFull = parsed.engine === 'full' || (
+    parsed.engine === 'auto' &&
+    !parsed.stateDir &&
+    parsed.port === null &&
+    fs.existsSync(path.join(root, 'config.json')) &&
+    Boolean(fullEntry)
+  );
+  if (shouldUseFull) {
+    if (!fullEntry) {
+      failStartup('bridge-entry-missing', 1);
+      return;
+    }
+    await startFullEngine({ stateDir, root, portraitsPath, entryFile: fullEntry });
+    return;
+  }
+
+  state.engineKind = 'lite';
   await startFresh({ stateDir, root, cfg, port: requestedPort, portraitsPath });
 }
 

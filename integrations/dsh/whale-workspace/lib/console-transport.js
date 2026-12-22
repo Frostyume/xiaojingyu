@@ -51,7 +51,7 @@ const get = new Set([
   '/api/config/schema', '/api/onboarding/status', '/api/brief/proactive', '/api/daily-report/preview', '/api/dsh/model', '/api/dsh/effort',
   '/api/inner-life/status', '/api/inner-life/candidates', '/api/inner-life/ai-tips',
   '/api/inner-life/owner-features', '/api/inner-life/share-modules', '/api/inner-life/qzone',
-  '/api/governance/status', '/api/governance/audit/receipt',
+  '/api/governance/status', '/api/governance/audit/receipt', '/api/services/status',
 ]);
 const post = new Set([
   '/api/features/control', '/api/features/advanced', '/api/features/reset-advanced', '/api/features/life-panel',
@@ -82,6 +82,7 @@ const post = new Set([
   '/api/simulation/initial-prompt', '/api/simulation/tool-log/clear', '/api/simulation/feedback-clear',
   '/api/simulation/memory-update', '/api/simulation/memory-remove', '/api/simulation/memory-clear',
   '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
+  '/api/services/snowluma/start', '/api/services/snowluma/stop', '/api/services/snowluma/config', '/api/services/llm/save',
   '/api/simulation/person-dossier',
 ]);
 // 动态条目：黑话单条操作。方法逐条判定，未列出的方法一律拒绝。

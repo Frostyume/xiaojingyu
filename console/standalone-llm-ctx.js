@@ -2,6 +2,7 @@
 // minimal ctx contract required by integrations/dsh/whale-workspace/lib/workspace-dialog-model.js.
 // Zero DSH dependency; no disk reads, state writes, logging or credential exposure.
 import { createOpenAICompatProvider, createProviderRouter } from '../runtime/kernel/providers.js';
+import { readProviderSecrets } from './standalone-secrets.js';
 
 const PROVIDER_ID = 'deepseek-official';
 const PROVIDER_OWNER = '@deepseek-ai/dsh-llm-deepseek-api-key';
@@ -24,15 +25,26 @@ const stableEntry = Object.freeze({
   fiber: stableFiber,
 });
 
-export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, fetchImpl } = {}) {
+export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, stateDir, fetchImpl } = {}) {
   const environment = env && typeof env === 'object' ? env : {};
+  const secrets = stateDir ? readProviderSecrets(stateDir) : {};
+  const mergedEnv = { ...environment };
+  const vaultEnv = (name, value) => { if (!mergedEnv[name] && value) mergedEnv[name] = value; };
+  vaultEnv('DEEPSEEK_API_KEY', secrets.deepseek);
+  vaultEnv('OPENAI_API_KEY', secrets.openai);
   const providers = [];
   const ids = new Set();
   const add = (options) => {
     const id = typeof options?.id === 'string' ? options.id.trim() : '';
     if (!id || ids.has(id)) return;
     ids.add(id);
-    providers.push(createOpenAICompatProvider({ ...options, id, env: environment, fetchImpl }));
+    let next = { ...options, id };
+    if (secrets[id] && next.kind !== 'ollama' && (!next.apiKeyEnv || !mergedEnv[next.apiKeyEnv])) {
+      const secretKey = '__WHALE_VAULT_' + id.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+      mergedEnv[secretKey] = secrets[id];
+      next.apiKeyEnv = secretKey;
+    }
+    providers.push(createOpenAICompatProvider({ ...next, env: mergedEnv, fetchImpl }));
   };
   if (Array.isArray(cfg?.providers)) {
     for (const item of cfg.providers) {
@@ -40,7 +52,7 @@ export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, fet
       add(item);
     }
   }
-  if (!ids.has('deepseek') && typeof environment.DEEPSEEK_API_KEY === 'string' && environment.DEEPSEEK_API_KEY.trim()) {
+  if (!ids.has('deepseek') && typeof mergedEnv.DEEPSEEK_API_KEY === 'string' && mergedEnv.DEEPSEEK_API_KEY.trim()) {
     add({
       id: 'deepseek',
       kind: 'openai-compat',
@@ -49,12 +61,12 @@ export function buildStandaloneProviderRouter({ cfg = {}, env = process.env, fet
       apiKeyEnv: 'DEEPSEEK_API_KEY',
     });
   }
-  if (!ids.has('openai') && typeof environment.OPENAI_API_KEY === 'string' && environment.OPENAI_API_KEY.trim()) {
+  if (!ids.has('openai') && typeof mergedEnv.OPENAI_API_KEY === 'string' && mergedEnv.OPENAI_API_KEY.trim()) {
     add({
       id: 'openai',
       kind: 'openai-compat',
-      baseUrl: String(environment.OPENAI_BASE_URL || 'https://api.openai.com').trim(),
-      defaultModel: String(environment.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+      baseUrl: String(mergedEnv.OPENAI_BASE_URL || 'https://api.openai.com').trim(),
+      defaultModel: String(mergedEnv.OPENAI_MODEL || 'gpt-4o-mini').trim(),
       apiKeyEnv: 'OPENAI_API_KEY',
     });
   }

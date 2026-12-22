@@ -109,17 +109,25 @@ fn main() {
                 bridge: Arc::new(bridge),
             });
 
-            // 全局快捷键 Alt+Space：仅在用户按键时切换主窗口显隐与聚焦，零后台监视。
-            let shortcut: Shortcut = "Alt+Space"
-                .parse()
-                .map_err(|error| format!("解析全局快捷键 Alt+Space 失败：{error}"))?;
-            app.global_shortcut()
-                .on_shortcut(shortcut, |app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        toggle_main(app);
+            // 全局快捷键：优先 Alt+Space，被占用则回退 Ctrl+Alt+Space；均被占用时仅告警不崩溃。
+            let mut bound = None;
+            for key in ["Alt+Space", "Ctrl+Alt+Space"] {
+                if let Ok(shortcut) = key.parse::<Shortcut>() {
+                    if app.global_shortcut().on_shortcut(shortcut, |app, _shortcut, event| {
+                        if event.state == ShortcutState::Pressed {
+                            toggle_main(app);
+                        }
+                    }).is_ok() {
+                        bound = Some(key);
+                        break;
                     }
-                })
-                .map_err(|error| format!("注册全局快捷键 Alt+Space 失败：{error}"))?;
+                }
+            }
+            if let Some(key) = bound {
+                eprintln!("[xiaojingyu] 全局快捷键已绑定：{key}");
+            } else {
+                eprintln!("[xiaojingyu] 全局快捷键已被占用，跳过注册（仍可通过系统托盘显隐）");
+            }
 
             build_tray(app)?;
             Ok(())

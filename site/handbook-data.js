@@ -1,6 +1,6 @@
-// 小鲸鱼功能手册数据源 (v2.2.1) — 中英双语、零遗漏、纯静态
+// 小鲸鱼功能手册数据源 (v2.3.0) — 中英双语、零遗漏、纯静态
 window.WHALE_HB_DATA = {
-  "version": "2.2.1",
+  "version": "2.3.0",
   "stats": [
     {
       "num": "11",
@@ -45,7 +45,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "架构图览",
       "navGlossary": "术语表",
       "downloadOffline": "下载离线手册 ↓",
-      "heroBadge": "v2.2.1 · Local-First Personal Agent",
+      "heroBadge": "v2.3.0 · Local-First Personal Agent",
       "heroTitle": "小鲸鱼功能手册",
       "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 83 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
@@ -131,7 +131,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "Gallery",
       "navGlossary": "Glossary",
       "downloadOffline": "Download offline ↓",
-      "heroBadge": "v2.2.1 · Local-First Personal Agent",
+      "heroBadge": "v2.3.0 · Local-First Personal Agent",
       "heroTitle": "XiaoJingYu Handbook",
       "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 83 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",
@@ -760,34 +760,34 @@ window.WHALE_HB_DATA = {
         "Alt+Space",
         "免 DSH"
       ],
-      "sumZh": "无需安装 DSH 或连接 QQ，通过独立 Web `/app` 或极薄 Tauri 2.0 原生桌面壳，就能直接运行与 DSH 插件完全同源的小鲸鱼工作台。",
-      "sumEn": "Run the exact same Xiaojingyu workspace UI without DSH or QQ via the standalone `/app` loopback server or the thin Tauri 2.0 native desktop shell.",
-      "useZh": "当你只想在电脑上安静地使用小鲸鱼、不想额外部署 DSH 或接入 QQ，或者希望拥有带系统托盘常驻、支持 `Alt+Space` 一键全局呼出的原生 Windows 窗口时，选独立工作台最省心。它与 DSH 插件共享同一套前端代码，主入口、对话体验和运行中心视图保持一致，还能直连已配置的 DeepSeek、OpenAI 兼容接口或本地 Ollama。",
-      "useEn": "Choose the standalone workspace when you want Xiaojingyu on your desktop without installing DSH or connecting QQ, or when you prefer a native Windows window with system-tray residency and an `Alt+Space` global toggle. It serves the exact same frontend as the DSH plugin and connects directly to configured DeepSeek, OpenAI-compatible, or local Ollama providers.",
+      "sumZh": "All-in-One 一体化独立桌面版：无需另开终端或部署 DSH，一个窗口即可托管完整桥接引擎（SQLite + 13 视图运行中心 + 生活管家）、一键启停 SnowLuma QQ 网关，并在应用内直接配置对话模型。",
+      "sumEn": "All-in-One standalone desktop workspace: supervise the full bridge engine (SQLite + 13-view Control Center + Life Butler), manage SnowLuma QQ gateway in 1 click, and configure LLM providers right inside the app without DSH or a terminal.",
+      "useZh": "当你希望双击一个桌面应用就用上全部功能——不需要单独安装 DSH、不需要开命令行启停桥接和 SnowLuma——直接选独立工作台。启动器默认 `--engine auto`，检测到 `config.json` 与完整入口时自动托管全功能引擎（否则回退轻量模式）。应用内内置「配置模型」（DeepSeek / OpenAI 兼容 / 本地 Ollama，密钥只落 `0600` 本机密钥库 `state/provider-secrets.json` 并热重载）与「启动 / 停止托管 SnowLuma」按钮，全局呼出快捷键默认 `Alt+Space`，若被占用自动回退为 `Ctrl+Alt+Space`。",
+      "useEn": "Launch one native desktop app for everything without installing DSH or keeping terminals open. With `--engine auto`, the launcher supervises the full bridge engine whenever `config.json` and the bridge entry exist (falling back to lite mode otherwise). Configure DeepSeek, OpenAI-compatible APIs, or local Ollama directly in-app (keys stored in `0600` `state/provider-secrets.json` with instant hot-reload), toggle managed SnowLuma in 1 click, and summon the window with `Alt+Space` (auto-falling back to `Ctrl+Alt+Space` if occupied).",
       "sampleLabel": "独立启动与桌面壳握手命令",
-      "sample": "npm run standalone\n# 浏览器访问：http://127.0.0.1:3100/app\n# Tauri 桌面壳内部拉起方式：\nnode tools/standalone-launcher.mjs --json-handshake",
+      "sample": "npm run standalone\n# 浏览器访问：http://127.0.0.1:3100/app\n# Tauri 桌面壳内部拉起方式（auto / full / lite）：\nnode tools/standalone-launcher.mjs --engine auto --json-handshake",
       "sampleOutBanner": "单行 JSON 握手回执（令牌绝不落命令行或 URL）",
-      "sampleOut": "{\"event\":\"ready\",\"port\":3100,\"reused\":false,\"authRequired\":true,\"url\":\"http://127.0.0.1:3100/app\"}\n# 随后壳进程经私有 stdin 发送 {\"cmd\":\"get-token\"} 领取一次性令牌，取出即销毁",
+      "sampleOut": "{\"event\":\"ready\",\"port\":3100,\"reused\":false,\"engine\":\"full\",\"authRequired\":true,\"url\":\"http://127.0.0.1:3100/app\"}\n# 随后壳进程经私有 stdin 发送 {\"cmd\":\"get-token\"} 领取一次性令牌，取出即销毁",
       "how": [
         [
-          "单源 UI（零重复前端）",
-          "独立 `/app`、Tauri 桌面壳与 DSH 插件都直接加载同一份 `integrations/dsh/whale-workspace/lib/client.js`，不会出现两套界面进度不一致的问题。后续升级只要更新这一份客户端，三种形态同步获得新功能。",
-          "Standalone `/app`, the Tauri shell, and the DSH plugin all serve the exact same `integrations/dsh/whale-workspace/lib/client.js`, eliminating UI drift across deployment modes."
+          "一体化引擎监督（auto / full / lite）",
+          "`tools/standalone-launcher.mjs` 默认以 `--engine auto` 启动：检测到完整入口与 `config.json` 时托管全功能桥接引擎（SQLite、任务/日程/邮件/记忆/生活管家、13 视图运行中心），返回 `engine: \"full\"`；否则启动零 DSH/零 QQ 轻量服务。退出时通过 `requestRestart` 优雅停机。",
+          "`tools/standalone-launcher.mjs` defaults to `--engine auto`: it supervises the full bridge engine when `config.json` and entry exist (`engine: \"full\"`), falling back to lite mode otherwise, and shuts down gracefully via `requestRestart`."
         ],
         [
-          "零 DSH / 零 QQ 独立内核",
-          "`tools/standalone-launcher.mjs` 在完全没有 DSH 与 QQ 的环境里起本机回环 HTTP 服务，通过 `console/standalone-llm-ctx.js` 把 DeepSeek、OpenAI 兼容接口或本地 Ollama 适配成工作台所需的对话上下文，并挂载极简只读控制台路由。",
-          "`tools/standalone-launcher.mjs` starts a loopback HTTP server without DSH or QQ, adapting DeepSeek, OpenAI-compatible APIs, or local Ollama via `console/standalone-llm-ctx.js`."
+          "应用内模型配置与 0600 密钥库",
+          "「与我对话」离线提示与「运行中心 · 总览」均内置「配置模型」表单，支持 DeepSeek、OpenAI 兼容接口（限 HTTPS 或本机回环 HTTP）与本地 Ollama（限本机回环 HTTP）。API Key 经 `console/standalone-secrets.js` 以 `0600` 原子写入 `state/provider-secrets.json`，绝不写入 `config.json`、绝不回传明文，并经 `resetRouter()` 即时热重载。",
+          "Both the chat offline banner and Control Center Overview embed the model config form for DeepSeek, OpenAI-compatible APIs (HTTPS or loopback HTTP), and local Ollama (loopback HTTP only). API keys are saved strictly to `0600` `state/provider-secrets.json`, never in `config.json`, and hot-reload instantly via `resetRouter()`."
         ],
         [
-          "单实例探测与安全复用",
-          "启动前会检查 `state/bridge.lock`、`state/standalone.lock`、30 秒内的 `runtime-health.json` 协议 2 心跳以及 `/app/manifest.json` 探活；如果已有健康实例在运行，就直接复用它的端口，防止多个进程争抢同一份 SQLite 状态库。",
-          "Before binding, it checks `bridge.lock`, `standalone.lock`, a fresh (<30s) protocol-2 heartbeat, and `/app/manifest.json`; healthy running instances are reused safely to avoid SQLite contention."
+          "内置 SnowLuma 网关托管",
+          "`console/routes-services.js` 提供 `GET /api/services/status` 与 `POST /api/services/snowluma/{start,stop,config}`：无代理环境变量拉起 `launcher.bat`，仅允许停止由本应用托管的 PID，不会强杀外部进程；智能体令牌调用一律 403。",
+          "`console/routes-services.js` exposes `GET /api/services/status` and `POST /api/services/snowluma/{start,stop,config}`: launches `launcher.bat` proxy-free, stops only its own managed PID, and returns 403 to agent tokens."
         ],
         [
-          "Tauri 2.0 最小权限桌面壳",
-          "原生壳仅负责系统托盘菜单（显示小鲸鱼 / 隐藏到托盘 / 退出小鲸鱼）、单实例聚焦与 `Alt+Space` 呼出。WebView CSP 硬锁 `127.0.0.1`，ACL 只额外授予 `allow-take-launch-token`，不引入 `fs`、`shell` 或 `http` 等高危插件。",
-          "The thin Rust shell handles tray actions, single-instance focus, and `Alt+Space` toggling. WebView CSP is locked to `127.0.0.1`, ACL grants only `allow-take-launch-token`, and no `fs`/`shell`/`http` plugins are bundled."
+          "单源 UI 与锁/热键容错",
+          "独立 `/app`、Tauri 壳与 DSH 插件共用同一份 `integrations/dsh/whale-workspace/lib/client.js`。心跳探测使用 `readLockCandidates(dir)` 防止陈旧 `bridge.lock` 遮蔽 `standalone.lock`；原生壳注册 `Alt+Space` 失败时自动回退绑定 `Ctrl+Alt+Space`，不再崩溃。",
+          "Standalone `/app`, Tauri shell, and DSH plugin share one `client.js`. Heartbeat checks use `readLockCandidates(dir)` so stale `bridge.lock` files never shadow `standalone.lock`. If `Alt+Space` is occupied, the shell falls back to `Ctrl+Alt+Space` without crashing."
         ]
       ],
       "opts": [

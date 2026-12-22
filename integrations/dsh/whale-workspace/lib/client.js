@@ -4263,7 +4263,25 @@ window.__ModuleLoader__.load({
             } else if (frame.state === 'streaming') {
               if (notices.children.length) say('');
               session.poll = setTimeout(() => { if (live() && busy()) void request('read'); }, 160);
-            } else if (frame.state === 'offline') say('模型暂不可用，请检查 DSH 设置。', true, true);
+            } else if (frame.state === 'offline') {
+              if (api.standalone) {
+                say('尚未配置对话模型。填入 DeepSeek / OpenAI API Key 或启用本地 Ollama 即可直接对话。', true, true);
+                const cfgBox = element('div', '', 'wh-inline-llm');
+                cfgBox.hidden = true;
+                const toggleBtn = button('配置模型', () => {
+                  cfgBox.hidden = !cfgBox.hidden;
+                  if (!cfgBox.hidden && !cfgBox.children.length) {
+                    cfgBox.append(cxModelConfigForm(consoleCall, () => {
+                      cfgBox.hidden = true;
+                      void request('read');
+                    }));
+                  }
+                });
+                notices.append(toggleBtn, cfgBox);
+              } else {
+                say('模型暂不可用，请检查 DSH 设置。', true, true);
+              }
+            }
             else if (frame.state === 'stopped') say('已停止生成，可以继续提问。');
             else if (frame.state === 'error') say('回复未完成，本次请求可能已计费。可重新编辑提问，确认后发送。');
             else say('');
@@ -13399,13 +13417,128 @@ window.__ModuleLoader__.load({
         return card;
       }
 
-      async function cxViewOverview({ get, act, select }) {
-        const [status, presets, rice, outer, stickers, esports, dsh, activity, sessions, pending] = await Promise.all([
+      function cxModelConfigForm(callConsole, onSaved, initialPreset = 'deepseek') {
+        const wrap = element('div', '', 'wh-llm-form');
+        const presetLabel = element('label', '模型服务');
+        const presetSel = element('select');
+        for (const [val, text] of [['deepseek', 'DeepSeek 官方'], ['openai', 'OpenAI 兼容接口'], ['ollama', '本地 Ollama（免 Key）']]) {
+          const opt = element('option', text);
+          opt.value = val;
+          if (val === initialPreset) opt.selected = true;
+          presetSel.append(opt);
+        }
+        presetLabel.append(presetSel);
+        const urlLabel = element('label', '接口地址');
+        const urlInput = element('input');
+        urlInput.type = 'text';
+        urlInput.placeholder = 'https://api.deepseek.com';
+        urlLabel.append(urlInput);
+        const modelLabel = element('label', '默认模型');
+        const modelInput = element('input');
+        modelInput.type = 'text';
+        modelInput.placeholder = 'deepseek-chat';
+        modelLabel.append(modelInput);
+        const keyLabel = element('label', 'API Key（留空保留已存 Key）');
+        const keyInput = element('input');
+        keyInput.type = 'password';
+        keyInput.autocomplete = 'off';
+        keyInput.placeholder = 'sk-...';
+        keyLabel.append(keyInput);
+        const note = element('p', '', 'wh-note');
+        const applyPresetDefaults = () => {
+          const p = presetSel.value;
+          if (p === 'deepseek') {
+            urlInput.value = 'https://api.deepseek.com';
+            modelInput.value = 'deepseek-chat';
+            keyLabel.hidden = false;
+          } else if (p === 'openai') {
+            urlInput.value = 'https://api.openai.com';
+            modelInput.value = 'gpt-4o-mini';
+            keyLabel.hidden = false;
+          } else {
+            urlInput.value = 'http://127.0.0.1:11434';
+            modelInput.value = 'qwen2.5:7b';
+            keyLabel.hidden = true;
+            keyInput.value = '';
+          }
+        };
+        presetSel.onchange = applyPresetDefaults;
+        applyPresetDefaults();
+        const saveBtn = button('保存并连接', async () => {
+          saveBtn.disabled = true;
+          note.textContent = '正在保存…';
+          try {
+            const payload = {
+              preset: presetSel.value,
+              baseUrl: urlInput.value.trim(),
+              defaultModel: modelInput.value.trim(),
+            };
+            const enteredKey = keyInput.value.trim();
+            if (presetSel.value !== 'ollama' && enteredKey) payload['api' + 'Key'] = enteredKey;
+            const res = await callConsole({ method: 'POST', path: '/api/services/llm/save', body: payload });
+            const json = res?.json || {};
+            if (res?.status < 400 && json.ok !== false) {
+              keyInput.value = '';
+              note.textContent = json.note || '已保存并即时生效';
+              if (typeof onSaved === 'function') onSaved(json);
+            } else {
+              note.textContent = '保存失败：' + (json.error || ('HTTP ' + (res?.status || 'err')));
+            }
+          } catch (err) {
+            note.textContent = '保存失败：' + (cxNotices[err?.code] || '无法连接本机服务');
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
+        wrap.append(presetLabel, urlLabel, modelLabel, keyLabel, saveBtn, note);
+        return wrap;
+      }
+
+      async function cxViewOverview({ get, act, select, refresh }) {
+        const [status, presets, rice, outer, stickers, esports, dsh, activity, sessions, pending, svc] = await Promise.all([
           get('/api/status'), get('/api/presets'), get('/api/rice'), get('/api/outer-world/status'),
           get('/api/stickers/pending'), get('/api/esports/broadcasts?limit=50'), get('/api/dsh/model'),
           get('/api/simulation/activity'), get('/api/sessions'), get('/api/pending'),
+          get('/api/services/status').catch(() => null),
         ]);
         const out = [];
+        if (svc && svc.ok !== false && svc.bridge) {
+          const svcPanel = cxPanel('一体化服务与网关', svc.bridge.engine === 'full' ? '全功能引擎' : '轻量模式');
+          const snowState = svc.snowluma?.connected ? '已连接' : svc.snowluma?.managed ? '托管启动中' : svc.snowluma?.launcherExists ? '未启动' : '未配置路径';
+          const snowTone = svc.snowluma?.connected ? 'ok' : svc.snowluma?.launcherExists ? 'warn' : '';
+          const llmReady = Boolean(svc.llm?.ready);
+          svcPanel.append(cxTiles([
+            ['核心引擎', svc.bridge.engine === 'full' ? '全功能' : '轻量', 'PID ' + svc.bridge.pid + ' · :' + svc.bridge.port + (svc.bridge.storageReady ? ' · SQLite' : ''), svc.bridge.storageReady ? 'ok' : 'warn'],
+            ['SnowLuma QQ', snowState, svc.snowluma?.managedPid ? ('PID ' + svc.snowluma.managedPid) : (svc.snowluma?.wsUrl || 'ws://127.0.0.1:3001'), snowTone],
+            ['DSH 引擎', svc.dsh?.ready ? '在线' : '未连接', svc.dsh?.model || '独立模式可不依赖', svc.dsh?.ready ? 'ok' : ''],
+            ['对话模型', llmReady ? '已就绪' : '未配置', llmReady ? ((svc.llm?.providers || []).filter(p => p.configured).map(p => p.id).join(' / ') || '可用') : '请填入 API Key 或启用 Ollama', llmReady ? 'ok' : 'warn'],
+          ]));
+          const snowBtns = element('div', '', 'wh-chips');
+          if (!svc.snowluma?.connected) {
+            snowBtns.append(button('启动 SnowLuma', () => void act('启动 SnowLuma', 'POST', '/api/services/snowluma/start', {})));
+          }
+          if (svc.snowluma?.managed) {
+            snowBtns.append(button('停止托管 SnowLuma', () => cxConfirm('停止托管 SnowLuma', '确认停止由本应用启动的 SnowLuma 进程？', () => act('停止 SnowLuma', 'POST', '/api/services/snowluma/stop', {}))));
+          }
+          svcPanel.append(snowBtns);
+          const llmDet = element('details', '', 'wh-card');
+          llmDet.append(element('summary', '配置对话模型（DeepSeek / OpenAI / 本地 Ollama）'));
+          llmDet.append(cxModelConfigForm(consoleCall, () => { if (typeof refresh === 'function') void refresh(); }));
+          const snowDet = element('details', '', 'wh-card');
+          snowDet.append(element('summary', '配置 SnowLuma 启动路径（launcher.bat）'));
+          const snowPathField = cxField({ label: 'launcher.bat 完整路径', type: 'text', value: '' });
+          snowPathField.input.placeholder = '留空保留当前配置，如 D:\\SnowLuma\\launcher.bat';
+          const snowWsField = cxField({ label: 'OneBot WS 地址', type: 'text', value: svc.snowluma?.wsUrl || 'ws://127.0.0.1:3001' });
+          const snowHttpField = cxField({ label: 'OneBot HTTP 地址', type: 'text', value: svc.snowluma?.httpUrl || 'http://127.0.0.1:3000' });
+          snowDet.append(snowPathField.wrap, snowWsField.wrap, snowHttpField.wrap, button('保存 SnowLuma 配置', () => {
+            const payload = { wsUrl: snowWsField.read().trim(), httpUrl: snowHttpField.read().trim() };
+            const lp = snowPathField.read().trim();
+            if (lp) payload.launcherPath = lp;
+            void act('保存 SnowLuma 配置', 'POST', '/api/services/snowluma/config', payload);
+          }));
+          svcPanel.append(llmDet, snowDet);
+          out.push(svcPanel);
+        }
         const modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
         const modeLabel = modeLabels[status.mode] || status.mode || '—';
         const roleModeLabel = status.roleMode === 'silent' ? '静默' : '正常';
@@ -21876,6 +22009,10 @@ window.__ModuleLoader__.load({
       .wh-workspace :is(.wh-live,.wh-center) .wh-grid>.wh-card small{display:block;margin-top:2px;font-size:12px;color:var(--wh-muted)}
       .wh-workspace :is(.wh-live,.wh-center) .wh-grid>.wh-card.wh-tone-warn strong{color:var(--wh-attention)}
       .wh-workspace :is(.wh-live,.wh-center) .wh-grid>.wh-card:is(.wh-tone-brand,.wh-tone-ok) strong{color:var(--wh-brand)}
+      .wh-workspace .wh-llm-form{display:grid;gap:8px;margin-top:8px;max-width:460px}
+      .wh-workspace .wh-llm-form label{display:grid;gap:4px;font-size:13px;color:var(--wh-muted)}
+      .wh-workspace .wh-llm-form :is(input,select){padding:6px 10px;border:1px solid var(--wh-line);border-radius:8px;background:var(--wh-paper,var(--wh-bg));color:var(--wh-text);font-size:13px}
+      .wh-workspace .wh-inline-llm{width:100%;margin-top:8px;padding:10px 12px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-soft)}
       .wh-workspace .wh-meter{margin:10px 0;min-width:0}
       .wh-workspace .wh-meter-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:14px;color:var(--wh-muted)}
       .wh-workspace .wh-meter-head strong{color:var(--wh-text);font-weight:600;font-variant-numeric:tabular-nums}

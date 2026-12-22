@@ -6,6 +6,31 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.3.0
+
+v2.3.0 升级为 **All-in-One 桌面一体版**：启动独立桌面应用即可在一个窗口内托管完整桥接引擎（SQLite + 任务/日程/邮件/记忆/13 视图运行中心 + 生活管家）、管理 **SnowLuma QQ 网关**、并直接配置对话模型 API Key 与本地 Ollama（全部向后兼容 `v2.2.x`）。
+
+### 新增与改进
+
+- **一体化引擎监督（`tools/standalone-launcher.mjs --engine auto|full|lite`）**：
+  - `auto` 模式下检测到 `config.json` 与完整入口（`app/whale.js` 或 `src/bridge.js`）时自动以受控子进程拉起全功能引擎，监听 `runtime-health.json` 与 `/app/manifest.json` 就绪后返回 `engine: "full"`；否则回退轻量独立模式（`lite`）。
+  - 优雅退出时经 `requestRestart` 通知托管桥接保存状态后退出；`readConsoleTokenForDir` 优先读取 `config.json.consoleToken` 再回退 `state/console-token`。
+- **内置 SnowLuma QQ 网关管理（`console/routes-services.js`）**：
+  - 新增 `GET /api/services/status` 与 `POST /api/services/snowluma/{start,stop,config}`（仅管理端可调用，智能体令牌一律 403）。
+  - 无代理环境变量启动 `launcher.bat` / `.cmd` / `.exe`，仅允许停止由本应用托管拉起的 SnowLuma PID，不强杀外部进程；WS/HTTP 端点严格限定本机回环。
+- **应用内对话模型配置与 0600 本机密钥库（`console/standalone-secrets.js`）**：
+  - 新增 `POST /api/services/llm/save`：支持 DeepSeek 官方、OpenAI 兼容接口（仅限 HTTPS 或本机回环 HTTP）与本地 Ollama（仅限本机回环 HTTP）。
+  - API Key 仅以 `0600` 原子写入 `state/provider-secrets.json`，绝不写入 `config.json`、绝不回传明文，并经 `resetRouter()` 即时热重载；`standalone-llm-ctx.js` 将密钥合入局部环境副本，不污染 `process.env`。
+- **工作台 UI 同步（单源 `client.js`）**：
+  - 「与我对话」离线提示新增内联「配置模型」折叠表单；「运行中心 · 总览」新增「一体化服务与网关」面板（核心引擎 / SnowLuma / DSH / 对话模型四格状态、启停 SnowLuma、模型与启动路径配置）。
+  - `console-transport.js` 放行 5 条 `/api/services/*` 白名单路由；`console/routes-services.js` 与 `console/standalone-secrets.js` 纳入发版清单与 `services-integration.test.mjs`。
+
+### 修复
+
+- **陈旧 `bridge.lock` 遮蔽 `standalone.lock`**：`integrations/dsh/whale-workspace/lib/index.js` 改为 `readLockCandidates(dir)` 失败关闭地校验任一与心跳 `pid` 一致的锁文件（保留 TOCTOU 二次重读）。
+- **全局快捷键占用不再崩溃**：`apps/desktop-tauri/src/main.rs` 在 `Alt+Space` 被占用时自动回退绑定 `Ctrl+Alt+Space`；两者均被占用时仅输出告警继续运行。
+- **完整引擎保存配置时传参修正**：`app/whale.js` 接入 `createServicesRouteHandler` 回调时显式传入 `readConfigObject(path.join(ROOT, 'config.json'))` 合并磁盘配置后原子写回。
+
 ## 2.2.1
 
 v2.2.1 修复独立模式（`npm run standalone` / Tauri 桌面壳）在未启动 QQ 桥接时的心跳锁识别问题，确保**无需 QQ 桥接即可完整点亮「运行中心（13 视图）」「实时状态」「今日概览」**（全部向后兼容 `v2.2.0`）。

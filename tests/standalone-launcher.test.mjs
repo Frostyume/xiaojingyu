@@ -146,11 +146,12 @@ function createSandbox(t, prefix = 'whale-standalone-launcher-') {
   return {
     base,
     stateDir,
-    spawn(args) {
+    spawn(args, opts = {}) {
       const child = spawn(process.execPath, [LAUNCHER, ...args], {
         cwd: REPO_ROOT,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        ...(opts.env ? { env: opts.env } : {}),
       });
       children.push(child);
       return createClient(child);
@@ -544,9 +545,86 @@ test('心跳过期（>=30s）或探测失败不触发复用：回退冷启动 re
   assert.equal(health.qq, false);
   assert.equal(health.dsh, false);
 
+  // 残留过期 bridge.lock 不得遮蔽存活 standalone.lock 的心跳。
+  const diskToken = fs.readFileSync(path.join(box.stateDir, 'console-token'), 'utf8').trim();
+  const auth = { 'x-console-token': diskToken, 'content-type': 'application/json' };
+  const snapRes = await request(ready.parsed.port, '/api/standalone/rpc', {
+    method: 'POST', headers: auth, body: { endpoint: 'snapshot', payload: {} },
+  });
+  assert.equal(snapRes.status, 200);
+  const snapBody = JSON.parse(snapRes.body);
+  assert.equal(snapBody.ok, true);
+  assert.equal(snapBody.value?.state, 'snapshot');
+  assert.equal(snapBody.value?.consolePort, ready.parsed.port);
+  const govRes = await request(ready.parsed.port, '/api/standalone/rpc', {
+    method: 'POST', headers: auth, body: { endpoint: 'console', payload: { method: 'GET', path: '/api/governance/status' } },
+  });
+  assert.equal(govRes.status, 200);
+  const govBody = JSON.parse(govRes.body);
+  assert.equal(govBody.ok, true);
+  assert.equal(govBody.value?.status, 200);
+  assert.equal(govBody.value?.json?.ok, true);
+
   client.send({ cmd: 'shutdown' });
   await client.waitForEvent((e) => e.event === 'stopped', { label: 'stopped' });
   const exit = await client.waitForExit();
   assert.equal(exit.code, 0);
   assert.equal(fs.existsSync(path.join(box.stateDir, 'standalone.lock')), false);
+});
+
+test('--engine full 监督托管桥接：ready 返回 engine:full、一次领取令牌、shutdown 优雅退出', async (t) => {
+  const box = createSandbox(t);
+  fs.mkdirSync(box.stateDir, { recursive: true });
+  const token = crypto.randomBytes(24).toString('hex');
+  fs.writeFileSync(path.join(box.stateDir, 'console-token'), token);
+  fs.writeFileSync(path.join(box.base, 'config.json'), JSON.stringify({ consolePort: 0 }));
+
+  const mockBridge = path.join(box.base, 'mock-bridge.mjs');
+  fs.writeFileSync(mockBridge, `
+    import fs from 'node:fs';
+    import http from 'node:http';
+    import path from 'node:path';
+    import crypto from 'node:crypto';
+    const stateDir = path.join(process.cwd(), 'state');
+    const server = http.createServer((req, res) => {
+      if (req.url === '/app/manifest.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ name: 'mock' }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      fs.writeFileSync(path.join(stateDir, 'bridge.lock'), String(process.pid));
+      fs.writeFileSync(path.join(stateDir, 'runtime-health.json'), JSON.stringify({
+        protocol: 2, pid: process.pid, instance: crypto.randomUUID(), startedAt: Date.now(), at: Date.now(),
+        receive: 'ok', qq: false, dsh: false, storage: true, stateWritable: true, console: true, consolePort: port,
+      }));
+    });
+    setInterval(() => {
+      if (fs.existsSync(path.join(stateDir, 'restart-request.json'))) {
+        try { server.close(); } catch {}
+        process.exit(0);
+      }
+    }, 100);
+  `);
+
+  const client = box.spawn(['--engine', 'full', '--root', box.base, '--state-dir', box.stateDir, '--json-handshake'], {
+    env: { ...process.env, WHALE_FULL_BRIDGE_ENTRY: mockBridge },
+  });
+  const ready = await client.waitForEvent((e) => e.event === 'ready', { label: 'full ready' });
+  assert.equal(ready.parsed.engine, 'full');
+  assert.equal(ready.parsed.reused, false);
+  assert.equal(ready.line.includes(token), false);
+
+  client.send({ cmd: 'get-token' });
+  const tok = await client.waitForEvent((e) => e.event === 'token' || e.event === 'token-denied', { label: 'full token' });
+  assert.deepEqual(tok.parsed, { event: 'token', token });
+
+  client.send({ cmd: 'shutdown' });
+  const stopped = await client.waitForEvent((e) => e.event === 'stopped', { label: 'full stopped' });
+  assert.deepEqual(stopped.parsed, { event: 'stopped' });
+  const exit = await client.waitForExit();
+  assert.equal(exit.code, 0);
 });

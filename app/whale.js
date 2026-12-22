@@ -181,6 +181,7 @@ import {
 import { handleLiveRequest } from '../console/live.js';
 import { handleMobileRequest } from '../console/mobile.js';
 import { createStandaloneAppHandler } from '../console/standalone-app.js';
+import { createServicesRouteHandler } from '../console/routes-services.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { createMemoryRouteHandler } from '../console/routes-memory.js';
 import { createGovernanceRouteHandler } from '../console/routes-governance.js';
@@ -9356,11 +9357,36 @@ async function main() {
     if (typeof createStandaloneAppHandler === 'function') {
       standaloneApp = createStandaloneAppHandler({
         root: ROOT,
+        stateDir: STATE_DIR,
         getPort: () => server.address()?.port ?? port,
         getCfg: () => cfg,
         getAuthRequired: () => authRequired,
       });
     }
+    const servicesStartedAt = Date.now();
+    const handleServicesRequest = typeof createServicesRouteHandler === 'function'
+      ? createServicesRouteHandler({
+        getCfg: () => cfg,
+        getRoot: () => ROOT,
+        getStateDir: () => STATE_DIR,
+        getEngineKind: () => 'full',
+        getConsolePort: () => server.address()?.port ?? port,
+        getStartedAt: () => servicesStartedAt,
+        isStorageReady: () => storageReady,
+        isDshReady: () => dshReady,
+        getDshModel: () => cfg.dsh?.model || '',
+        snowlumaHealthSnapshot,
+        writeConfigFile: (next) => {
+          const disk = readConfigObject(path.join(ROOT, 'config.json'));
+          if (next?.snowluma) disk.snowluma = { ...(disk.snowluma || {}), ...next.snowluma };
+          if (Array.isArray(next?.providers)) disk.providers = next.providers;
+          if (next?.standaloneOllama) disk.standaloneOllama = next.standaloneOllama;
+          return writeConfigFile(disk);
+        },
+        resetStandaloneRouter: () => standaloneApp?.resetRouter?.(),
+        getProviderList: () => standaloneApp?.activeRouter?.()?.list?.() ?? [],
+      })
+      : async () => false;
     const blockIfEmergencyStop = (pathname, sendJson) => {
       try {
         if (actionLedger?.isEmergencyStop?.() === true) {
@@ -9950,6 +9976,7 @@ async function main() {
         // ── 个人助理路由（V2.5）：开箱向导 / 跨源简报 / 文档与图片净化 / 轻量语音 ────────
         if (await handlePersonalRequest({ req, url, readBody, sendJson })) return;
         if (await handleGovernanceRequest({ req, url, readBody, sendJson })) return;
+        if (await handleServicesRequest({ req, url, readBody, sendJson })) return;
 
         // ── 可靠性面板：outbox / jobs / inbox 状态与人工干预 ───────────────────
         const publicOutbox = (row) => row && ({
@@ -16093,7 +16120,7 @@ async function main() {
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
     });
-    server.on('close', () => { consoleBoundPort = 0; try { actionLedger?.close?.(); } catch {} if (activeActionLedger === actionLedger) activeActionLedger = null; try { standaloneApp?.dispose?.(); } catch {} });
+    server.on('close', () => { consoleBoundPort = 0; try { actionLedger?.close?.(); } catch {} if (activeActionLedger === actionLedger) activeActionLedger = null; try { standaloneApp?.dispose?.(); } catch {} try { handleServicesRequest?.dispose?.(); } catch {} });
     server.listen(port, consoleLanAccess ? '0.0.0.0' : '127.0.0.1', () => {
       consoleBoundPort = server.address()?.port ?? port;
       if (consoleLanAccess) {

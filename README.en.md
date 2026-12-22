@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.2.1-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.0-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.2.1** now runs **without DSH**: a single UI source (`client.js`) powers the **Standalone Web Workspace (`npm run standalone` → `/app`)**, the **thin Tauri 2.0 desktop shell (`apps/desktop-tauri/`)**, the **DSH Desktop Plugin (`whale-workspace`)**, the **QQ Companion AI**, and the **lightweight mobile PWA shell (`/mobile`)** on one local SQLite core. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
+> **v2.3.0** brings the **All-in-One desktop experience**: one app now supervises the full `qq-bridge` engine (SQLite + 13-view Control Center + Life Butler), provides 1-click **SnowLuma QQ gateway** controls, and includes in-app **DeepSeek / OpenAI / local Ollama** setup backed by a `0600` local vault (`state/provider-secrets.json`) with instant hot-reload (never written to `config.json`). A single UI source (`client.js`) powers the **Standalone Web Workspace (`npm run standalone` → `/app`)**, the **thin Tauri 2.0 desktop shell (`apps/desktop-tauri/`)**, the **DSH Desktop Plugin (`whale-workspace`)**, the **QQ Companion AI**, and the **lightweight mobile PWA shell (`/mobile`)**. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
 
 > [!TIP]
 > **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 | Document | Summary |
 | --- | --- |
 | **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 83 MCP tools & `/` instant search (start here)** |
-| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.2.1` details included) |
+| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.0` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent-driven & manual 6-step deployment |
