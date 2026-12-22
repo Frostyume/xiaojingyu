@@ -602,18 +602,39 @@ export function readWorkspace(config, now = Date.now(), onKey = null) {
   return readStatus(config, now, key => onKey?.(key));
 }
 
+function readActiveLock(dir) {
+  try {
+    return { kind: 'bridge', pid: smallFile(dir, 'bridge.lock', 32) };
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const raw = smallFile(dir, 'standalone.lock', 512);
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+        parsed.ownerTag === 'whale-standalone' && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
+      return { kind: 'standalone', pid: String(parsed.pid) };
+    }
+  } catch { /* malformed standalone.lock fails closed as invalid below */ }
+  return { kind: 'standalone', pid: '' };
+}
+
 function readStatus(config, now, onPrivate) {
   const root = config?.bridgeRoot;
   if (!root) return { state: 'unconfigured' };
   if (typeof root !== 'string' || !path.isAbsolute(root) || /^[\\/]{2}/.test(root)) return { state: 'invalid' };
+  const customStateDir = config?.stateDir;
+  if (customStateDir !== undefined && (typeof customStateDir !== 'string' || !path.isAbsolute(customStateDir) || /^[\\/]{2}/.test(customStateDir))) {
+    return { state: 'invalid' };
+  }
   try {
-    const dir = path.join(root, 'state');
+    const dir = customStateDir || path.join(root, 'state');
     if (!fs.lstatSync(dir).isDirectory()) return { state: 'invalid' };
-    const readLock = () => smallFile(dir, 'bridge.lock', 32);
-    const lock = readLock();
+    const lock = readActiveLock(dir);
     const row = JSON.parse(smallFile(dir, 'runtime-health.json', 16_384));
-    if (!/^[1-9]\d*$/.test(lock) || row?.protocol !== 2 || !Number.isSafeInteger(row.pid) ||
-        String(row.pid) !== lock || readLock() !== lock ||
+    const lock2 = readActiveLock(dir);
+    if (!/^[1-9]\d*$/.test(lock.pid) || row?.protocol !== 2 || !Number.isSafeInteger(row.pid) ||
+        String(row.pid) !== lock.pid || lock2.kind !== lock.kind || lock2.pid !== lock.pid ||
         typeof row.instance !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(row.instance) ||
         !Number.isSafeInteger(row.startedAt) || !Number.isSafeInteger(row.at) ||
         row.startedAt < 0 || row.at < row.startedAt || row.at > now) return { state: 'invalid' };
@@ -701,8 +722,9 @@ function linkedRoot() {
 
 export function createWorkspaceRpcHost(ctx, config = {}) {
   const bridgeRoot = config.bridgeRoot ?? process.env.XIAOJINGYU_BRIDGE_ROOT ?? linkedRoot();
+  const stateDir = config.stateDir;
   const consolePort = config.consolePort ?? Number(process.env.XIAOJINGYU_CONSOLE_PORT);
-  const options = { bridgeRoot, consolePort };
+  const options = { bridgeRoot, ...(stateDir !== undefined ? { stateDir } : {}), consolePort };
   let monitor, tasks, desktop, consoleClient;
   function renew() {
     monitor = createMonitor(options);
@@ -710,6 +732,7 @@ export function createWorkspaceRpcHost(ctx, config = {}) {
     desktop = createDesktopDialog(ctx, bridgeRoot);
     consoleClient = createConsoleClient({
       root: bridgeRoot,
+      stateDir,
       port: () => { const value = monitor.snapshot(); return value.state === 'snapshot' ? value.consolePort : null; },
     });
   }

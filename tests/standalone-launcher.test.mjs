@@ -252,6 +252,29 @@ test('冷启动 --port 0 --json-handshake：ready 握手、/app 200、状态/心
   const badHost = await request(port, '/api/status', { headers: { ...auth, host: `evil.example:${port}` } });
   assert.equal(badHost.status, 403);
 
+  // 无 bridge.lock + 自定义 --state-dir 下，standalone.lock 心跳应让 snapshot 与 console RPC 正常就绪。
+  const snapRes = await request(port, '/api/standalone/rpc', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: { endpoint: 'snapshot', payload: {} },
+  });
+  assert.equal(snapRes.status, 200);
+  const snapBody = JSON.parse(snapRes.body);
+  assert.equal(snapBody.ok, true);
+  assert.equal(snapBody.value?.state, 'snapshot');
+  assert.equal(snapBody.value?.consolePort, port);
+
+  const govRes = await request(port, '/api/standalone/rpc', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: { endpoint: 'console', payload: { method: 'GET', path: '/api/governance/status' } },
+  });
+  assert.equal(govRes.status, 200);
+  const govBody = JSON.parse(govRes.body);
+  assert.equal(govBody.ok, true);
+  assert.equal(govBody.value?.status, 200);
+  assert.equal(govBody.value?.json?.ok, true);
+
   client.send({ cmd: 'shutdown' });
   const stopped = await client.waitForEvent((e) => e.event === 'stopped', { label: 'stopped' });
   assert.deepEqual(stopped.parsed, { event: 'stopped' });

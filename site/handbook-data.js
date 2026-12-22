@@ -1,6 +1,6 @@
-// 小鲸鱼功能手册数据源 (v2.2.0) — 中英双语、零遗漏、纯静态
+// 小鲸鱼功能手册数据源 (v2.2.1) — 中英双语、零遗漏、纯静态
 window.WHALE_HB_DATA = {
-  "version": "2.2.0",
+  "version": "2.2.1",
   "stats": [
     {
       "num": "11",
@@ -45,7 +45,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "架构图览",
       "navGlossary": "术语表",
       "downloadOffline": "下载离线手册 ↓",
-      "heroBadge": "v2.2.0 · Local-First Personal Agent",
+      "heroBadge": "v2.2.1 · Local-First Personal Agent",
       "heroTitle": "小鲸鱼功能手册",
       "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 83 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
@@ -129,7 +129,7 @@ window.WHALE_HB_DATA = {
       "navGallery": "Gallery",
       "navGlossary": "Glossary",
       "downloadOffline": "Download offline ↓",
-      "heroBadge": "v2.2.0 · Local-First Personal Agent",
+      "heroBadge": "v2.2.1 · Local-First Personal Agent",
       "heroTitle": "XiaoJingYu Handbook",
       "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 83 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",

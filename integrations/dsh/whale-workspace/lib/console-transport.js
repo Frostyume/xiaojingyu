@@ -99,23 +99,23 @@ function allowed(method, pathname) {
 const validToken = value => typeof value === 'string' && value.length >= 16 && value.length <= 128 &&
   /^[A-Za-z0-9_-]+$/.test(value);
 
-function readToken(root) {
+function readToken(root, stateDir) {
   try {
     const config = JSON.parse(smallFile(root, 'config.json', 262144));
     if (validToken(config?.consoleToken)) return config.consoleToken;
   } catch { /* 没有可用的手填令牌时回退到 state/console-token。 */ }
   try {
-    const value = smallFile(path.join(root, 'state'), 'console-token', 256).trim();
+    const value = smallFile(stateDir || path.join(root, 'state'), 'console-token', 256).trim();
     if (validToken(value)) return value;
   } catch { /* 令牌缺失时请求会被控制台拒绝，界面显示需要令牌。 */ }
   return null;
 }
 
-export function createConsoleClient({ root, port, now = Date.now }) {
+export function createConsoleClient({ root, stateDir, port, now = Date.now }) {
   let cached = null;
   function token() {
     if (cached && now() - cached.at < TOKEN_TTL) return cached.value;
-    cached = { at: now(), value: readToken(root) };
+    cached = { at: now(), value: readToken(root, stateDir) };
     return cached.value;
   }
   async function call(method, target, data, signal, limit) {

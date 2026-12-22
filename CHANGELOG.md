@@ -6,6 +6,17 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.2.1
+
+v2.2.1 修复独立模式（`npm run standalone` / Tauri 桌面壳）在未启动 QQ 桥接时的心跳锁识别问题，确保**无需 QQ 桥接即可完整点亮「运行中心（13 视图）」「实时状态」「今日概览」**（全部向后兼容 `v2.2.0`）。
+
+### 修复
+
+- **独立模式 `standalone.lock` 心跳与 `--state-dir` 透传**：
+  - `integrations/dsh/whale-workspace/lib/index.js` 在 `bridge.lock` 缺失（`ENOENT`）时失败关闭地回退校验 `standalone.lock`（JSON 对象，`ownerTag === 'whale-standalone'` 且正整数 `pid` 与心跳一致，保留完整 TOCTOU 二次重读与协议/UUID/时间戳/端口校验）。
+  - `createWorkspaceRpcHost`、`console-transport.js`、`console/standalone-app.js` 与 `tools/standalone-launcher.mjs` 透传可选 `stateDir`，确保使用 `--state-dir` 时 `snapshot` 与 `/api/standalone/rpc` `console` 通道均读取同一状态目录的心跳与令牌。
+  - 在 `tests/standalone-launcher.test.mjs` 新增回归断言，覆盖无 `bridge.lock` + 自定义 `--state-dir` 下的 `snapshot` 与 `/api/governance/status` RPC。
+
 ## 2.2.0
 
 v2.2.0 正式带来**零 DSH / 零 QQ 独立运行形态**（独立 Web 工作台 `/app` 与极薄 Tauri 2.0 原生桌面壳），与 DSH 插件共用同一份 `client.js` 单源 UI；同时上线鲸鱼海洋主题的 **58 项交互式功能手册**（GitHub Pages）。全部配置与数据向后兼容 `v2.1.x`。

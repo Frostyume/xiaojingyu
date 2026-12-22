@@ -447,6 +447,7 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
 
   const standaloneApp = createStandaloneAppHandler({
     root,
+    stateDir,
     getPort: () => state.server?.address()?.port ?? state.boundPort,
     getCfg: () => cfg,
     getAuthRequired: () => true,

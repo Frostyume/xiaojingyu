@@ -399,6 +399,7 @@ function failure(code, message = code, details = {}) {
 
 export function createStandaloneAppHandler({
   root,
+  stateDir,
   getPort,
   getCfg,
   getAuthRequired,
@@ -457,6 +458,7 @@ export function createStandaloneAppHandler({
     if (!ctx.connection) ctx.connection = { isLoopback: true };
     host = createWorkspaceRpcHost(ctx, {
       bridgeRoot: rootDir,
+      ...(stateDir !== undefined ? { stateDir } : {}),
       consolePort: callGetPort(),
     });
     return host;
