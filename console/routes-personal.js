@@ -27,6 +27,40 @@ import {
 } from '../runtime/kernel/config-schema.js';
 import { featureEnabled as defaultFeatureEnabled } from '../runtime/control/feature-switches.js';
 import { deepMerge as defaultDeepMergeConfig } from '../runtime/kernel/health.js';
+import { parseDelegationTime as defaultParseDelegationTime } from '../runtime/kernel/owner-commitments.js';
+
+const DELEGATION_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+function asPlainObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function normalizeMailRecipients(value) {
+  let entries = [];
+  if (Array.isArray(value)) {
+    entries = value.map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim())).filter(Boolean);
+  } else if (typeof value === 'string') {
+    entries = value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean);
+  }
+  const output = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    output.push(entry);
+  }
+  return output;
+}
+
+function resolvePkmPath(dirPath) {
+  if (typeof dirPath !== 'string') return '';
+  const trimmed = dirPath.trim();
+  const raw = trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+  if (!raw) return '';
+  return path.resolve(raw);
+}
 
 export function createPersonalRouteHandler(deps = {}) {
   const source = deps && typeof deps === 'object' ? deps : {};
@@ -54,6 +88,7 @@ export function createPersonalRouteHandler(deps = {}) {
   const CONFIG_VERSION = pick('CONFIG_VERSION', defaultConfigVersion);
   const featureEnabled = pick('featureEnabled', defaultFeatureEnabled);
   const deepMergeConfig = pick('deepMergeConfig', defaultDeepMergeConfig);
+  const parseDelegationTime = pick('parseDelegationTime', defaultParseDelegationTime);
 
   // 状态与宿主能力统一走 getter/回调（不在模块顶层缓存 cfg 或 liteTtsClient）。
   const callback = (name, fallback) => (typeof source[name] === 'function' ? source[name] : fallback);
@@ -336,6 +371,220 @@ export function createPersonalRouteHandler(deps = {}) {
       resyncFeatureSchedules(Object.keys(result.values));
       log(`控制台：开箱向导已应用预设「${preset.name}」${Object.keys(result.values).length} 项`);
       sendJson({ ok: true, dryRun: false, presetId: preset.id, applied: Object.keys(result.values) });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/delegations/create') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, code: 'bad-request', error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      if (typeof body.goal !== 'string' || DELEGATION_CONTROL_RE.test(body.goal)) {
+        sendJson({ ok: false, code: 'invalid-goal', error: '委托内容必须是 1–200 字且不含控制字符' }, 400);
+        return true;
+      }
+      const goal = body.goal.trim();
+      if (!goal || goal.length > 200) {
+        sendJson({ ok: false, code: 'invalid-goal', error: '委托内容必须是 1–200 字且不含控制字符' }, 400);
+        return true;
+      }
+      const now = Date.now();
+      let targetAt = null;
+      const hasTimeText = body.timeText !== undefined && body.timeText !== null && body.timeText !== '';
+      if (hasTimeText) {
+        if (typeof body.timeText !== 'string' || !body.timeText.trim()) {
+          sendJson({ ok: false, code: 'invalid-time', error: '请填写有效的提醒时间' }, 400);
+          return true;
+        }
+        const parsed = parseDelegationTime(body.timeText.trim(), now);
+        if (!Number.isSafeInteger(parsed)) {
+          sendJson({ ok: false, code: 'invalid-time', error: '时间格式无效，请使用例如“明天 09:00”或“30分钟后”' }, 400);
+          return true;
+        }
+        targetAt = parsed;
+      } else if (body.nextCheckAt !== undefined && body.nextCheckAt !== null) {
+        const raw = body.nextCheckAt;
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || !Number.isSafeInteger(raw)) {
+          sendJson({ ok: false, code: 'invalid-time', error: 'nextCheckAt 必须是有限整数时间戳' }, 400);
+          return true;
+        }
+        targetAt = raw;
+      }
+      if (!Number.isSafeInteger(targetAt) || targetAt < now + 30_000 || targetAt > now + 365 * 86400_000) {
+        sendJson({ ok: false, code: 'invalid-time', error: '提醒时间必须在当前时间 30 秒后至 365 天内' }, 400);
+        return true;
+      }
+      const ownerCommitments = getOwnerCommitments?.();
+      const taskService = ownerCommitments?.tasks;
+      if (!taskService || typeof taskService.create !== 'function') {
+        sendJson({ ok: false, code: 'commitments-unavailable', error: '委托服务尚未就绪，请稍后重试' }, 503);
+        return true;
+      }
+      const cfg = getCfg() || {};
+      const ownerQQ = String(cfg.ownerQQ ?? '').trim();
+      if (!/^[1-9]\d*$/.test(ownerQQ)) {
+        sendJson({ ok: false, code: 'owner-unavailable', error: '尚未配置合法的管理员 QQ' }, 503);
+        return true;
+      }
+      let created;
+      try {
+        created = taskService.create({
+          owner: 'owner:' + ownerQQ,
+          target_session: 'private:' + ownerQQ,
+          goal,
+          next_check_at: targetAt,
+          authorization: { explicit: true, granted_by: 'user', scope: 'this_item', source: 'desktop_console', granted_at: now },
+        });
+      } catch (error) {
+        log(`控制台：创建委托失败：${error?.message ?? error}`);
+        sendJson({ ok: false, code: 'create-failed', error: '创建委托失败，请稍后重试' }, 503);
+        return true;
+      }
+      if (created?.created !== true && !(created?.reason === 'duplicate' && created?.commitment?.id)) {
+        sendJson({ ok: false, code: String(created?.reason || 'create-failed'), error: '委托未能创建，请核对内容与时间' }, 400);
+        return true;
+      }
+      const id = String(created?.commitment?.id || '');
+      if (!id) {
+        sendJson({ ok: false, code: 'create-failed', error: '委托创建回执无效' }, 503);
+        return true;
+      }
+      sendJson({ ok: true, id, goal, nextCheckAt: targetAt });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/save') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, code: 'bad-request', error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+      if (!['pkm', 'calendar', 'mail'].includes(kind)) {
+        sendJson({ ok: false, code: 'onboarding-kind-invalid', error: '不支持的保存类型' }, 400);
+        return true;
+      }
+      let probe;
+      let resolvedPkmPath = '';
+      let calendarUrl = '';
+      let normalizedRecipients = [];
+      let dailyLimit;
+      if (kind === 'pkm') {
+        probe = probePkmDirectory(body.dirPath);
+        if (!probe || probe.ok !== true) {
+          sendJson({ ok: false, code: probe?.code || 'probe-failed', error: probe?.message || '目录试检未通过，未保存' }, 400);
+          return true;
+        }
+        resolvedPkmPath = resolvePkmPath(body.dirPath);
+        if (!resolvedPkmPath) {
+          sendJson({ ok: false, code: 'pkm-path-invalid', error: '目录路径无效，未保存' }, 400);
+          return true;
+        }
+      } else if (kind === 'calendar') {
+        calendarUrl = typeof body.url === 'string' ? body.url.trim() : '';
+        probe = probeCalendarSource({ kind: body.calendarKind || 'ics', url: body.url });
+        if (!probe || probe.ok !== true) {
+          sendJson({ ok: false, code: probe?.code || 'probe-failed', error: probe?.message || '日历源试检未通过，未保存' }, 400);
+          return true;
+        }
+      } else {
+        probe = probeMailRule({ allowedRecipients: body.allowedRecipients, dailyLimit: body.dailyLimit });
+        if (!probe || probe.ok !== true) {
+          sendJson({ ok: false, code: probe?.code || 'probe-failed', error: probe?.message || '邮件规则试检未通过，未保存' }, 400);
+          return true;
+        }
+        normalizedRecipients = normalizeMailRecipients(body.allowedRecipients);
+        dailyLimit = probe.dailyLimit;
+      }
+      const configFile = path.join(getRoot(), 'config.json');
+      let file;
+      try {
+        file = readConfigObject(configFile);
+      } catch (error) {
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+        return true;
+      }
+      let applied = [];
+      let note = '';
+      if (kind === 'pkm') {
+        const previousPkm = asPlainObject(file.pkm);
+        const allowlist = [];
+        const seen = new Set();
+        for (const item of [...(Array.isArray(previousPkm.allowlist) ? previousPkm.allowlist : []), resolvedPkmPath]) {
+          const value = typeof item === 'string' ? item.trim() : '';
+          if (!value || seen.has(value)) continue;
+          seen.add(value);
+          allowlist.push(value);
+        }
+        file.pkm = { ...previousPkm, enabled: true, allowlist };
+        applied = ['pkm.enabled', 'pkm.allowlist'];
+        note = '已保存并启用本地知识库目录（试检通过），其余配置保持不变。';
+      } else if (kind === 'calendar') {
+        const previousSimulation = asPlainObject(file.simulation);
+        const previousLife = asPlainObject(previousSimulation.lifeButler);
+        const previousAdapters = asPlainObject(previousLife.adapters);
+        const previousModules = asPlainObject(previousLife.modules);
+        file.simulation = {
+          ...previousSimulation,
+          lifeButler: {
+            ...previousLife,
+            enabled: true,
+            adapters: {
+              ...previousAdapters,
+              'calendar-ics': { ...asPlainObject(previousAdapters['calendar-ics']), enabled: true, url: calendarUrl },
+            },
+            modules: {
+              ...previousModules,
+              calendarMorning: { ...asPlainObject(previousModules.calendarMorning), enabled: true, url: calendarUrl },
+            },
+          },
+        };
+        applied = ['simulation.lifeButler.enabled', 'simulation.lifeButler.adapters.calendar-ics', 'simulation.lifeButler.modules.calendarMorning'];
+        note = '已保存并启用日历源（试检通过），生活管家排程已同步刷新。';
+      } else {
+        file.mailSend = {
+          ...asPlainObject(file.mailSend),
+          allowedRecipients: [...normalizedRecipients],
+          dailyLimit,
+        };
+        applied = ['mailSend.allowedRecipients', 'mailSend.dailyLimit'];
+        note = '已保存收件白名单与每日上限；邮件发送开关仍默认关闭，需在设置中另行显式开启。';
+      }
+      try {
+        writeConfigFile(file, { tag: 'onboarding-save' });
+      } catch (error) {
+        sendJson({ ok: false, error: `写入 config.json 失败：${error?.message ?? error}` }, 500);
+        return true;
+      }
+      const cfg = getCfg() || {};
+      if (kind === 'pkm') {
+        cfg.pkm = { ...asPlainObject(cfg.pkm), enabled: true, allowlist: [...file.pkm.allowlist] };
+      } else if (kind === 'calendar') {
+        const currentSimulation = asPlainObject(cfg.simulation);
+        const currentLife = asPlainObject(currentSimulation.lifeButler);
+        const currentAdapters = asPlainObject(currentLife.adapters);
+        const currentModules = asPlainObject(currentLife.modules);
+        cfg.simulation = {
+          ...currentSimulation,
+          lifeButler: {
+            ...currentLife,
+            enabled: true,
+            adapters: {
+              ...currentAdapters,
+              'calendar-ics': { ...asPlainObject(currentAdapters['calendar-ics']), enabled: true, url: calendarUrl },
+            },
+            modules: {
+              ...currentModules,
+              calendarMorning: { ...asPlainObject(currentModules.calendarMorning), enabled: true, url: calendarUrl },
+            },
+          },
+        };
+        try { resyncFeatureSchedules(['simulation.lifeButler']); } catch (error) {
+          log(`控制台：向导保存后刷新生活管家排程失败：${error?.message ?? error}`);
+        }
+      } else {
+        cfg.mailSend = { ...asPlainObject(cfg.mailSend), allowedRecipients: [...normalizedRecipients], dailyLimit };
+      }
+      sendJson({ ok: true, kind, applied, note });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/brief/proactive') {

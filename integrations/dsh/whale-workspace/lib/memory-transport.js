@@ -145,7 +145,7 @@ export function receiveMemory(result, request, link, now) {
       ? { wire: referenceDigest(item), content: digest([item.id, item.text]) } : null });
     visibleUntil = Math.min(visibleUntil, item.expiresAt);
   }
-  if (op === 'memoryRead' || inbox) {
+  if (op === 'memoryRead' || inbox || (op === 'memoryConnect' && !collect)) {
     valid(outcome === 'current');
     if (link.authorized && revision === link.revision) {
       valid(rows.size === link.rows.size && items.every(item =>

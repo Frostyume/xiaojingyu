@@ -494,12 +494,34 @@ export function createTaskWorkspace({ persona, db, tasks, owner, target, cfg, ap
     return { state: 'ready', readOnly: false, until: access.until, slots };
   }
 
+  function resetConnectState(op) {
+    switch (op) {
+      case 'connect': grant = null; pending = null; return true;
+      case 'memoryConnect': memory.reset(); return true;
+      case 'preferenceConnect': preferences.reset(); return true;
+      case 'quietConnect': quiet.reset(); return true;
+      case 'quotaConnect': quota.reset(); return true;
+      case 'pauseConnect': pause.reset(); return true;
+      case 'companionConnect': companion.reset(); return true;
+      case 'readingConnect': reading.reset(); return true;
+      case 'appConnect': apps?.reset(); return true;
+      case 'mailConnect': mailbox.reset(); return true;
+      case 'proposalConnect': proposal.reset(); return true;
+      case 'trackConnect': track.reset(); return true;
+      default: return false;
+    }
+  }
+
   function execute(peer, body, nonce, deadline, ownsLock) {
     const reply = dispatch(peer, body, nonce, deadline, ownsLock);
     if (requireAuthorization) return reply;
+    let current = reply;
+    if (current?.state === 'busy' && resetConnectState(body?.op)) {
+      current = dispatch(peer, body, nonce, deadline, ownsLock);
+    }
     // 主人已要求所有页面免授权连接：待授权的连接立即完成，再按原路径读取。
-    const next = autoConnect(peer, body, reply);
-    return next ? dispatch(peer, next, nonce, deadline, ownsLock) : reply;
+    const next = autoConnect(peer, body, current);
+    return next ? dispatch(peer, next, nonce, deadline, ownsLock) : current;
   }
 
   // Returns the body to read again once the pending consent was granted.

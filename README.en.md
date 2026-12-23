@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.1-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.2-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.3.1** focuses on a **ready-out-of-the-box standalone desktop**: the Standalone Web Workspace / desktop shell now **reuses and mirrors the signed-in DSH model by default** (chat works right away without configuring another API key), ships a **DSH-style two-level model switcher** (pick model and reasoning effort right inside the composer) and a unified **Model Services & Default Model panel** (consistent across System Settings, Control Center Overview, and the offline guide, with default-model editing, custom providers, and provider deletion). Five personal pages (**Tasks, Apps, Memory, Mail, Social Companion**) now auto-connect on first open, with the three Memory-Management sub-resources serialized to eliminate the concurrent "busy connecting" prompt. A single UI source (`client.js`) continues to power the **Standalone Web Workspace (`npm run standalone` → `/app`)**, the **thin Tauri 2.0 desktop shell (`apps/desktop-tauri/`)**, the **DSH Desktop Plugin (`whale-workspace`)**, the **QQ Companion AI**, and the **lightweight mobile PWA shell (`/mobile`)**. All external writes, the Feishu channel adapter, and local PKM indexing ship disabled by default (`enabled: false`).
+> **v2.3.2** focuses on **making the standalone desktop genuinely reliable**: SnowLuma now starts **directly on the bundled Node runtime** (`node.exe + index.mjs`, proxy-free with a prefixed PATH, sanitized stdout/stderr tails and exit-code reporting) and adds an optional **auto-start when the desktop app launches** (off by default via `snowluma.autoStart`, toggled in Overview, guarded by `WHALE_DISABLE_AUTOSTART_SNOWLUMA=1`). All **six workspace panels** (Memory, Preferences, Quiet Hours, Quota, Pause, Companion) now grant ready straight through without pre-authorization and no longer hit the 15-minute `busy` self-lock. The **Tasks Center** can create delegations inline (`+ 新建委托`), the **Setup Wizard** offers one-click save-and-enable after a passing probe, and **Feature Control** shows real **readiness badges** for QQ / TTS / Life Butler plus a one-click "Start SnowLuma" action when offline.
 
 > [!TIP]
 > **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 | Document | Summary |
 | --- | --- |
 | **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 83 MCP tools & `/` instant search (start here)** |
-| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.1` details included) |
+| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.2` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent-driven & manual 6-step deployment |

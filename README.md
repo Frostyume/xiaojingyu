@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.1-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.2-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.3.1** 聚焦**独立桌面端开箱即用**：独立工作台 / 桌面壳默认**复用并对齐 DSH 已登录模型**（无需再单独填 Key 即可对话），内置 **DSH 同款两级模型切换器**（输入框内直接切换模型与思考深度）与统一的**「模型服务与默认模型」卡片**（系统设置 / 运行中心总览 / 离线引导三处一致，支持编辑默认模型、自定义厂商与删除提供方）；**任务中心、应用中心、记忆管理、邮件中心、社交陪伴** 5 个个人页开箱自动连接（记忆管理三项子资源串行发起，不再出现「连接正忙」）。同一份 UI 源码（`client.js`）继续同时驱动**独立 Web 工作台（`npm run standalone` → `/app`）**、**Tauri 2.0 原生桌面壳（`apps/desktop-tauri/`）**、**DSH 桌面插件（`whale-workspace`）**、**QQ 长期陪伴 AI** 与**手机端轻量 PWA 伴侣壳（`/mobile`）**；外部写入、飞书渠道与个人知识库检索出厂默认全部关闭（`enabled: false`）。
+> **v2.3.2** 聚焦**独立桌面端真实可用性**：SnowLuma 升级为**内置 Node 直启**（`node.exe + index.mjs`，自动清代理并前置 PATH，尾部输出脱敏并回显退出码与错误），并新增可选的**启动桌面端时自动拉起**（默认关闭，总览可勾选 `snowluma.autoStart`，受 `WHALE_DISABLE_AUTOSTART_SNOWLUMA=1` 保护）；**6 大工作台面板**（记忆 / 偏好 / 静默 / 配额 / 暂停 / 陪伴）免授权直连彻底打通并消除 15 分钟 `busy` 卡忙自锁；**任务中心**可直接「+ 新建委托」，**配置向导**三张试检卡通过后一键「保存并启用」，**功能控制**新增 QQ / TTS / 生活管家真实**就绪徽章**与离线一键「启动 SnowLuma」入口。
 
 > [!TIP]
 > **快速了解全部功能 → [在线交互式功能手册](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 | 文档 | 说明 |
 | --- | --- |
 | **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)** | **10 大分类 / 58 项功能、83 个 MCP 工具与 `/` 即时搜索（推荐首选）** |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.3.1` 完整记录） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.3.2` 完整记录） |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全量文档索引与目录/脚本地图 |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面工作台与主人委托指南 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent 自动部署与手动六步部署 |

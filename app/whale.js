@@ -1054,7 +1054,10 @@ function loadConfig() {
       allowRemote: false,
       ...(file.dsh ?? {})
     },
-    snowluma: { wsUrl: 'ws://127.0.0.1:3001', accessToken: '', ...(file.snowluma ?? {}) },
+    snowluma: (() => {
+      const raw = file.snowluma && typeof file.snowluma === 'object' && !Array.isArray(file.snowluma) ? file.snowluma : {};
+      return { wsUrl: 'ws://127.0.0.1:3001', accessToken: '', ...raw, autoStart: raw.autoStart === true };
+    })(),
     // 空 => 每个会话在 state/agents/<key> 下建独立工作目录
     sessionCwd: file.sessionCwd ?? '',
     agentPreset: file.agentPreset ?? 'qq-chat-legacy',
@@ -16396,6 +16399,20 @@ async function main() {
         if (!lanHosts.length) log('未找到非内部 IPv4 网卡：局域网设备暂时无法访问，请检查网络连接后重启桥接');
       } else {
         log(`本地控制台已启动：http://127.0.0.1:${consoleBoundPort}`);
+      }
+      if (cfg.snowluma?.autoStart === true) {
+        void Promise.resolve()
+          .then(() => handleServicesRequest?.maybeAutoStartSnowluma?.())
+          .then((result) => {
+            if (result && result.ok !== true) {
+              log(`⚠️ SnowLuma 自启失败：${redactSensitiveText(String(result.error || '未知错误'))}`);
+            } else if (result && result.skipped !== true) {
+              log(`SnowLuma 已按自启设置请求启动（pid=${result.pid ?? '未知'}）`);
+            }
+          })
+          .catch((error) => {
+            log(`⚠️ SnowLuma 自启异常：${redactSensitiveText(String(error?.message ?? error))}`);
+          });
       }
     });
     // 端口被占用说明已有实例在跑：以 exit 2 退出，守护脚本会识别为"已有实例"而不是无限重启

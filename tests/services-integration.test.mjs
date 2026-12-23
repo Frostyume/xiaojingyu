@@ -12,6 +12,8 @@ import {
   secretsFile,
 } from '../console/standalone-secrets.js';
 import { createServicesRouteHandler } from '../console/routes-services.js';
+import { createPersonalRouteHandler } from '../console/routes-personal.js';
+import { evaluateAgentAccess } from '../console/auth.js';
 import { buildStandaloneProviderRouter, createStandaloneLlmContext } from '../console/standalone-llm-ctx.js';
 
 function tempDir(t, prefix = 'whale-services-') {
@@ -595,4 +597,390 @@ test('standalone-llm-ctx: configured dshProvider is the default without API keys
   const unconfiguredCtx = createStandaloneLlmContext({ router: unconfiguredRouter });
   assert.deepEqual(await unconfiguredCtx.get('credentials').describe('WHALE_STANDALONE_PROVIDER'), { configured: false });
   assert.equal(unconfigured.calls.length, 0);
+});
+
+test('routes-services: snowluma start uses bundled node.exe/index.mjs, prefixes PATH and sanitizes exit output', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const homeDir = path.join(root, 'snowluma-home');
+  fs.mkdirSync(homeDir, { recursive: true });
+  const launcher = path.join(homeDir, 'launcher.bat');
+  fs.writeFileSync(launcher, '@echo off\r\n');
+  fs.writeFileSync(path.join(homeDir, 'node.exe'), 'stub');
+  fs.writeFileSync(path.join(homeDir, 'index.mjs'), '// stub');
+
+  const calls = [];
+  const children = [];
+  const makeStream = () => ({ onData: null, setEncoding() {}, on(event, fn) { if (event === 'data') this.onData = fn; } });
+  const spawnImpl = (cmd, args, opts) => {
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const exitHandlers = {};
+    const child = {
+      pid: process.pid, stdout, stderr, exitHandlers,
+      once(event, fn) { exitHandlers[event] = fn; },
+      unref() {},
+    };
+    calls.push({ cmd, args, opts });
+    children.push(child);
+    return child;
+  };
+  const cfg = { snowluma: { launcherPath: launcher } };
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    snowlumaHealthSnapshot: () => ({ connected: false }),
+    writeConfigFile: () => {},
+    spawnImpl,
+  });
+  t.after(() => handle.dispose());
+
+  const prevProxy = {};
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
+    prevProxy[key] = process.env[key];
+    process.env[key] = 'http://127.0.0.1:7890';
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(prevProxy)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const startOut = await callRoute(handle, 'POST', '/api/services/snowluma/start');
+  assert.equal(startOut.status, 200);
+  assert.equal(startOut.body.ok, true);
+  assert.equal(startOut.body.status, 'started');
+  const first = calls[0];
+  assert.equal(first.cmd, path.join(homeDir, 'node.exe'));
+  assert.deepEqual(first.args, ['./index.mjs']);
+  assert.equal(first.opts.cwd, homeDir);
+  assert.equal(first.opts.detached, true);
+  assert.deepEqual(first.opts.stdio, ['ignore', 'pipe', 'pipe']);
+  assert.equal(first.opts.env.PATH.startsWith(homeDir + path.delimiter), true, 'env.PATH 必须以 homeDir 开头');
+  assert.equal(first.opts.env.NO_PROXY, '*');
+  assert.equal(first.opts.env.no_proxy, '*');
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+    assert.equal(first.opts.env[key], undefined, '代理变量不得漏出：' + key);
+  }
+
+  // Early non-zero exit: lastError is sanitized (6+ digits and 32+ tokens) and lastExitCode is exposed.
+  const token = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+  const digits = '123456789012';
+  children[0].stdout.onData('SnowLuma boot token=' + token + '\n');
+  children[0].stderr.onData('fatal: account ' + digits + ' crashed\n');
+  children[0].exitHandlers.exit(139, null);
+  const statusAfterCrash = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(statusAfterCrash.status, 200);
+  const snowy = statusAfterCrash.body.snowluma;
+  assert.equal(snowy.managed, false);
+  assert.equal(snowy.lastExitCode, 139);
+  assert.equal(typeof snowy.lastError, 'string');
+  assert.ok(snowy.lastError.includes('<TOK>'), snowy.lastError);
+  assert.ok(snowy.lastError.includes('<NUM>'), snowy.lastError);
+  assert.equal(snowy.lastError.includes(token), false, '32+ 位 token 必须被替换');
+  assert.equal(/[0-9]{6,}/.test(snowy.lastError), false, '6+ 位连续数字必须被替换');
+  assert.equal(/[A-Za-z0-9_\-+/=]{32,}/.test(snowy.lastError), false, '32+ 位 token 片段必须被替换');
+  assert.equal(JSON.stringify(statusAfterCrash.body).includes(token), false);
+
+  // A new start clears lastError/lastExitCode; a clean exit keeps lastError null with exit code 0.
+  const restart = await callRoute(handle, 'POST', '/api/services/snowluma/start');
+  assert.equal(restart.body.status, 'started');
+  const statusAfterRestart = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(statusAfterRestart.body.snowluma.lastError, null);
+  assert.equal(statusAfterRestart.body.snowluma.lastExitCode, null);
+  children[1].stdout.onData('ready\n');
+  children[1].exitHandlers.exit(0, null);
+  const statusAfterCleanExit = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(statusAfterCleanExit.body.snowluma.lastExitCode, 0);
+  assert.equal(statusAfterCleanExit.body.snowluma.lastError, null);
+});
+
+test('routes-services: snowluma autoStart persists and maybeAutoStartSnowluma honors WHALE_DISABLE_AUTOSTART_SNOWLUMA=1', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const homeDir = path.join(root, 'snowluma-home');
+  fs.mkdirSync(homeDir, { recursive: true });
+  const launcher = path.join(homeDir, 'launcher.bat');
+  fs.writeFileSync(launcher, '@echo off\r\n');
+  fs.writeFileSync(path.join(homeDir, 'node.exe'), 'stub');
+  fs.writeFileSync(path.join(homeDir, 'index.mjs'), '// stub');
+
+  const cfg = { snowluma: { launcherPath: launcher } };
+  const persisted = [];
+  const spawns = [];
+  const spawnImpl = (cmd, args, opts) => {
+    spawns.push({ cmd, args, opts });
+    return { pid: process.pid, once() {}, unref() {} };
+  };
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    snowlumaHealthSnapshot: () => ({ connected: false }),
+    writeConfigFile: (next) => { persisted.push(JSON.parse(JSON.stringify(next))); },
+    spawnImpl,
+  });
+  t.after(() => handle.dispose());
+  const prevGuard = process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA;
+  t.after(() => {
+    if (prevGuard === undefined) delete process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA;
+    else process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA = prevGuard;
+  });
+  const realSpawns = () => spawns.filter((call) => call.cmd !== 'taskkill');
+
+  // autoStart defaults off -> maybeAutoStartSnowluma skips without spawning.
+  assert.equal(typeof handle.maybeAutoStartSnowluma, 'function');
+  assert.deepEqual(await handle.maybeAutoStartSnowluma(), { ok: true, skipped: true });
+  assert.equal(realSpawns().length, 0);
+
+  // autoStart persists through POST /api/services/snowluma/config; non-boolean is rejected.
+  const bad = await callRoute(handle, 'POST', '/api/services/snowluma/config', { autoStart: 'yes' });
+  assert.equal(bad.status, 400);
+  assert.equal(persisted.length, 0);
+  const saved = await callRoute(handle, 'POST', '/api/services/snowluma/config', { autoStart: true });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.ok, true);
+  assert.equal(saved.body.snowluma.autoStart, true);
+  assert.equal(cfg.snowluma.autoStart, true);
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].snowluma.autoStart, true);
+  assert.equal(persisted[0].snowluma.launcherPath, launcher);
+
+  // Env guard blocks auto-start.
+  process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA = '1';
+  assert.deepEqual(await handle.maybeAutoStartSnowluma(), { ok: true, skipped: true });
+  assert.equal(realSpawns().length, 0);
+
+  // Without the guard, auto-start launches the bundled node entry once; repeated calls skip while managed.
+  process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA = '0';
+  const started = await handle.maybeAutoStartSnowluma();
+  assert.equal(started.ok, true);
+  assert.equal(started.status, 'started');
+  assert.equal(realSpawns().length, 1);
+  assert.equal(realSpawns()[0].cmd, path.join(homeDir, 'node.exe'));
+  assert.deepEqual(realSpawns()[0].args, ['./index.mjs']);
+  assert.deepEqual(realSpawns()[0].opts.env.NO_PROXY, '*');
+  assert.deepEqual(await handle.maybeAutoStartSnowluma(), { ok: true, skipped: true });
+  assert.equal(realSpawns().length, 1);
+});
+
+test('routes-personal: POST /api/delegations/create validates goal/time and creates an explicit owner commitment', async (t) => {
+  const root = tempDir(t);
+  const ownerQQ = '123456789';
+  const cfg = { ownerQQ };
+  const created = [];
+  let createResult = null;
+  const taskService = {
+    create(args) {
+      created.push(args);
+      return typeof createResult === 'function' ? createResult(args) : { created: true, commitment: { id: 'c_0123456789abcdef' } };
+    },
+  };
+  const makeHandler = (overrides = {}) => createPersonalRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getOwnerCommitments: () => ({ tasks: taskService }),
+    ...overrides,
+  });
+  const handle = makeHandler();
+
+  const valid = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '  提交季度材料  ', timeText: '30分钟后' });
+  assert.equal(valid.status, 200);
+  assert.equal(valid.body.ok, true);
+  assert.equal(valid.body.id, 'c_0123456789abcdef');
+  assert.equal(valid.body.goal, '提交季度材料');
+  assert.ok(Number.isSafeInteger(valid.body.nextCheckAt));
+  assert.ok(valid.body.nextCheckAt >= Date.now() + 30000 - 5000 && valid.body.nextCheckAt <= Date.now() + 31 * 60000);
+  assert.equal(created.length, 1);
+  const first = created[0];
+  assert.equal(first.owner, 'owner:' + ownerQQ);
+  assert.equal(first.target_session, 'private:' + ownerQQ);
+  assert.equal(first.goal, '提交季度材料');
+  assert.equal(first.next_check_at, valid.body.nextCheckAt);
+  assert.equal(first.authorization.explicit, true);
+  assert.equal(first.authorization.granted_by, 'user');
+  assert.equal(first.authorization.scope, 'this_item');
+  assert.equal(first.authorization.source, 'desktop_console');
+  assert.ok(Number.isSafeInteger(first.authorization.granted_at));
+
+  const targetAt = Date.now() + 3600_000;
+  const byStamp = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '写周报', nextCheckAt: targetAt });
+  assert.equal(byStamp.status, 200);
+  assert.equal(byStamp.body.nextCheckAt, targetAt);
+  assert.equal(created.at(-1).next_check_at, targetAt);
+
+  // Validation failures never call the commitment service.
+  const before = created.length;
+  const invalid = [
+    ['non-object body', []],
+    ['empty goal', { goal: '   ', timeText: '30分钟后' }],
+    ['goal too long', { goal: 'x'.repeat(201), timeText: '30分钟后' }],
+    ['goal control char', { goal: 'bad\u0007goal', timeText: '30分钟后' }],
+    ['goal bidi', { goal: 'bad\u202egoal', timeText: '30分钟后' }],
+    ['goal non-string', { goal: 123, timeText: '30分钟后' }],
+    ['missing time', { goal: '无时间' }],
+    ['blank timeText', { goal: '空白时间', timeText: '   ' }],
+    ['bad timeText', { goal: '坏时间', timeText: '某个时候' }],
+    ['past nextCheckAt', { goal: '太近', nextCheckAt: Date.now() + 1000 }],
+    ['far nextCheckAt', { goal: '太远', nextCheckAt: Date.now() + 366 * 86400_000 }],
+    ['fraction nextCheckAt', { goal: '小数', nextCheckAt: Date.now() + 120000.5 }],
+    ['string nextCheckAt', { goal: '字符串', nextCheckAt: String(Date.now() + 3600000) }],
+  ];
+  for (const [label, body] of invalid) {
+    const out = await callRoute(handle, 'POST', '/api/delegations/create', body);
+    assert.equal(out.status, 400, label + ' 应返回 400');
+    assert.equal(out.body.ok, false, label + ' 应返回 ok:false');
+    assert.equal(typeof out.body.code, 'string', label + ' 应带 code');
+  }
+  assert.equal(created.length, before, '校验失败不得调用承诺服务');
+
+  // Duplicate creation maps to the same commitment id; rejected service results return 400.
+  createResult = () => ({ created: false, reason: 'duplicate', commitment: { id: 'c_duplicate00000000' } });
+  const dup = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '重复委托', timeText: '30分钟后' });
+  assert.equal(dup.status, 200);
+  assert.equal(dup.body.id, 'c_duplicate00000000');
+  createResult = () => ({ created: false, reason: 'limit' });
+  const limited = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '超额委托', timeText: '30分钟后' });
+  assert.equal(limited.status, 400);
+  assert.equal(limited.body.code, 'limit');
+  createResult = null;
+
+  // Missing owner QQ or commitment service fails closed with 503.
+  const noOwner = makeHandler({ getCfg: () => ({}) });
+  const noOwnerOut = await callRoute(noOwner, 'POST', '/api/delegations/create', { goal: '无主人', timeText: '30分钟后' });
+  assert.equal(noOwnerOut.status, 503);
+  const noService = makeHandler({ getOwnerCommitments: () => null });
+  const noServiceOut = await callRoute(noService, 'POST', '/api/delegations/create', { goal: '无服务', timeText: '30分钟后' });
+  assert.equal(noServiceOut.status, 503);
+
+  // Agent tokens are rejected by the console policy gate.
+  const agent = evaluateAgentAccess({
+    method: 'POST', pathname: '/api/delegations/create',
+    headers: { 'x-agent-token': 'agent-session-fixture-0001' },
+    simulationPaused: false, simulationEnabled: true, mode: 'simulation',
+    slangStoreWritable: true, stickerStoreWritable: true,
+  });
+  assert.equal(agent.action, 'respond');
+  assert.equal(agent.status, 403);
+});
+
+test('routes-personal: POST /api/onboarding/save requires a passing probe, patches config and never enables mailSend.enabled', async (t) => {
+  const root = tempDir(t);
+  const notesDir = path.join(root, 'notes');
+  fs.mkdirSync(notesDir, { recursive: true });
+  const cfg = { mailSend: { enabled: false, allowedRecipients: [], dailyLimit: 5 } };
+  let disk = {
+    version: 1,
+    ownerQQ: '123456789',
+    features: { qzone: true },
+    simulation: { enabled: true, lifeButler: { digest: { enabled: false } } },
+    mailSend: { enabled: false, allowedRecipients: ['legacy@example.com'], dailyLimit: 5 },
+    pkm: { enabled: false, allowlist: ['D:\\kept'] },
+  };
+  const writes = [];
+  const resyncs = [];
+  const probes = { pkm: [], calendar: [], mail: [] };
+  let probeResult = { ok: false, code: 'probe-failed', message: '试检未通过' };
+  const handler = createPersonalRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    probePkmDirectory: (dirPath) => { probes.pkm.push(dirPath); return probeResult; },
+    probeCalendarSource: (request) => { probes.calendar.push(request); return probeResult; },
+    probeMailRule: (request) => { probes.mail.push(request); return probeResult; },
+    readConfigObject: () => JSON.parse(JSON.stringify(disk)),
+    writeConfigFile: (next, options) => {
+      const snapshot = JSON.parse(JSON.stringify(next));
+      writes.push({ next: snapshot, options });
+      disk = snapshot;
+    },
+    resyncFeatureSchedules: (keys) => { resyncs.push(keys); },
+  });
+
+  // Failed probes reject with 400 and never write config.
+  const failing = [
+    ['pkm', { kind: 'pkm', dirPath: notesDir }],
+    ['calendar', { kind: 'calendar', calendarKind: 'ics', url: 'https://calendar.example/feed.ics' }],
+    ['mail', { kind: 'mail', allowedRecipients: ['first@example.com'], dailyLimit: 10 }],
+  ];
+  for (const [kind, body] of failing) {
+    const out = await callRoute(handler, 'POST', '/api/onboarding/save', body);
+    assert.equal(out.status, 400, kind + ' 试检失败应 400');
+    assert.equal(out.body.ok, false);
+    assert.equal(out.body.code, 'probe-failed');
+  }
+  assert.equal(writes.length, 0, '试检失败不得落盘');
+  assert.equal(probes.pkm.length, 1);
+  assert.equal(probes.calendar.length, 1);
+  assert.equal(probes.mail.length, 1);
+  assert.equal((await callRoute(handler, 'POST', '/api/onboarding/save', { kind: 'nope' })).status, 400);
+  assert.equal((await callRoute(handler, 'POST', '/api/onboarding/save', [])).status, 400);
+  assert.equal(writes.length, 0);
+
+  // pkm: probe ok -> enable + append resolved allowlist, preserving other keys.
+  probeResult = { ok: true };
+  const pkmOut = await callRoute(handler, 'POST', '/api/onboarding/save', { kind: 'pkm', dirPath: '  ' + notesDir + '  ' });
+  assert.equal(pkmOut.status, 200);
+  assert.equal(pkmOut.body.ok, true);
+  assert.equal(pkmOut.body.kind, 'pkm');
+  assert.deepEqual(pkmOut.body.applied, ['pkm.enabled', 'pkm.allowlist']);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].options.tag, 'onboarding-save');
+  assert.equal(disk.pkm.enabled, true);
+  assert.deepEqual(disk.pkm.allowlist, ['D:\\kept', path.resolve(notesDir)]);
+  assert.equal(disk.ownerQQ, '123456789');
+  assert.equal(disk.features.qzone, true);
+  assert.equal(disk.simulation.enabled, true);
+  assert.equal(cfg.pkm.enabled, true);
+  assert.deepEqual(cfg.pkm.allowlist, disk.pkm.allowlist);
+  const pkmAgain = await callRoute(handler, 'POST', '/api/onboarding/save', { kind: 'pkm', dirPath: notesDir });
+  assert.equal(pkmAgain.status, 200);
+  assert.deepEqual(disk.pkm.allowlist, ['D:\\kept', path.resolve(notesDir)], '重复目录必须去重');
+
+  // calendar: enables life adapter/module and resyncs schedules.
+  const calUrl = 'https://calendar.example/feed.ics';
+  const calOut = await callRoute(handler, 'POST', '/api/onboarding/save', { kind: 'calendar', calendarKind: 'ics', url: '  ' + calUrl + '  ' });
+  assert.equal(calOut.status, 200);
+  assert.equal(calOut.body.ok, true);
+  assert.deepEqual(calOut.body.applied, ['simulation.lifeButler.enabled', 'simulation.lifeButler.adapters.calendar-ics', 'simulation.lifeButler.modules.calendarMorning']);
+  assert.equal(disk.simulation.enabled, true, '其它 simulation 键必须保留');
+  assert.equal(disk.simulation.lifeButler.enabled, true);
+  assert.equal(disk.simulation.lifeButler.digest.enabled, false, 'lifeButler 其它子键必须保留');
+  assert.equal(disk.simulation.lifeButler.adapters['calendar-ics'].enabled, true);
+  assert.equal(disk.simulation.lifeButler.adapters['calendar-ics'].url, calUrl);
+  assert.equal(disk.simulation.lifeButler.modules.calendarMorning.enabled, true);
+  assert.equal(disk.simulation.lifeButler.modules.calendarMorning.url, calUrl);
+  assert.equal(disk.features.qzone, true, '其它 feature 键必须保留');
+  assert.deepEqual(resyncs.at(-1), ['simulation.lifeButler']);
+  assert.equal(cfg.simulation.lifeButler.enabled, true);
+  assert.equal(cfg.simulation.lifeButler.adapters['calendar-ics'].url, calUrl);
+
+  // mail: saves recipients/dailyLimit only; mailSend.enabled stays false.
+  probeResult = { ok: true, dailyLimit: 12 };
+  const mailOut = await callRoute(handler, 'POST', '/api/onboarding/save', {
+    kind: 'mail', allowedRecipients: ['first@example.com', 'first@example.com', ' second@example.com '], dailyLimit: 99,
+  });
+  assert.equal(mailOut.status, 200);
+  assert.equal(mailOut.body.ok, true);
+  assert.deepEqual(mailOut.body.applied, ['mailSend.allowedRecipients', 'mailSend.dailyLimit']);
+  assert.deepEqual(disk.mailSend.allowedRecipients, ['first@example.com', 'second@example.com']);
+  assert.equal(disk.mailSend.dailyLimit, 12);
+  assert.equal(disk.mailSend.enabled, false, 'mail 分支绝不能开启 mailSend.enabled');
+  assert.equal(cfg.mailSend.enabled, false);
+  assert.deepEqual(cfg.mailSend.allowedRecipients, ['first@example.com', 'second@example.com']);
+  assert.equal(cfg.mailSend.dailyLimit, 12);
+  assert.equal(writes.at(-1).next.mailSend.enabled, false);
+  assert.match(mailOut.body.note, /默认关闭/);
+  assert.equal(probes.mail.at(-1).dailyLimit, 99);
+
+  // Agent tokens are rejected by the console policy gate.
+  const agent = evaluateAgentAccess({
+    method: 'POST', pathname: '/api/onboarding/save',
+    headers: { 'x-agent-token': 'agent-session-fixture-0001' },
+    simulationPaused: false, simulationEnabled: true, mode: 'simulation',
+    slangStoreWritable: true, stickerStoreWritable: true,
+  });
+  assert.equal(agent.action, 'respond');
+  assert.equal(agent.status, 403);
 });

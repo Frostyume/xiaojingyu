@@ -274,11 +274,40 @@ test('memory panel: content, duration, size, state and output contracts reject m
     assert.equal(area(ui), undefined);
     assert.deepEqual(ops(ui), []);
   }
-  for (const bad of [pending({ remainingMs: 120001 }), pending({ code: 'test' }), pending({ extra: 'bad' }), ready()]) {
+  for (const bad of [pending({ remainingMs: 120001 }), pending({ code: 'test' }), pending({ extra: 'bad' }),
+    ready([], { outcome: 'saved' }), ready([], { outcome: 'stale' })]) {
     const ui = await enter(t);
     await ui.answer(bad);
     assert.equal(rows(ui).length, 0);
     assert.equal(area(ui).querySelector('.wh-memory-code'), undefined);
+  }
+  // v232 免授权直连：非 collect 的 memoryConnect 直接返回 ready/current 是合法帧，应正常进入列表。
+  {
+    const empty = await enter(t);
+    await empty.answer(ready([], { outcome: 'current' }));
+    assert.equal(rows(empty).length, 0);
+    assert.ok(empty.find('新建记忆'));
+    assert.equal(area(empty).querySelector('.wh-memory-code'), undefined);
+    const full = await enter(t);
+    await full.answer(ready());
+    assert.equal(rows(full).length, 2);
+    assert.ok(full.find(record.text));
+    assert.ok(full.find(another.text));
+    assert.equal(area(full).querySelector('.wh-memory-code'), undefined);
+    assert.doesNotMatch(text(full), /暂时无法核对私人记忆/);
+  }
+  // collect: 'draft-v1' 的 memoryConnect 仍只允许 pending；直接返回 ready() 必须被拒绝。
+  {
+    const ui = mounted(t);
+    await ui.answer(snapshot());
+    ui.press('记忆管理');
+    area(ui).querySelector('.wh-memory-collect').checked = true;
+    ui.press('连接私人记忆');
+    assert.deepEqual(ops(ui).at(-1), { op: 'memoryConnect', collect: 'draft-v1' });
+    await ui.answer(ready());
+    assert.equal(rows(ui).length, 0);
+    assert.equal(area(ui).querySelector('.wh-memory-code'), undefined);
+    assert.match(text(ui), /暂时无法核对私人记忆/);
   }
   for (const bad of [ready([record, record]), ready([null]), ready(Array(9).fill(record)), ready([record], { extra: 'unsafe' }),
     ready([record], { revision: [] }), ready([record], { outcome: 'saved' }), ready([record], { remainingMs: 30001 }),

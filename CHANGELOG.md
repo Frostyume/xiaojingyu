@@ -6,6 +6,36 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
+## 2.3.2
+
+v2.3.2 聚焦**独立桌面端真实可用性**：SnowLuma 升级为内置 Node 直启并可选用启动时自启，修复 6 大工作台面板免授权直连被拒收与 15 分钟 `busy` 卡忙自锁，并补齐任务中心新建委托、配置向导试检后一键保存、功能控制真实就绪徽章等闭环。全部向后兼容 `v2.3.1`。
+
+### 新增与改进
+
+- **SnowLuma 内置 Node 直启与可选自启（`console/routes-services.js` / `app/whale.js` / `client.js`）**：
+  - `POST /api/services/snowluma/start`：当 `launcher.bat` 同目录存在 `node.exe` 与 `index.mjs` 时改为直启 `node.exe ["./index.mjs"]`（清除 6 个代理变量、设 `NO_PROXY=*`、`PATH` 以 SnowLuma 目录开头），并捕获 stdout/stderr 尾部；异常退出时记录脱敏后的 `lastError`（32+ 位令牌 → `<TOK>`、6+ 位数字 → `<NUM>`，尾部 12 行 / 2KB）与 `lastExitCode`，下次成功启动或在线时清零。
+  - `POST /api/services/snowluma/config` 新增布尔字段 `autoStart`（非布尔 400）；`GET /api/services/status` 暴露 `snowluma.autoStart` / `lastError` / `lastExitCode`；`app/whale.js` 的 `loadConfig` 归一化 `snowluma.autoStart === true`，并在 `server.listen` 后非阻塞调用 `maybeAutoStartSnowluma()`（受 `WHALE_DISABLE_AUTOSTART_SNOWLUMA=1` 保护，默认关闭）。
+  - 工作台「运行中心 → 总览」新增「启动桌面端时自动拉起 SnowLuma」复选框与脱敏错误 / 退出码展示；今日概览、系统设置与任务中心离线告警旁新增「启动 SnowLuma 连接 QQ」/「SnowLuma 启动中…」入口。
+- **免授权直连彻底打通（`runtime/kernel/workspace-tasks.js` / 插件传输 / `client.js`）**：
+  - 修复 6 大工作台面板（记忆 / 偏好 / 静默 / 配额 / 暂停 / 陪伴）`*Connect` 直接返回 `ready` 被拒收的问题：`memory-transport.js`、`preference-transport.js`、`quiet-transport.js`、`index.js` 与 `client.js` 的帧校验允许 `ready + outcome=current`（`memoryConnect` 携带 `collect: 'draft-v1'` 时仍只允许 `pending`）；`requireAuthorization: true` 的严格授权路径保持不变。
+  - `workspace-tasks.js` 新增 `resetConnectState()`：仅在免授权且 `*Connect` 命中 `busy` 时重置对应子模块并重放一次，消除 15 分钟 `busy` 自锁；`*Save` / `*Forget` 等写操作不触发重置。
+- **任务中心直接新建委托（`console/routes-personal.js` / `client.js`）**：
+  - 新增 `POST /api/delegations/create`（仅管理端，智能体令牌 403）：校验 1–200 字委托内容（拒绝控制字符与 Bidi）、`timeText`（`parseDelegationTime`）或整数 `nextCheckAt`（当前 +30 秒 ~ +365 天内），以显式 / 本项 / 桌面控制台授权创建主人承诺并回执 `{ ok, id, goal, nextCheckAt }`。
+  - 任务中心新增「+ 新建委托」内联表单（委托内容、提醒时间、三枚快捷时间、创建 / 取消），空态文案同步优化。
+- **配置向导试检后一键保存（`console/routes-personal.js` / `client.js`）**：
+  - 新增 `POST /api/onboarding/save`：先执行与试检相同的离线校验（失败 400 不落盘），通过后按 `kind` 打补丁写回 `config.json` 并同步内存配置——`pkm` 去重追加目录并启用、`calendar` 开启 `simulation.lifeButler` 的 `calendar-ics` 适配器与 `calendarMorning` 模块并刷新排程、`mail` 仅保存收件白名单与每日上限且绝不开启 `mailSend.enabled`。
+  - 配置向导三张试检卡新增「保存并启用」/「保存白名单规则」按钮（初始禁用、试检通过才可用、修改输入重新禁用）。
+- **功能控制真实就绪徽章（`client.js`）**：
+  - 功能控制并行拉取 `/api/status` 与 `/api/services/status`，为已开启模块显示 QQ / TTS / 生活管家真实就绪徽章（「等 QQ 在线」「TTS 离线」「待补配置」），并在 QQ 离线时给出顶部提示与一键「启动 SnowLuma」。
+- **邮件中心未配对引导（`client.js`）**：`denied` 状态改为清晰的未配对 / 未就绪文案，并附「打开配置向导」按钮。
+- **测试补充**：新增 / 更新 `tests/services-integration.test.mjs`（SnowLuma 直启与脱敏、autoStart、`/api/delegations/create`、`/api/onboarding/save`）、`tests/workspace-trust.test.mjs`（免授权直连与跨 peer 无 `busy` 自锁）、`tests/standalone-e2e.test.mjs`（用例 10：新建委托表单 + SnowLuma 自启复选框）与 `tests/memory-panel.test.mjs`（更新 `ready`-on-`Connect` 断言并新增 collect 豁免用例）；19 文件完整回归 220 tests / 220 pass / 0 fail / 0 skip。
+
+### 修复
+
+- **免授权 `*Connect` 15 分钟 `busy` 自锁**：第二个页面 / 客户端重复连接命中 `busy` 后整体落入授权窗口自锁的问题（`workspace-tasks.js` 单模块重置 + 重放，仅免授权路径生效）。
+- **6 大面板 `ready`-on-`Connect` 拒收**：传输层与客户端帧校验接受非 collect 的 `memoryConnect` / `preferenceConnect` / `quiet` · `pause` · `quota` · `companion` 的 `ready`（`outcome=current`），`collect: 'draft-v1'` 仍严格要求 `pending`。
+- **SnowLuma 启动输出与错误可见性**：直启进程的 stdout/stderr 尾部与退出码脱敏回传；`loadConfig` 归一化 `snowluma.autoStart`（仅 `true` 生效）。
+
 ## 2.3.1
 
 v2.3.1 让**独立桌面端开箱即用**：默认复用并对齐 DSH 已登录的模型配置（无需再单独填 API Key 即可对话），内置 DSH 同款两级模型切换器与统一的「模型服务与默认模型」卡片，并让 5 个个人页开箱自动连接（记忆管理三项子资源串行发起，不再出现「连接正忙」）。全部向后兼容 `v2.3.0`。

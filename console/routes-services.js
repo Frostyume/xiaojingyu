@@ -185,6 +185,25 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function clampSnowlumaTail(text) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const trailingNewline = normalized.endsWith('\n');
+  const parts = (trailingNewline ? normalized.slice(0, -1) : normalized).split('\n');
+  const kept = parts.length > 12 ? parts.slice(-12) : parts;
+  let output = kept.join('\n') + (trailingNewline ? '\n' : '');
+  if (Buffer.byteLength(output, 'utf8') > 2048) {
+    output = Buffer.from(output, 'utf8').subarray(-2048).toString('utf8');
+  }
+  return output;
+}
+
+function sanitizeSnowlumaOutput(text) {
+  const redacted = String(text ?? '')
+    .replace(/[A-Za-z0-9_\-+/=]{32,}/g, (match) => (/^[0-9]+$/.test(match) ? '<NUM>' : '<TOK>'))
+    .replace(/[0-9]{6,}/g, '<NUM>');
+  return clampSnowlumaTail(redacted).trim();
+}
+
 export function createServicesRouteHandler({
   getCfg = () => ({}),
   getRoot = () => process.cwd(),
@@ -205,7 +224,7 @@ export function createServicesRouteHandler({
   getProviderList = () => [],
   spawnImpl = defaultSpawn,
 } = {}) {
-  const managedSnowluma = { child: null, pid: null, startedAt: 0 };
+  const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null };
 
   function stateDir() {
     const custom = typeof getStateDir === 'function' ? getStateDir() : undefined;
@@ -382,6 +401,10 @@ export function createServicesRouteHandler({
     const launcherExists = Boolean(launcher && LAUNCHER_EXT_RE.test(launcher) && isRegularFile(launcher));
     const managedPid = refreshManagedPid();
     const snowHealth = snowlumaHealthSnapshot() || {};
+    if (snowHealth.connected === true) {
+      managedSnowluma.lastError = null;
+      managedSnowluma.lastExitCode = null;
+    }
     const startedAt = Number(getStartedAt()) || Date.now();
     const llm = buildLlmStatus(cfg);
     const dshDefault = llm.dshDefault;
@@ -402,6 +425,9 @@ export function createServicesRouteHandler({
         managedPid: managedPid || null,
         wsUrl: String(cfg?.snowluma?.wsUrl || 'ws://127.0.0.1:3001'),
         httpUrl: String(cfg?.snowluma?.httpUrl || 'http://127.0.0.1:3000'),
+        autoStart: cfg?.snowluma?.autoStart === true,
+        lastError: managedSnowluma.lastError || null,
+        lastExitCode: managedSnowluma.lastExitCode ?? null,
       },
       dsh: {
         ready: Boolean(isDshReady()),
@@ -479,6 +505,124 @@ export function createServicesRouteHandler({
     return { ok: true, status: 'stopped', note: '已停止托管 SnowLuma' };
   }
 
+  async function startSnowluma() {
+    const cfg = getCfg() || {};
+    const snowHealth = snowlumaHealthSnapshot() || {};
+    if (snowHealth.connected === true) {
+      managedSnowluma.lastError = null;
+      managedSnowluma.lastExitCode = null;
+      return { statusCode: 200, body: { ok: true, status: 'already-connected', note: 'SnowLuma 已在线' } };
+    }
+    const existingPid = refreshManagedPid();
+    if (existingPid) {
+      return { statusCode: 200, body: { ok: true, status: 'already-running', pid: existingPid, note: '托管 SnowLuma 已在运行' } };
+    }
+    const launcher = resolveSnowlumaLauncher(cfg);
+    if (!launcher || !LAUNCHER_EXT_RE.test(launcher) || !isRegularFile(launcher)) {
+      return { statusCode: 400, body: { ok: false, error: '未配置有效的 SnowLuma 启动路径，请先填写 launcher.bat 路径' } };
+    }
+    const homeDir = path.dirname(launcher);
+    const env = { ...process.env };
+    for (const key of PROXY_KEYS) delete env[key];
+    env.NO_PROXY = '*';
+    env.no_proxy = '*';
+    const existingPath = env.PATH ?? env.Path ?? env.path ?? '';
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'path') delete env[key];
+    }
+    env.PATH = `${homeDir}${path.delimiter}${existingPath}`;
+    const isScript = /\.(bat|cmd)$/i.test(launcher);
+    const directNode = isScript && isRegularFile(path.join(homeDir, 'node.exe')) && isRegularFile(path.join(homeDir, 'index.mjs'));
+    managedSnowluma.lastError = null;
+    managedSnowluma.lastExitCode = null;
+    let outputTail = '';
+    const appendOutput = (chunk) => {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+      if (!text) return;
+      outputTail = clampSnowlumaTail((outputTail + text).replace(/\r\n?/g, '\n'));
+    };
+    let child;
+    try {
+      child = directNode
+        ? spawnImpl(path.join(homeDir, 'node.exe'), ['./index.mjs'], {
+          cwd: homeDir,
+          env,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: false,
+        })
+        : spawnImpl(
+          isScript ? 'cmd.exe' : launcher,
+          isScript ? ['/c', launcher] : [],
+          {
+            cwd: homeDir,
+            env,
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          },
+        );
+    } catch {
+      return { statusCode: 500, body: { ok: false, error: '启动 SnowLuma 失败，请检查启动脚本路径' } };
+    }
+    if (!child || !child.pid) {
+      return { statusCode: 500, body: { ok: false, error: '启动 SnowLuma 失败，请检查启动脚本路径' } };
+    }
+    managedSnowluma.child = child;
+    managedSnowluma.pid = child.pid;
+    managedSnowluma.startedAt = Date.now();
+    if (directNode) {
+      const capture = (stream) => {
+        if (!stream || typeof stream.on !== 'function') return;
+        try { stream.setEncoding?.('utf8'); } catch { /* ignore */ }
+        stream.on('data', appendOutput);
+      };
+      try { capture(child.stdout); } catch { /* ignore */ }
+      try { capture(child.stderr); } catch { /* ignore */ }
+    }
+    try {
+      const onExit = (code, signal) => {
+        if (managedSnowluma.child !== child) return;
+        managedSnowluma.child = null;
+        managedSnowluma.pid = null;
+        managedSnowluma.startedAt = 0;
+        if (Number.isInteger(code)) {
+          managedSnowluma.lastExitCode = code;
+          if (code !== 0) {
+            managedSnowluma.lastError = sanitizeSnowlumaOutput(outputTail) || 'SnowLuma 进程异常退出';
+          }
+        } else if (typeof signal === 'string' && signal) {
+          managedSnowluma.lastExitCode = null;
+        }
+      };
+      if (typeof child.once === 'function') child.once('exit', onExit);
+      else if (typeof child.on === 'function') child.on('exit', onExit);
+    } catch { /* ignore */ }
+    child.unref?.();
+    return {
+      statusCode: 200,
+      body: { ok: true, status: 'started', pid: child.pid, note: '已启动 SnowLuma（首次登录请在弹出的窗口中扫码）' },
+    };
+  }
+
+  async function maybeAutoStartSnowluma() {
+    const cfg = getCfg() || {};
+    if (cfg?.snowluma?.autoStart !== true) return { ok: true, skipped: true };
+    if (process.env.WHALE_DISABLE_AUTOSTART_SNOWLUMA === '1') return { ok: true, skipped: true };
+    const launcher = resolveSnowlumaLauncher(cfg);
+    const launcherExists = Boolean(launcher && LAUNCHER_EXT_RE.test(launcher) && isRegularFile(launcher));
+    if (!launcherExists) return { ok: true, skipped: true };
+    const snowHealth = snowlumaHealthSnapshot() || {};
+    if (snowHealth.connected === true) {
+      managedSnowluma.lastError = null;
+      managedSnowluma.lastExitCode = null;
+      return { ok: true, skipped: true };
+    }
+    if (refreshManagedPid()) return { ok: true, skipped: true };
+    const result = await startSnowluma();
+    return result.body;
+  }
+
   async function handle({ req, url, readBody, sendJson }) {
     const method = req?.method;
     const pathname = url?.pathname || '';
@@ -489,54 +633,8 @@ export function createServicesRouteHandler({
     }
 
     if (method === 'POST' && pathname === '/api/services/snowluma/start') {
-      const snowHealth = snowlumaHealthSnapshot() || {};
-      if (snowHealth.connected === true) {
-        sendJson({ ok: true, status: 'already-connected', note: 'SnowLuma 已在线' });
-        return true;
-      }
-      const existingPid = refreshManagedPid();
-      if (existingPid) {
-        sendJson({ ok: true, status: 'already-running', pid: existingPid, note: '托管 SnowLuma 已在运行' });
-        return true;
-      }
-      const cfg = getCfg() || {};
-      const launcher = resolveSnowlumaLauncher(cfg);
-      if (!launcher || !LAUNCHER_EXT_RE.test(launcher) || !isRegularFile(launcher)) {
-        sendJson({ ok: false, error: '未配置有效的 SnowLuma 启动路径，请先填写 launcher.bat 路径' }, 400);
-        return true;
-      }
-      const env = { ...process.env };
-      for (const key of PROXY_KEYS) delete env[key];
-      env.NO_PROXY = '*';
-      env.no_proxy = '*';
-      const isScript = /\.(bat|cmd)$/i.test(launcher);
-      const child = spawnImpl(
-        isScript ? 'cmd.exe' : launcher,
-        isScript ? ['/c', launcher] : [],
-        {
-          cwd: path.dirname(launcher),
-          env,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: false,
-        },
-      );
-      if (!child || !child.pid) {
-        sendJson({ ok: false, error: '启动 SnowLuma 失败，请检查启动脚本路径' }, 500);
-        return true;
-      }
-      managedSnowluma.child = child;
-      managedSnowluma.pid = child.pid;
-      managedSnowluma.startedAt = Date.now();
-      child.once?.('exit', () => {
-        if (managedSnowluma.child === child) {
-          managedSnowluma.child = null;
-          managedSnowluma.pid = null;
-          managedSnowluma.startedAt = 0;
-        }
-      });
-      child.unref?.();
-      sendJson({ ok: true, status: 'started', pid: child.pid, note: '已启动 SnowLuma（首次登录请在弹出的窗口中扫码）' });
+      const result = await startSnowluma();
+      sendJson(result.body, result.statusCode);
       return true;
     }
 
@@ -584,6 +682,13 @@ export function createServicesRouteHandler({
           return true;
         }
         if (val) nextSnow.httpUrl = val;
+      }
+      if (body.autoStart !== undefined) {
+        if (typeof body.autoStart !== 'boolean') {
+          sendJson({ ok: false, error: 'autoStart 必须是布尔值' }, 400);
+          return true;
+        }
+        nextSnow.autoStart = body.autoStart;
       }
       cfg.snowluma = nextSnow;
       persistCfg(cfg);
@@ -776,6 +881,7 @@ export function createServicesRouteHandler({
     // 不主动强杀外部已运行的 SnowLuma；仅清理本应用托管且仍在运行的子进程。
     try { stopManagedSnowluma(); } catch { /* ignore */ }
   };
+  handle.maybeAutoStartSnowluma = maybeAutoStartSnowluma;
 
   return handle;
 }

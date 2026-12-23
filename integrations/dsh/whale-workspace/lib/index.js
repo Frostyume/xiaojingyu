@@ -445,7 +445,7 @@ function createTaskHandler(config, ctx, monitor) {
           const { receive } = settings[setting];
           const value = receive(result, body, link, now, at);
           if (['denied', 'closed', 'busy'].includes(value.state) ||
-              (body.op === setting + 'Connect' && value.state !== 'pending')) views.delete(view);
+              (body.op === setting + 'Connect' && !['pending', 'ready'].includes(value.state))) views.delete(view);
           return { ok: true, value };
         }
         if (result && Object.hasOwn(result, 'blocked') && Object.hasOwn(result, 'outcome')) return failure('unavailable');
@@ -467,14 +467,15 @@ function createTaskHandler(config, ctx, monitor) {
             return answerMemory(memoryModel, value, body, link, aborted, live, reread, { localAnswer });
           }
           if (['closed', 'denied', 'unconfigured'].includes(value.state) ||
-              (body.op === 'memoryConnect' && value.state !== 'pending')) views.delete(view);
+              (body.op === 'memoryConnect' && (link.collectDraft === true ? value.state !== 'pending' :
+                !['pending', 'ready'].includes(value.state)))) views.delete(view);
           return { ok: true, value };
         }
         if (result.state === 'reference' || result.state === 'export') return failure('unavailable');
         if (isPreference) {
           const value = receivePreference(result, body, link, now);
           if (value.state === 'closed' || value.state === 'denied' ||
-              (body.op === 'preferenceConnect' && value.state !== 'pending')) views.delete(view);
+              (body.op === 'preferenceConnect' && !['pending', 'ready'].includes(value.state))) views.delete(view);
           return { ok: true, value };
         }
         if (result.style !== undefined || result.outcome !== undefined) return failure('unavailable');

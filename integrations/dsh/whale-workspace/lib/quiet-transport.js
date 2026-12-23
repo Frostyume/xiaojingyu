@@ -47,13 +47,13 @@ export function receiveSetting(result, request, link, now, sent, scope, validate
   const { fields, cleared, matches, expires = until } = validate(keys, result);
   if (!revisionId(revision) || !Number.isSafeInteger(updatedAt) ||
       (cleared ? updatedAt !== 0 : updatedAt <= 0 || updatedAt > 253402300799999) ||
-      remaining > 900000 || (!link.authorized && !link.challengeUntil) ||
+      remaining > 900000 || (!link.authorized && !link.challengeUntil && request.op !== scope + 'Connect') ||
       (link.authorized && until !== link.until)) invalid();
   if (request.op === scope + 'Save') {
     if (!link.authorized || link.revision !== request.revision) invalid();
     if (revision === request.revision || (outcome !== 'stale' &&
         (outcome !== (cleared ? 'deleted' : 'saved') || !matches))) invalid();
-  } else if (request.op !== scope + 'Read' || outcome !== 'current') invalid();
+  } else if (![scope + 'Connect', scope + 'Read'].includes(request.op) || outcome !== 'current') invalid();
 
   // Budget the lifetime from the start of the round trip. Never let a late
   // reply extend the bridge's management grant or the short edit window.

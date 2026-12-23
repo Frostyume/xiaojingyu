@@ -413,6 +413,15 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
         sendJson({ ok: true, active, note: '默认模型已切换并即时生效' });
         return;
       }
+      if (url.pathname === '/api/services/snowluma/config' && req.method === 'POST') {
+        if (typeof body?.autoStart !== 'boolean') {
+          sendJson({ ok: false, error: 'autoStart 必须是布尔值' }, 400);
+          return;
+        }
+        services.snowluma.autoStart = body.autoStart;
+        sendJson({ ok: true, snowluma: services.snowluma, note: 'SnowLuma 配置已保存' });
+        return;
+      }
       sendJson({ ok: true });
       return;
     }
@@ -1109,4 +1118,77 @@ test('9. 独立桌面端「记忆管理」串行自动连接：memoryConnect →
   }));
   assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
   assertClean(handle, '记忆管理串行自动连接');
+});
+
+test('10. 任务中心「+ 新建委托」表单与「运行中心 → 总览」SnowLuma 自启复选框（v232 P1）', async (t) => {
+  const handle = await openStandalone(t, { taskAccess: true });
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  // 任务中心：+ 新建委托按钮可展开表单（内容 / 时间 / 三快捷时间 / 创建 / 取消）。
+  await openSection(page, '任务中心');
+  const toggle = page.locator('.wh-task-create-toggle');
+  await toggle.waitFor({ state: 'visible' });
+  assert.equal((await toggle.innerText()).trim(), '+ 新建委托');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.wh-task-create-form').count(), 0);
+  await toggle.click();
+  const form = page.locator('.wh-task-create-form');
+  await form.waitFor({ state: 'visible' });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal((await toggle.innerText()).trim(), '收起新建委托');
+  const goalInput = form.locator('input[aria-label="委托内容"]');
+  const timeInput = form.locator('input[aria-label="提醒时间"]');
+  assert.equal(await goalInput.isVisible(), true);
+  assert.equal(await timeInput.isVisible(), true);
+  assert.equal(await timeInput.inputValue(), '明天 09:00');
+  assert.equal(await goalInput.getAttribute('maxlength'), '200');
+  const shortcuts = form.locator('.wh-task-create-times button');
+  assert.deepEqual(
+    await shortcuts.evaluateAll((nodes) => nodes.map((node) => (node.textContent || '').trim())),
+    ['30分钟后', '今天 18:00', '明天 09:00'],
+  );
+  await shortcuts.nth(0).click();
+  assert.equal(await timeInput.inputValue(), '30分钟后');
+  await shortcuts.nth(2).click();
+  assert.equal(await timeInput.inputValue(), '明天 09:00');
+  await goalInput.fill('撰写离线验收报告');
+  assert.equal((await form.locator('button[type="submit"]').innerText()).trim(), '创建委托');
+  await form.getByRole('button', { name: '取消' }).click();
+  await page.waitForFunction(() => !document.querySelector('.wh-task-create-form'));
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal((await toggle.innerText()).trim(), '+ 新建委托');
+
+  // 运行中心 → 总览：SnowLuma 自启复选框存在，勾选会 POST /api/services/snowluma/config 并持久化复选框状态。
+  const chips = await openCenter(page);
+  assert.equal(await chips.count(), 13, '运行中心仍应保留 13 个视图');
+  await waitCenterStatus(page, CENTER_VIEWS[0]);
+  const autoLabel = page.locator('.wh-center-body .wh-snowluma-auto');
+  await autoLabel.waitFor({ state: 'visible' });
+  assert.ok((await autoLabel.innerText()).includes('启动桌面端时自动拉起 SnowLuma'));
+  const autoBox = autoLabel.locator('input[type="checkbox"]');
+  assert.equal(await autoBox.getAttribute('aria-label'), '启动桌面端时自动拉起 SnowLuma');
+  assert.equal(await autoBox.isChecked(), false);
+  assert.equal(await autoBox.isEnabled(), true);
+  await autoBox.check();
+  const configCall = await waitFor(
+    () => fixture.apiCalls.find((call) => call.method === 'POST' && call.path === '/api/services/snowluma/config'),
+    { message: 'SnowLuma 自启设置 POST 未到达测试服务' },
+  );
+  assert.deepEqual(configCall.body, { autoStart: true });
+  await page.waitForFunction(() => {
+    const box = document.querySelector('.wh-center-body .wh-snowluma-auto input[type="checkbox"]');
+    return !!box && box.checked === true;
+  });
+  assert.equal(fixture.services.snowluma.autoStart, true);
+
+  // 全程零报错、零外部请求、零存储 / Cookie。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, '新建委托与 SnowLuma 自启');
 });

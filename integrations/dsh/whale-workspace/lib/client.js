@@ -758,6 +758,8 @@ window.__ModuleLoader__.load({
       };
       let page = 'chat', current = { state: 'loading' }, pending, timer, expires, disposed = false;
       let servicesStatus = null, servicesFlight = null, centerEntry = '';
+      let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null };
+      let snowlumaRuntimeFlight = null, snowlumaRuntimeLoaded = false;
       const servicesWatchers = new Set(), standaloneAutoTried = new Set();
       let standaloneAutoChain = Promise.resolve();
 
@@ -783,15 +785,102 @@ window.__ModuleLoader__.load({
       function canCallServices() {
         return typeof consoleCall === 'function' && (api.standalone === true || (api.local === true && validPort(current.consolePort)));
       }
+      function canUseConsole() {
+        return canCallServices();
+      }
       function isServicesStatus(value) {
         return isObject(value) && value.ok !== false && isObject(value.llm);
+      }
+      function rememberSnowlumaStatus(value) {
+        if (!isObject(value)) return;
+        snowlumaRuntimeLoaded = true;
+        snowlumaRuntime = {
+          managed: value.managed === true,
+          connected: value.connected === true,
+          launcherExists: value.launcherExists === true,
+          autoStart: value.autoStart === true,
+          lastError: typeof value.lastError === 'string' ? value.lastError : '',
+          lastExitCode: Number.isInteger(value.lastExitCode) ? value.lastExitCode : null,
+        };
       }
       function setServicesStatus(next) {
         if (!isServicesStatus(next)) return;
         servicesStatus = next;
+        if (isObject(next.snowluma)) rememberSnowlumaStatus(next.snowluma);
         for (const listener of [...servicesWatchers]) {
           try { listener(next); } catch { /* UI sync is best effort. */ }
         }
+      }
+      function ensureSnowlumaRuntime() {
+        if (!canUseConsole() || snowlumaRuntimeFlight || snowlumaRuntimeLoaded) return;
+        const pageAt = page;
+        const flight = new AbortController();
+        snowlumaRuntimeFlight = flight;
+        void consoleCall({ method: 'GET', path: '/api/services/status' }, flight.signal).then(value => {
+          if (disposed || flight.signal.aborted || !httpOk(value)) return;
+          const json = isObject(value.json) ? value.json : null;
+          if (!json || !isObject(json.snowluma)) return;
+          if (isServicesStatus(json)) {
+            setServicesStatus(json);
+            if (!disposed && !doc.hidden && page === pageAt && ['home', 'tasks', 'system'].includes(page)) render();
+          } else {
+            rememberSnowlumaStatus(json.snowluma);
+            if (!disposed && !doc.hidden && page === pageAt && ['home', 'tasks', 'system'].includes(page)) render();
+          }
+        }).catch(() => {}).finally(() => {
+          if (snowlumaRuntimeFlight === flight) snowlumaRuntimeFlight = null;
+        });
+      }
+      function qqDisconnected() {
+        return current.qq === false || current.receive === 'disconnected';
+      }
+      function snowlumaErrorText(value) {
+        let text = String(value || '').replace(/[\r\n\t]+/g, ' ').trim();
+        if (!text) return '';
+        text = text
+          .replace(/(sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]{6,}/g, '[已脱敏]')
+          .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]*@/gi, '$1[已脱敏]@')
+          .replace(/\b(?:access[_-]?token|api[_-]?key|token|secret|password|passwd|authorization)\b\s*[:=]\s*[^\s,;]+/gi, '[已脱敏]');
+        return text.length > 240 ? text.slice(0, 237) + '…' : text;
+      }
+      function snowlumaStartControl({ label = '启动 SnowLuma 连接 QQ', managedText = true, className = '' } = {}) {
+        const box = element('span', '', 'wh-snowluma-connect' + (className ? ' ' + className : ''));
+        let busy = false, note = '';
+        function paint() {
+          box.replaceChildren();
+          if (managedText && snowlumaRuntime.managed && !snowlumaRuntime.connected) {
+            box.append(element('span', 'SnowLuma 启动中…', 'wh-snowluma-state'));
+            return;
+          }
+          if (!canUseConsole()) return;
+          const start = button(label, async () => {
+            if (busy || !canUseConsole()) return;
+            busy = true;
+            note = '';
+            paint();
+            try {
+              const value = await consoleCall({ method: 'POST', path: '/api/services/snowluma/start', body: {} });
+              const json = isObject(value?.json) ? value.json : {};
+              if (!httpOk(value) || json.ok === false) {
+                note = '启动失败：' + String(json.error || json.message || ('HTTP ' + (value?.status || 'err')));
+              } else {
+                note = '已发送启动请求，若首次登录请在弹出窗口扫码';
+                void refreshServicesStatus();
+              }
+            } catch (error) {
+              note = '启动失败：' + (cxNotices[error?.code] || '无法连接本机服务');
+            }
+            busy = false;
+            paint();
+          });
+          start.className = 'wh-snowluma-start';
+          start.disabled = busy;
+          box.append(start);
+          if (busy) box.append(element('span', '正在发送启动请求…', 'wh-snowluma-state'));
+          else if (note) box.append(element('span', note, 'wh-snowluma-state'));
+        }
+        paint();
+        return box;
       }
       async function refreshServicesStatus() {
         if (!canCallServices() || servicesFlight) return servicesStatus;
@@ -1453,6 +1542,7 @@ window.__ModuleLoader__.load({
         time: '请选一个有效的未来时间。', saved: '已保存，下方是最新的委托。', bad: '未能确认操作结果，请刷新核对。',
       };
       let tasks = null, taskCall, taskTimeout, taskExpiry, selected = '', intent = '', taskView, appView, returnPage = 0;
+      let taskCreateNotice = '';
       let paperEntry, readingView, readingJump = false, readingHit = '';
       let taskDeadline = 0, taskQueryAccess = false;
       function forgetTasks() {
@@ -1471,6 +1561,7 @@ window.__ModuleLoader__.load({
         readingHit = '';
         selected = intent = '';
         returnPage = 0;
+        taskCreateNotice = '';
       }
 
 
@@ -3967,7 +4058,7 @@ window.__ModuleLoader__.load({
           if (modelMenuNode && !modelMenuBusy) paintModelMenu();
         };
         servicesWatchers.add(session.onServices);
-        if (canCallServices()) void refreshServicesStatus();
+        if (canCallServices() && (api.standalone === true || current.dsh !== false)) void refreshServicesStatus();
         function showHandoff() {
           const text = field.value.trim();
           const intent = draftIntent(text);
@@ -6784,7 +6875,7 @@ window.__ModuleLoader__.load({
           (!memoryPending || (memoryPending.code === frame.code && memoryPending.until === frame.until)) &&
           frame.remainingMs <= 120000 && typeof frame.code === 'string' && /^[a-f0-9]{12}$/.test(frame.code);
         const inbox = op === 'memoryInbox', draftInbox = op === 'memoryDraftInbox';
-        if (frame.state !== 'ready' || op === 'memoryConnect' || (op === 'memoryAsk' && request.mobile) ||
+        if (frame.state !== 'ready' || (op === 'memoryConnect' && memoryCollect) || (op === 'memoryAsk' && request.mobile) ||
             (memoryGrant && frame.until !== memoryGrant) ||
             !shape(frame, 'state', 'revision', 'items', 'outcome', 'until', 'remainingMs',
               ...(inbox && Object.hasOwn(frame, 'mobile') ? ['mobile'] : []),
@@ -6809,7 +6900,7 @@ window.__ModuleLoader__.load({
               !memoryDurations.includes(memoryDays(item)) || item.expiresAt <= frame.until - 900000) return false;
           ids.add(item.id);
         }
-        if (inbox || draftInbox || op === 'memoryRead') return frame.outcome === 'current';
+        if (inbox || draftInbox || op === 'memoryRead' || (op === 'memoryConnect' && !memoryCollect)) return frame.outcome === 'current';
         if (frame.revision === request.revision) return false;
         if (frame.outcome === 'stale') return true;
         if (op === 'memoryForget') return frame.outcome === 'forgotten' && !ids.has(request.id);
@@ -7555,7 +7646,7 @@ window.__ModuleLoader__.load({
             typeof frame.style !== 'string' || !Object.hasOwn(preferenceLabels, frame.style) || !dialogToken(frame.revision) ||
             !Number.isSafeInteger(frame.updatedAt) || (frame.style === 'default' ? frame.updatedAt !== 0 :
               frame.updatedAt <= 0 || frame.updatedAt > 253402300799999)) return false;
-        if (!saving) return request.op === 'preferenceRead' && frame.outcome === 'current';
+        if (!saving) return ['preferenceConnect', 'preferenceRead'].includes(request.op) && frame.outcome === 'current';
         return frame.revision !== request.revision && (frame.outcome === 'stale' || (frame.style === request.style &&
           frame.outcome === (frame.style === 'default' ? 'deleted' : 'saved')));
       }
@@ -9377,7 +9468,7 @@ window.__ModuleLoader__.load({
         if (frame?.state !== 'ready') {
           const notices = {
             closed: '邮件授权已断开。本机保存的草稿仍保留。',
-            denied: '未获邮件授权或绑定已变化。请核对本机是否已配对邮箱、主人权限和连接状态。',
+            denied: '本机尚未配对邮箱账户，或连接暂未就绪。可先在配置向导中预设邮件白名单规则，完成邮箱配对后再连接。',
             busy: '邮件通道正忙。请检查原窗口的申请或授权，稍后再试。',
             closeUnknown: '已清空本页，未能确认断开。请在 QQ 主人私聊发送“撤销邮件”。',
             hidden: '邮件已收起，重新读取时会核对授权。',
@@ -9419,6 +9510,7 @@ window.__ModuleLoader__.load({
             if (page === 'mail') connect.prepend?.(glyph('pair'));
             controls.append(connect);
           }
+          if (frame?.state === 'denied') controls.append(button('打开配置向导', () => openOnboardingWizard()));
           section.append(controls);
           return;
         }
@@ -9985,7 +10077,7 @@ window.__ModuleLoader__.load({
               !Number.isSafeInteger(updatedAt) || updatedAt > 253402300799999) return false;
           const value = frame[key];
           if (value === null ? updatedAt !== 0 : updatedAt <= 0 || !validSetting(value)) return false;
-          if (op === kind + 'Read') return outcome === 'current';
+          if (op === kind + 'Read' || op === kind + 'Connect') return outcome === 'current';
           if (op !== kind + 'Save' || revision === request.revision) return false;
           if (outcome === 'stale') return true;
           const requested = request[key];
@@ -10783,6 +10875,114 @@ window.__ModuleLoader__.load({
           el.className = 'wh-primary';
           return el;
         };
+        let createOpen = false, createBusy = false, createMsg = '', createDraft = { goal: '', time: '明天 09:00' };
+        function createControl() {
+          const wrap = element('div', '', 'wh-task-create');
+          const renderCreate = () => {
+            wrap.replaceChildren();
+            const toggle = button(createOpen ? '收起新建委托' : '+ 新建委托', () => {
+              if (createBusy) return;
+              createOpen = !createOpen;
+              createMsg = '';
+              if (createOpen) taskCreateNotice = '';
+              renderCreate();
+              if (createOpen) wrap.querySelector('input')?.focus();
+            });
+            toggle.className = 'wh-task-create-toggle';
+            toggle.setAttribute('aria-expanded', String(createOpen));
+            wrap.append(toggle);
+            if (!createOpen) return;
+            const form = element('form', '', 'wh-task-create-form');
+            const goalLabel = element('label', '委托内容');
+            const goalInput = element('input');
+            goalInput.type = 'text';
+            goalInput.maxLength = 200;
+            goalInput.value = createDraft.goal;
+            goalInput.placeholder = '例如：明天提交季度报告';
+            goalInput.required = true;
+            goalInput.setAttribute('aria-label', '委托内容');
+            goalLabel.append(goalInput);
+            const timeLabel = element('label', '提醒时间');
+            const timeInput = element('input');
+            timeInput.type = 'text';
+            timeInput.value = createDraft.time;
+            timeInput.placeholder = '明天 09:00';
+            timeInput.setAttribute('aria-label', '提醒时间');
+            timeLabel.append(timeInput);
+            goalInput.oninput = () => { createDraft.goal = goalInput.value; };
+            timeInput.oninput = () => { createDraft.time = timeInput.value; };
+            const shortcuts = element('div', '', 'wh-chips wh-task-create-times');
+            for (const preset of ['30分钟后', '今天 18:00', '明天 09:00']) {
+              shortcuts.append(button(preset, () => { createDraft.time = preset; timeInput.value = preset; }));
+            }
+            const note = element('p', createMsg || '创建后可在本页核对，也可随时暂停、改期或取消。',
+              'wh-note' + (createMsg.startsWith('创建失败') ? ' wh-alert-line' : ''));
+            note.setAttribute('role', 'status');
+            const submit = element('button', createBusy ? '正在创建…' : '创建委托', 'wh-primary');
+            submit.type = 'submit';
+            submit.disabled = createBusy;
+            const cancel = button('取消', () => {
+              if (createBusy) return;
+              createOpen = false;
+              createMsg = '';
+              renderCreate();
+            });
+            cancel.disabled = createBusy;
+            form.onsubmit = async event => {
+              event.preventDefault();
+              if (createBusy || !canUseConsole()) return;
+              const goal = goalInput.value.trim();
+              const timeText = timeInput.value.trim() || '明天 09:00';
+              if (!goal || goal.length > 200) {
+                createMsg = '请填写 1–200 字的委托内容。';
+                renderCreate();
+                return;
+              }
+              createDraft.goal = goal;
+              createDraft.time = timeText;
+              createBusy = true;
+              createMsg = '';
+              renderCreate();
+              try {
+                const value = await consoleCall({ method: 'POST', path: '/api/delegations/create', body: { goal, timeText } });
+                const json = isObject(value?.json) ? value.json : {};
+                if (!httpOk(value) || json.ok === false) {
+                  createBusy = false;
+                  createMsg = '创建失败：' + String(json.error || json.message || ('HTTP ' + (value?.status || 'err')));
+                  renderCreate();
+                  return;
+                }
+                createBusy = false;
+                createOpen = false;
+                createDraft = { goal: '', time: '明天 09:00' };
+                const createdGoal = typeof json.goal === 'string' && json.goal.trim() ? json.goal.trim() : goal;
+                const nextAt = Number(json.nextCheckAt);
+                const nextText = Number.isFinite(nextAt) && nextAt > 0
+                  ? '（下次核对 ' + new Date(nextAt).toLocaleString('zh-CN', { hour12: false }) + '）' : '';
+                taskCreateNotice = typeof json.note === 'string' && json.note.trim()
+                  ? json.note.trim() : '已创建委托：' + createdGoal + nextText;
+                if (page === 'tasks' && tasks?.state === 'ready' && !taskCall) void taskRequest({ op: 'list', page: 0 });
+                else render();
+              } catch (error) {
+                createBusy = false;
+                createMsg = '创建失败：' + (cxNotices[error?.code] || '无法连接本机服务');
+                renderCreate();
+              }
+            };
+            const actions = element('div', '', 'wh-task-tools');
+            actions.append(submit, cancel);
+            form.append(goalLabel, timeLabel, shortcuts, note, actions);
+            wrap.append(form);
+          };
+          renderCreate();
+          return wrap;
+        }
+        if (canUseConsole()) section.append(createControl());
+        if (taskCreateNotice) {
+          const done = element('p', taskCreateNotice, 'wh-task-notice wh-task-create-done');
+          done.setAttribute('role', 'status');
+          section.append(done);
+        }
         if (tasks?.state === 'working') { notice('正在和桥接核对委托…'); return; }
         const target = approvedTask;
         if (target && tasks?.state !== 'ready') {
@@ -10911,7 +11111,7 @@ window.__ModuleLoader__.load({
             section.append(taskLookup());
             if (canQueryTasks()) section.append(slotSearch());
           }
-          if (!items.length) section.append(element('p', '还没有委托。在 QQ 私聊发送“委托 明天 18:00 提交材料”即可新建。'));
+          if (!items.length) section.append(element('p', '还没有委托。可点上方“+ 新建委托”直接创建，或在 QQ 私聊发送“委托 明天 18:00 提交材料”。'));
         }
         for (const item of items) {
           const expanded = item.id === selected;
@@ -11595,7 +11795,13 @@ window.__ModuleLoader__.load({
         const pkmBtn = button('安全试检', () => { void probePkm(); });
         const pkmOut = element('p', '', 'wh-onboard-probe-result');
         pkmOut.setAttribute('role', 'status');
-        pkmBox.append(element('h4', '本地知识库（PKM）目录试检'), pkmInput, pkmBtn, pkmOut);
+        const pkmSave = button('保存并启用', () => { void saveProbe('pkm'); });
+        const pkmSaveNote = element('p', '', 'wh-onboard-save-note');
+        pkmSaveNote.setAttribute('role', 'status');
+        pkmSaveNote.hidden = true;
+        pkmSave.className = 'wh-primary';
+        pkmSave.disabled = true;
+        pkmBox.append(element('h4', '本地知识库（PKM）目录试检'), pkmInput, pkmBtn, pkmOut, pkmSave, pkmSaveNote);
         const calBox = element('div', '', 'wh-onboard-probe');
         calBox.dataset.probe = 'calendar';
         const calKind = element('select');
@@ -11612,7 +11818,13 @@ window.__ModuleLoader__.load({
         const calBtn = button('校验边界', () => { void probeCalendar(); });
         const calOut = element('p', '', 'wh-onboard-probe-result');
         calOut.setAttribute('role', 'status');
-        calBox.append(element('h4', '日历源地址校验'), calKind, calUrl, calBtn, calOut);
+        const calSave = button('保存并启用', () => { void saveProbe('calendar'); });
+        const calSaveNote = element('p', '', 'wh-onboard-save-note');
+        calSaveNote.setAttribute('role', 'status');
+        calSaveNote.hidden = true;
+        calSave.className = 'wh-primary';
+        calSave.disabled = true;
+        calBox.append(element('h4', '日历源地址校验'), calKind, calUrl, calBtn, calOut, calSave, calSaveNote);
         const mailBox = element('div', '', 'wh-onboard-probe');
         mailBox.dataset.probe = 'mail';
         const mailRecipients = element('input');
@@ -11629,7 +11841,56 @@ window.__ModuleLoader__.load({
         const mailBtn = button('校验规则', () => { void probeMail(); });
         const mailOut = element('p', '', 'wh-onboard-probe-result');
         mailOut.setAttribute('role', 'status');
-        mailBox.append(element('h4', '邮件白名单规则校验'), mailRecipients, mailLimit, mailBtn, mailOut);
+        const mailSave = button('保存白名单规则', () => { void saveProbe('mail'); });
+        const mailSaveNote = element('p', '', 'wh-onboard-save-note');
+        mailSaveNote.setAttribute('role', 'status');
+        mailSaveNote.hidden = true;
+        mailSave.className = 'wh-primary';
+        mailSave.disabled = true;
+        const mailSaveHint = element('small', '仅保存收件白名单与每日上限，不开启自动发信。', 'wh-onboard-save-hint');
+        mailBox.append(element('h4', '邮件白名单规则校验'), mailRecipients, mailLimit, mailBtn, mailOut, mailSave, mailSaveHint, mailSaveNote);
+        const probeSaves = {
+          pkm: { btn: pkmSave, note: pkmSaveNote, body: () => ({ kind: 'pkm', dirPath: pkmInput.value.trim() }) },
+          calendar: { btn: calSave, note: calSaveNote, body: () => ({ kind: 'calendar', calendarKind: calKind.value, url: calUrl.value.trim() }) },
+          mail: { btn: mailSave, note: mailSaveNote, body: () => ({
+            kind: 'mail', allowedRecipients: mailRecipients.value,
+            dailyLimit: mailLimit.value.trim() === '' ? 10 : Number(mailLimit.value),
+          }) },
+        };
+        const invalidateSave = kind => {
+          const ctl = probeSaves[kind];
+          ctl.btn.disabled = true;
+          ctl.note.hidden = true;
+          ctl.note.textContent = '';
+          ctl.note.dataset.state = '';
+        };
+        pkmInput.oninput = () => invalidateSave('pkm');
+        calKind.onchange = () => invalidateSave('calendar');
+        calUrl.oninput = () => invalidateSave('calendar');
+        mailRecipients.oninput = () => invalidateSave('mail');
+        mailLimit.oninput = () => invalidateSave('mail');
+        async function saveProbe(kind) {
+          const ctl = probeSaves[kind];
+          if (!ctl || ctl.btn.disabled || closed || disposed) return;
+          ctl.btn.disabled = true;
+          ctl.note.hidden = false;
+          ctl.note.dataset.state = 'pending';
+          ctl.note.textContent = '正在保存并启用…';
+          const result = await callConsole({ method: 'POST', path: '/api/onboarding/save', body: ctl.body() });
+          if (!result) return;
+          const json = result.json || {};
+          if (!result.failed && result.status === 200 && json.ok === true) {
+            const note = String(json.note || '已保存并启用');
+            ctl.note.dataset.state = 'ok';
+            ctl.note.textContent = note;
+            statusLine.textContent = note;
+            void loadStatus({ silent: true });
+          } else {
+            ctl.btn.disabled = false;
+            ctl.note.dataset.state = 'blocked';
+            ctl.note.textContent = '保存失败：' + failureText(result);
+          }
+        }
         pane2.append(element('h4', '数据源安全试检'),
           element('p', '三块试检均为离线只读校验：不读写个人文件、不发起外网连接、不发送邮件。', 'wh-note'),
           pkmBox, calBox, mailBox);
@@ -11795,6 +12056,7 @@ window.__ModuleLoader__.load({
           if (closed || disposed) return;
           const dirPath = pkmInput.value.trim();
           pkmBtn.disabled = true;
+          invalidateSave('pkm');
           pkmOut.textContent = '正在只读试检目录…';
           pkmOut.dataset.state = 'pending';
           const result = await callConsole({ method: 'POST', path: '/api/onboarding/probe', body: { kind: 'pkm', dirPath } });
@@ -11811,14 +12073,17 @@ window.__ModuleLoader__.load({
               (stats.truncated ? ' · 条目较多已截断' : '') +
               (samples.length ? ' · 示例：' + samples.join('、') : '');
             pkmOut.dataset.state = 'ok';
+            pkmSave.disabled = false;
           } else {
             pkmOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             pkmOut.dataset.state = 'blocked';
+            pkmSave.disabled = true;
           }
         }
         async function probeCalendar() {
           if (closed || disposed) return;
           calBtn.disabled = true;
+          invalidateSave('calendar');
           calOut.textContent = '正在校验地址边界（不发起外网连接）…';
           calOut.dataset.state = 'pending';
           const result = await callConsole({
@@ -11831,14 +12096,17 @@ window.__ModuleLoader__.load({
           if (!result.failed && result.status === 200 && json.ok === true) {
             calOut.textContent = '通过：' + String(json.message || '地址校验通过') + ' · 主机 ' + String(json.host || '');
             calOut.dataset.state = 'ok';
+            calSave.disabled = false;
           } else {
             calOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             calOut.dataset.state = 'blocked';
+            calSave.disabled = true;
           }
         }
         async function probeMail() {
           if (closed || disposed) return;
           mailBtn.disabled = true;
+          invalidateSave('mail');
           mailOut.textContent = '正在校验白名单规则（不发送邮件）…';
           mailOut.dataset.state = 'pending';
           const limitText = mailLimit.value.trim();
@@ -11858,9 +12126,11 @@ window.__ModuleLoader__.load({
               ' · 共 ' + Number(json.normalizedCount || 0) + ' 条（精确邮箱 ' + Number(json.exactCount || 0) +
               ' 个、域名通配 ' + Number(json.domainCount || 0) + ' 个）· 每日上限 ' + Number(json.dailyLimit || 0) + ' 封';
             mailOut.dataset.state = 'ok';
+            mailSave.disabled = false;
           } else {
             mailOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             mailOut.dataset.state = 'blocked';
+            mailSave.disabled = true;
           }
         }
 
@@ -13845,12 +14115,43 @@ window.__ModuleLoader__.load({
         return null;
       }
 
-      function cxModuleCard(module, act, ui = null, panelCtx = null) {
+      const FEATURE_QQ_BOARDS = new Set(['chat', 'shareEngine', 'outerWorld', 'ops']);
+      const FEATURE_QQ_MODULES = new Set([
+        'group', 'groupChat', 'chat', 'qq', 'qzone', 'qzoneCommentReply', 'signature', 'reminder',
+        'dailyReport', 'shareModule', 'aiTips', 'lifeFun', 'financeTips', 'llmTips', 's16Share',
+        'customShare', 'outerWorld', 'sceneSticker', 'lifeShare', 'esportsFeed', 'share',
+      ]);
+      const FEATURE_TTS_MODULES = new Set(['voice', 'singing', 'tts', 'chatMoodVoice', 'moodVoice']);
+      const FEATURE_LIFE_MODULES = new Set(['calendarMorning', 'paper', 'githubMonitor', 'rssDigest', 'lifeDigest', 'weeklyReview']);
+      const FEATURE_LIFE_BAD_STATES = new Set(['unconfigured', 'missing', 'error', 'failed', 'not-configured', 'setup']);
+      function featureLifeNeedsSetup(life, id) {
+        if (!FEATURE_LIFE_MODULES.has(id)) return false;
+        const statusMap = isObject(life?.status) ? life.status : null;
+        if (!statusMap) return true;
+        const alias = id === 'githubMonitor' ? 'github' : id === 'lifeDigest' ? 'digest' : id;
+        const row = Object.hasOwn(statusMap, id) ? statusMap[id] : Object.hasOwn(statusMap, alias) ? statusMap[alias] : null;
+        if (!isObject(row)) return true;
+        const state = typeof row.state === 'string' ? row.state.toLowerCase() : '';
+        return !state || FEATURE_LIFE_BAD_STATES.has(state);
+      }
+      function featureModuleBadges(module, boardId, runtime) {
+        if (module?.enabled !== true) return [];
+        const id = String(module?.id || '');
+        const board = String(boardId || '');
+        const badges = [];
+        if (!runtime.qqOnline && (FEATURE_QQ_BOARDS.has(board) || FEATURE_QQ_MODULES.has(id))) badges.push('等 QQ 在线');
+        if (runtime.ttsKnown && !runtime.ttsOnline && FEATURE_TTS_MODULES.has(id)) badges.push('TTS 离线');
+        if (featureLifeNeedsSetup(runtime.life, id)) badges.push('待补配置');
+        return badges;
+      }
+
+      function cxModuleCard(module, act, ui = null, panelCtx = null, readiness = []) {
         const card = element('article', '', 'wh-module');
         const head = element('div', '', 'wh-module-head');
         const stateLabel = module.state === 'on' ? '运行中' : module.state === 'blocked' ? '被依赖拦住' : '已关闭';
         const stateCls = 'wh-pill' + (module.state === 'on' ? ' wh-ok' : module.state === 'blocked' ? ' wh-bad' : '');
         const headRight = element('div', '', 'wh-ft-head-right');
+        for (const badge of readiness || []) headRight.append(element('span', badge, 'wh-chip wh-warn wh-ft-ready'));
         headRight.append(element('span', stateLabel, stateCls), cxFtSwitch(module, act));
         head.append(element('strong', module.label), headRight);
         card.append(head);
@@ -14521,23 +14822,51 @@ window.__ModuleLoader__.load({
         if (svc && svc.ok !== false && svc.bridge) {
           const svcPanel = cxPanel('一体化服务与网关', svc.bridge.engine === 'full' ? '全功能引擎' : '轻量模式');
           const snow = isObject(svc.snowluma) ? svc.snowluma : {};
+          rememberSnowlumaStatus(snow);
           const snowState = snow.connected ? '已连接' : snow.managed ? '托管启动中' : snow.launcherExists ? '按需待机' : '未配置路径';
           const snowTone = snow.connected ? 'ok' : snow.managed ? 'warn' : '';
           const llmReady = Boolean(svc.llm?.ready);
           svcPanel.append(cxTiles([
             ['核心引擎', svc.bridge.engine === 'full' ? '全功能' : '轻量', 'PID ' + svc.bridge.pid + ' · :' + svc.bridge.port + (svc.bridge.storageReady ? ' · SQLite' : ''), svc.bridge.storageReady ? 'ok' : 'warn'],
-            ['SnowLuma QQ', snowState, svc.snowluma?.managedPid ? ('PID ' + svc.snowluma.managedPid) : (svc.snowluma?.wsUrl || 'ws://127.0.0.1:3001'), snowTone],
+            ['SnowLuma QQ', snowState, snow.managedPid ? ('PID ' + snow.managedPid) : (snow.wsUrl || 'ws://127.0.0.1:3001'), snowTone],
             ['DSH 引擎', svc.dsh?.ready ? '在线' : '未连接', svc.dsh?.model || '独立模式可不依赖', svc.dsh?.ready ? 'ok' : ''],
             ['对话模型', llmReady ? '已就绪' : '未配置', llmReady ? ((svc.llm?.providers || []).filter(p => p.configured).map(p => p.id).join(' / ') || '可用') : '请填入 API Key 或启用 Ollama', llmReady ? 'ok' : 'warn'],
           ]));
-          const snowBtns = element('div', '', 'wh-chips');
-          if (!svc.snowluma?.connected) {
-            snowBtns.append(button('启动 SnowLuma', () => void act('启动 SnowLuma', 'POST', '/api/services/snowluma/start', {})));
+          const snowBtns = element('div', '', 'wh-chips wh-snowluma-actions');
+          if (!snow.connected) {
+            snowBtns.append(snowlumaStartControl({ label: '启动 SnowLuma', className: 'wh-snowluma-inline' }));
           }
-          if (svc.snowluma?.managed) {
+          if (snow.managed) {
             snowBtns.append(button('停止托管 SnowLuma', () => cxConfirm('停止托管 SnowLuma', '确认停止由本应用启动的 SnowLuma 进程？', () => act('停止 SnowLuma', 'POST', '/api/services/snowluma/stop', {}))));
           }
           svcPanel.append(snowBtns);
+          const autoStart = element('label', '', 'wh-snowluma-auto');
+          const autoStartInput = element('input');
+          autoStartInput.type = 'checkbox';
+          autoStartInput.checked = snow.autoStart === true;
+          autoStartInput.disabled = !canCallServices();
+          autoStartInput.setAttribute('aria-label', '启动桌面端时自动拉起 SnowLuma');
+          autoStart.append(autoStartInput, element('span', '启动桌面端时自动拉起 SnowLuma'));
+          autoStartInput.onchange = async () => {
+            if (!canCallServices()) return;
+            const wanted = autoStartInput.checked;
+            autoStartInput.disabled = true;
+            const res = await act('保存 SnowLuma 自启设置', 'POST', '/api/services/snowluma/config',
+              { autoStart: Boolean(wanted) }, { refresh: false });
+            autoStartInput.disabled = false;
+            if (res?.ok) {
+              rememberSnowlumaStatus({ ...snow, autoStart: Boolean(wanted) });
+              if (typeof refresh === 'function') void refresh();
+            } else {
+              autoStartInput.checked = !wanted;
+            }
+          };
+          svcPanel.append(autoStart);
+          const safeError = snowlumaErrorText(snow.lastError);
+          if (safeError) {
+            const exit = Number.isInteger(snow.lastExitCode) ? '（退出码 ' + snow.lastExitCode + '）' : '';
+            svcPanel.append(element('p', '最近一次启动/退出错误：' + safeError + exit, 'wh-note wh-snowluma-last-error'));
+          }
           svcPanel.append(cxModelsSettingsPanel({ initial: svc, compact: true, onChanged: () => {
             if (typeof refresh === 'function' && page === 'center') void refresh();
           } }));
@@ -14735,9 +15064,24 @@ window.__ModuleLoader__.load({
       }
 
       async function cxViewFeatures({ get, act, ui, select }) {
-        const [control, overview, life] = await Promise.all([
+        const [control, overview, life, statusRes, servicesRes] = await Promise.all([
           get('/api/features/control'), get('/api/features'), get('/api/features/life-panel'),
+          get('/api/status').catch(() => null), get('/api/services/status').catch(() => null),
         ]);
+        const statusInfo = isObject(statusRes) ? statusRes : {};
+        const servicesInfo = isObject(servicesRes) ? servicesRes : {};
+        if (isObject(servicesInfo.snowluma)) rememberSnowlumaStatus(servicesInfo.snowluma);
+        else if (isObject(statusInfo.snowluma) && typeof statusInfo.snowluma.managed === 'boolean') {
+          rememberSnowlumaStatus(statusInfo.snowluma);
+        }
+        const qqOnline = statusInfo.snowluma?.connected === true || servicesInfo.snowluma?.connected === true ||
+          statusInfo.health?.snowluma?.connected === true;
+        const ttsSource = isObject(statusInfo.tts) ? statusInfo.tts
+          : isObject(statusInfo.health?.tts) ? statusInfo.health.tts : isObject(servicesInfo.tts) ? servicesInfo.tts : null;
+        const ttsKnown = isObject(ttsSource) && (typeof ttsSource.online === 'boolean' ||
+          typeof ttsSource.ready === 'boolean' || typeof ttsSource.ok === 'boolean');
+        const ttsOnline = ttsSource?.online === true || ttsSource?.ready === true || ttsSource?.ok === true;
+        const readinessRuntime = { qqOnline, ttsKnown, ttsOnline, life };
         const ownerKey = life.reminder?.ownerKey || '';
         const reminders = ownerKey
           ? await get('/api/simulation/reminders?key=' + encodeURIComponent(ownerKey)).catch(error => ({
@@ -14785,9 +15129,15 @@ window.__ModuleLoader__.load({
             if (module.requiresRestart) alertLines.push('「' + module.label + '」的部分设置需要重启桥接后生效。');
           }
         }
+        if (!qqOnline) alertLines.unshift('QQ 网关当前未连接（SnowLuma 离线）：已开启的 QQ 相关功能会等待在线后生效。');
         if (alertLines.length) {
           const alertBox = element('div', '', 'wh-alert');
           for (const line of alertLines) alertBox.append(element('p', line));
+          if (!qqOnline) {
+            const snowBox = element('div', '', 'wh-ft-snow-box');
+            snowBox.append(snowlumaStartControl({ label: '启动 SnowLuma', managedText: false }));
+            alertBox.append(snowBox);
+          }
           out.push(alertBox);
         }
 
@@ -14800,7 +15150,8 @@ window.__ModuleLoader__.load({
           const trackedGroups = [];
           const trackedCards = [];
           const addCard = (target, module) => {
-            const node = cxModuleCard(module, act, ui, panelCtx);
+            const readiness = featureModuleBadges(module, board.id, readinessRuntime);
+            const node = cxModuleCard(module, act, ui, panelCtx, readiness);
             const masterText = board.master === module.id ? ' ' + (board.label || '') : '';
             const search = (module.label + ' ' + (module.keywords || '') + ' ' + (module.description || '') + masterText).toLowerCase();
             target.append(node);
@@ -20969,6 +21320,7 @@ window.__ModuleLoader__.load({
         note.textContent = description;
         if (passive !== true) shutMenus();
         body.setAttribute('data-page', page);
+        if (current.state === 'snapshot' && qqDisconnected() && ['home', 'tasks', 'system'].includes(page)) ensureSnowlumaRuntime();
         content.replaceChildren();
         if (page === 'live' || page === 'center') {
           status.textContent = snap ? '桥接记录 · ' + new Date(current.at).toLocaleTimeString() :
@@ -21099,6 +21451,9 @@ window.__ModuleLoader__.load({
           for (const [name, value] of cards) {
             const card = element('div', '', 'wh-card');
             card.append(element('span', name), element('strong', value));
+            if (name === 'QQ 接收' && qqDisconnected() && canUseConsole()) {
+              card.append(snowlumaStartControl({ className: 'wh-snowluma-inline' }));
+            }
             grid.append(card);
           }
           if (brief) content.append(element('h3', '连接状态'));
@@ -21153,7 +21508,14 @@ window.__ModuleLoader__.load({
           if (current.storage === false || current.writable === false) warnings.push('请检查存储和状态目录。');
           if (warnings.length) {
             const ul = element('ul');
-            for (const text of warnings) ul.append(element('li', text));
+            for (const text of warnings) {
+              const li = element('li');
+              li.append(element('span', text));
+              if (page === 'tasks' && text === 'QQ 网关已断开。' && canUseConsole()) {
+                li.append(' ', snowlumaStartControl({ className: 'wh-snowluma-inline' }));
+              }
+              ul.append(li);
+            }
             content.append(element('h3', '需要处理'), ul);
           }
         }
@@ -23743,6 +24105,41 @@ window.__ModuleLoader__.load({
         .wh-workspace .wh-models-card-actions{width:100%;margin-inline-start:0}
         .wh-workspace .wh-models-summary{gap:8px}
         .wh-workspace .wh-models-summary .wh-models-secondary{width:100%}
+      }
+      /* SnowLuma 离线启动、自启、任务新建、向导保存与功能就绪徽章 */
+      .wh-workspace .wh-snowluma-connect{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;font-size:12px}
+      .wh-workspace .wh-snowluma-connect .wh-snowluma-start,.wh-workspace .wh-ft-snow-box .wh-snowluma-start{box-sizing:border-box;min-height:34px;padding:5px 10px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-soft);color:var(--wh-accent);font-size:12px;font-weight:550;white-space:nowrap}
+      .wh-workspace .wh-snowluma-start:hover:not(:disabled){background:var(--wh-paper);box-shadow:inset 0 0 0 1px currentColor}
+      .wh-workspace .wh-snowluma-state{font-size:12px;color:var(--wh-muted);line-height:1.45}
+      .wh-workspace .wh-card .wh-snowluma-connect{display:flex;margin-top:6px}
+      .wh-workspace .wh-snowluma-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-snowluma-inline{display:inline-flex;flex-wrap:wrap;gap:5px}
+      .wh-workspace .wh-snowluma-auto{display:inline-flex;align-items:center;gap:8px;margin:8px 0 4px;font-size:13px;color:var(--wh-text);cursor:pointer}
+      .wh-workspace .wh-snowluma-auto input{width:16px;height:16px;margin:0;accent-color:var(--wh-accent)}
+      .wh-workspace .wh-snowluma-last-error{margin:6px 0;color:var(--wh-attention);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+      .wh-workspace .wh-task-create{display:flex;flex-direction:column;gap:8px;margin:6px 0 12px}
+      .wh-workspace .wh-task-create-toggle{align-self:flex-start;min-height:36px;padding:6px 12px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-soft);color:var(--wh-accent);font-size:13px;font-weight:550}
+      .wh-workspace .wh-task-create-toggle:hover{box-shadow:inset 0 0 0 1px currentColor}
+      .wh-workspace .wh-task-create-form{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-fog)}
+      .wh-workspace .wh-task-create-form label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--wh-muted)}
+      .wh-workspace .wh-task-create-form input{box-sizing:border-box;width:100%;min-width:0;min-height:38px;padding:7px 10px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-paper);color:var(--wh-text);font:inherit;font-size:14px;outline:none}
+      .wh-workspace .wh-task-create-form input:focus{border-color:var(--wh-accent)}
+      .wh-workspace .wh-task-create-times{gap:6px}
+      .wh-workspace .wh-task-create-times button{min-height:34px;padding:4px 10px;border:1px solid var(--wh-line);border-radius:999px;background:transparent;color:var(--wh-muted);font-size:12px}
+      .wh-workspace .wh-task-create-times button:hover{background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-task-create-form .wh-note{margin:0;font-size:12px}
+      .wh-workspace .wh-task-create-form .wh-task-tools{margin:2px 0 0;justify-content:flex-end;gap:8px}
+      .wh-workspace .wh-task-create-form .wh-task-tools button{min-height:36px;padding:6px 12px}
+      .wh-workspace .wh-task-create-done{margin:6px 0 12px;color:var(--wh-ink)}
+      .wh-workspace .wh-onboard-save-hint{display:block;color:var(--wh-muted);font-size:12px;line-height:1.5}
+      .wh-workspace .wh-onboard-probe>.wh-primary{justify-self:start;min-height:36px;padding:5px 12px;border-radius:9px}
+      .wh-workspace .wh-onboard-save-note{margin:0;font-size:13px;line-height:1.55}
+      .wh-workspace .wh-ft-ready{flex:none}
+      .wh-workspace .wh-ft-head-right{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+      .wh-workspace .wh-ft-snow-box{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:6px}
+      @container(max-width:520px){
+        .wh-workspace .wh-snowluma-inline{width:100%}
+        .wh-workspace .wh-task-create-form .wh-task-tools button{flex:1 1 auto}
       }
       `,
     ].join('');

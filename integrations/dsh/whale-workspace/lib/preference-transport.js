@@ -29,7 +29,7 @@ export function receivePreference(result, request, link, now) {
     if (!link.authorized || link.revision !== request.revision || revision === request.revision) invalid();
     if (outcome !== 'stale' && (style !== request.style ||
         outcome !== (style === 'default' ? 'deleted' : 'saved'))) invalid();
-  } else if (request.op !== 'preferenceRead' || outcome !== 'current') invalid();
+  } else if (!['preferenceConnect', 'preferenceRead'].includes(request.op) || outcome !== 'current') invalid();
 
   link.authorized = true;
   link.until = until;

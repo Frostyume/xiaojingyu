@@ -1,6 +1,6 @@
 {
   "name": "xiaojingyu",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "license": "MIT",
   "description": "Local-first Personal Agent & companion AI for QQ (SnowLuma / OneBot v11) and DeepSeek Harness (DSH): desktop whale-workspace plugin with confirmation-gated personal tools, live status & 13-view center, QQ social companion with relationship memory, and default-off safe extensions for CalDAV calendar write, allowlisted mail send, and FTS5 read-only PKM.",
