@@ -215,7 +215,6 @@ const required = [
   'docs/guides/MANUAL_DEPLOY.md', 'docs/guides/AGENT_DEPLOY.md',
   'README.md', 'README.en.md', 'CHANGELOG.md',
   '.npmrc', 'config.schema.json', 'bin/reboot.cmd', 'web/deck.html', 'web/live.html',
-  'web/assets/whale-theme-hero.png',
   'web/assets/whale-theme-ribbon.png',
   'web/assets/whale-theme-pendant.png',
   'web/assets/whale-theme-hourglass.png',

@@ -123,8 +123,8 @@ test('memory panel: independent views and explicit grant, no automatic read or c
   const ui = await enter(t, true);
   const { press, requests, answer } = ui;
   const mountImages = requests.filter(r => r.method === 'consoleImage');
-  assert.equal(mountImages.length, 6);
-  assert.ok(mountImages.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+  assert.equal(mountImages.length, 5);
+  assert.ok(mountImages.every(r => /^\/live-assets\/whale-theme-(ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
   await answer(pending());
   assert.ok(ui.find('授权记忆 ' + code));
   const view = requests.at(-1).body.view;
