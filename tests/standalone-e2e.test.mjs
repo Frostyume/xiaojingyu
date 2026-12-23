@@ -42,6 +42,7 @@ function makeServicesStatus() {
   return {
     ok: true,
     bridge: { engine: 'standalone', pid: PID, port: 0, uptimeSec: 40, storageReady: true },
+    ui: { appearanceMode: 'standard' },
     snowluma: {
       connected: false, configured: false, launcherExists: false, managed: false,
       managedPid: null, wsUrl: 'ws://127.0.0.1:3001', httpUrl: 'http://127.0.0.1:3000',
@@ -247,6 +248,7 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
   const instance = crypto.randomUUID();
   const startedAt = Date.now() - 40_000;
   const gov = { emergencyStop: false };
+  const cfg = {};
   const services = makeServicesStatus();
   const taskRpc = { inFlight: 0, maxInFlight: 0, events: [] };
   const apiCalls = [];
@@ -283,7 +285,7 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
   const app = createStandaloneAppHandler({
     root,
     getPort: () => port,
-    getCfg: () => ({}),
+    getCfg: () => cfg,
     getAuthRequired: () => true,
     getRouter: () => mock.router,
     portraitsPath,
@@ -422,6 +424,21 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
         sendJson({ ok: true, snowluma: services.snowluma, note: 'SnowLuma 配置已保存' });
         return;
       }
+      if (url.pathname === '/api/services/ui/appearance' && req.method === 'POST') {
+        const mode = typeof body?.mode === 'string' ? body.mode.trim() : '';
+        if (mode !== 'standard' && mode !== 'minimal') {
+          sendJson({ ok: false, error: 'mode 必须是 standard 或 minimal' }, 400);
+          return;
+        }
+        cfg.ui = { ...(cfg.ui && typeof cfg.ui === 'object' && !Array.isArray(cfg.ui) ? cfg.ui : {}), appearanceMode: mode };
+        services.ui = { ...(services.ui || {}), appearanceMode: mode };
+        sendJson({
+          ok: true,
+          ui: { appearanceMode: mode },
+          note: mode === 'standard' ? '已切换为标准模式（DeepSeek 深海星图）' : '已切换为简约模式',
+        });
+        return;
+      }
       sendJson({ ok: true });
       return;
     }
@@ -440,7 +457,7 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
     server.closeAllConnections?.();
     server.close(() => resolve());
   }));
-  return { root, stateDir, token, port, server, app, mock, gov, services, taskRpc, apiCalls, portraitsPath };
+  return { root, stateDir, token, port, server, app, mock, gov, cfg, services, taskRpc, apiCalls, portraitsPath };
 }
 
 async function launchChromium(t) {
@@ -1274,4 +1291,116 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
   }));
   assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
   assertClean(handle, 'QQ 网关入口');
+});
+
+test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与刷新持久化、系统设置面板同步、hero 防重复', async (t) => {
+  const handle = await openStandalone(t);
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  // 1) 初始标准模式：data-appearance="standard"、星图舞台可见、canvas 已绘制、右上角胶囊显示标准模式。
+  assert.equal(await page.locator('#root.wh-workspace').getAttribute('data-appearance'), 'standard');
+  const stage = page.locator('.wh-personal-stage > .wh-ds-stage');
+  await stage.waitFor({ state: 'visible' });
+  assert.equal(await stage.getAttribute('aria-hidden'), 'true');
+  assert.equal(await stage.evaluate((el) => el.hidden), false);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.wh-ds-stage .wh-ds-canvas');
+    return !!canvas && canvas.width > 0 && canvas.height > 0;
+  });
+  const canvasBox = await page.evaluate(() => {
+    const canvas = document.querySelector('.wh-ds-stage .wh-ds-canvas');
+    const rect = canvas.getBoundingClientRect();
+    return { width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height };
+  });
+  assert.ok(canvasBox.width > 0 && canvasBox.height > 0, 'canvas 必须已绘制：' + JSON.stringify(canvasBox));
+  assert.ok(canvasBox.cssWidth > 0 && canvasBox.cssHeight > 0, 'canvas 必须可见：' + JSON.stringify(canvasBox));
+  const toggle = page.locator('.wh-appearance-toggle');
+  await toggle.waitFor({ state: 'visible' });
+  assert.equal((await toggle.innerText()).trim(), '✦ 标准模式');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+
+  // 2) 欢迎区可见时，英雄鲸鱼单元必须隐藏/透明（不与欢迎鲸鱼重复；0.45s 淡出过渡结束后稳定为 0）。
+  await page.locator('.wh-welcome').first().waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const hero = document.querySelector('.wh-ds-hero-unit');
+    if (!hero) return false;
+    const style = getComputedStyle(hero);
+    return style.opacity === '0' && style.visibility === 'hidden';
+  }, null, { timeout: 4000 });
+  const heroState = await page.evaluate(() => {
+    const hero = document.querySelector('.wh-ds-hero-unit');
+    const style = getComputedStyle(hero);
+    return { opacity: style.opacity, visibility: style.visibility };
+  });
+  assert.equal(heroState.opacity, '0', '欢迎区可见时英雄单元必须透明');
+  assert.equal(heroState.visibility, 'hidden', '欢迎区可见时英雄单元必须隐藏');
+
+  // 3) 点击右上角胶囊立即切到 minimal：data-appearance、舞台隐藏、POST 持久化。
+  await toggle.click();
+  await page.waitForFunction(() => document.querySelector('#root.wh-workspace')?.getAttribute('data-appearance') === 'minimal');
+  assert.equal(await stage.evaluate((el) => el.hidden), true);
+  assert.equal(await stage.evaluate((el) => getComputedStyle(el).display), 'none');
+  assert.equal(await page.locator('.wh-ds-stage').isHidden(), true);
+  assert.equal((await toggle.innerText()).trim(), '✧ 简约模式');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  const appearancePosts = () => fixture.apiCalls.filter((call) => call.method === 'POST' && call.path === '/api/services/ui/appearance');
+  await waitFor(() => appearancePosts().length >= 1, { message: '外观切换 POST 未到达测试服务' });
+  assert.deepEqual(appearancePosts()[0].body, { mode: 'minimal' });
+  assert.equal(fixture.cfg.ui.appearanceMode, 'minimal');
+  assert.equal(fixture.services.ui.appearanceMode, 'minimal');
+
+  // 4) 刷新页面后从 /api/standalone/info 恢复 minimal。
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await unlockAndWait(page, fixture.token);
+  assert.equal(await page.evaluate(() => window.__WHALE_STANDALONE_INFO__?.appearanceMode), 'minimal', '刷新后 info 必须携带 minimal');
+  assert.equal(await page.locator('#root.wh-workspace').getAttribute('data-appearance'), 'minimal');
+  const reloadedStage = page.locator('.wh-personal-stage > .wh-ds-stage');
+  await reloadedStage.waitFor({ state: 'attached' });
+  assert.equal(await reloadedStage.evaluate((el) => el.hidden), true);
+  assert.equal(await reloadedStage.evaluate((el) => getComputedStyle(el).display), 'none');
+  const reloadedToggle = page.locator('.wh-appearance-toggle');
+  await reloadedToggle.waitFor({ state: 'visible' });
+  assert.equal((await reloadedToggle.innerText()).trim(), '✧ 简约模式');
+  assert.equal(await reloadedToggle.getAttribute('aria-pressed'), 'false');
+
+  // 5) 系统设置「外观与主题」：minimal 选中；点击 standard 立即切回并同步胶囊与舞台。
+  await openSection(page, '系统设置');
+  const panel = page.locator('.wh-personal-stage .wh-appearance-panel');
+  await panel.waitFor({ state: 'visible' });
+  assert.equal(await panel.getAttribute('aria-label'), '外观与主题');
+  const panelText = await panel.innerText();
+  assert.ok(panelText.includes('外观与主题'), panelText.slice(0, 120));
+  assert.ok(panelText.includes('随时切换 DeepSeek 深海星图标准模式或清爽纸面简约模式'), panelText.slice(0, 200));
+  const minimalChoice = panel.locator('[data-appearance-choice="minimal"]');
+  const standardChoice = panel.locator('[data-appearance-choice="standard"]');
+  assert.equal(await minimalChoice.count(), 1);
+  assert.equal(await standardChoice.count(), 1);
+  assert.equal(await minimalChoice.getAttribute('aria-pressed'), 'true');
+  assert.equal(await standardChoice.getAttribute('aria-pressed'), 'false');
+  await standardChoice.click();
+  await page.waitForFunction(() => document.querySelector('#root.wh-workspace')?.getAttribute('data-appearance') === 'standard');
+  assert.equal(await standardChoice.getAttribute('aria-pressed'), 'true');
+  assert.equal(await minimalChoice.getAttribute('aria-pressed'), 'false');
+  await waitFor(() => appearancePosts().length >= 2, { message: '系统设置切换未发出 POST' });
+  assert.deepEqual(appearancePosts().at(-1).body, { mode: 'standard' });
+  assert.equal(fixture.cfg.ui.appearanceMode, 'standard');
+  const stageBack = page.locator('.wh-personal-stage > .wh-ds-stage');
+  await stageBack.waitFor({ state: 'visible' });
+  assert.equal(await stageBack.evaluate((el) => el.hidden), false);
+  assert.notEqual(await stageBack.evaluate((el) => getComputedStyle(el).display), 'none');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-appearance-toggle');
+    return !!el && (el.textContent || '').trim() === '✦ 标准模式' && el.getAttribute('aria-pressed') === 'true';
+  });
+
+  // 6) 全程零报错、外部请求 0、存储/Cookie 全空。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, '双外观模式');
 });

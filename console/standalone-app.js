@@ -618,6 +618,7 @@ export function createStandaloneAppHandler({
         authRequired: Boolean(callGetAuthRequired()),
         providers,
         hasPortraits: Object.keys(portraits).length > 0,
+        appearanceMode: cfg?.ui?.appearanceMode === 'minimal' ? 'minimal' : 'standard',
       };
       const activeSelection = resolveActiveSelection({ cfg, providers, dshProvider });
       if (activeSelection !== undefined) payload.activeSelection = activeSelection;

@@ -108,6 +108,7 @@
     "/api/services/snowluma/start",
     "/api/services/snowluma/stop",
     "/api/services/status",
+    "/api/services/ui/appearance",
     "/api/session/reset",
     "/api/sessions",
     "/api/signature",

@@ -758,6 +758,72 @@ window.__ModuleLoader__.load({
       };
       let page = 'chat', current = { state: 'loading' }, pending, timer, expires, disposed = false;
       let servicesStatus = null, servicesFlight = null, centerEntry = '';
+      let appearanceMode = doc.defaultView?.__WHALE_STANDALONE_INFO__?.appearanceMode === 'minimal' ? 'minimal' : 'standard';
+      let appearanceTouched = false;
+      let appearanceLoaded = false;
+      let appearanceFlight = null;
+      let appearanceSaveNote = '';
+      const appearanceWatchers = new Set();
+      let dsStage = null, appearancePanelListener = null;
+      const normalizeAppearance = value => value === 'minimal' ? 'minimal' : 'standard';
+      root.setAttribute('data-appearance', appearanceMode);
+      function notifyAppearance() {
+        for (const listener of [...appearanceWatchers]) {
+          try { listener(); } catch { /* UI sync is best effort. */ }
+        }
+      }
+      function applyAppearance(mode) {
+        appearanceMode = normalizeAppearance(mode);
+        root.setAttribute('data-appearance', appearanceMode);
+        dsStage?.setActive?.(appearanceMode === 'standard');
+        notifyAppearance();
+      }
+      const appearanceErrorText = (json, value) => {
+        if (isObject(json) && (json.error || json.message)) return snowlumaErrorText(json.error || json.message);
+        return Number.isInteger(value?.status) ? 'HTTP ' + value.status : '';
+      };
+      async function setAppearanceMode(mode) {
+        const nextMode = normalizeAppearance(mode);
+        appearanceTouched = true;
+        appearanceSaveNote = '';
+        applyAppearance(nextMode);
+        if (!canCallServices()) {
+          appearanceSaveNote = '已切换（仅本次会话生效，连接控制台后自动保存）';
+          notifyAppearance();
+          return { ok: true, persisted: false, mode: nextMode, note: appearanceSaveNote };
+        }
+        try {
+          const value = await consoleCall({ method: 'POST', path: '/api/services/ui/appearance', body: { mode: nextMode } });
+          const json = isObject(value?.json) ? value.json : {};
+          if (httpOk(value) && json.ok === true) {
+            if (isObject(servicesStatus)) {
+              servicesStatus = { ...servicesStatus, ui: { ...(servicesStatus.ui || {}), appearanceMode: nextMode } };
+            }
+            appearanceSaveNote = json.note || (nextMode === 'standard' ? '已切换为标准模式（DeepSeek 深海星图）' : '已切换为简约模式');
+            notifyAppearance();
+            return { ok: true, persisted: true, mode: nextMode, note: appearanceSaveNote };
+          }
+          appearanceSaveNote = '界面已切换，但保存失败：' + (appearanceErrorText(json, value) || '无法连接本机服务');
+        } catch (error) {
+          const reason = snowlumaErrorText(error?.message || cxNotices?.[error?.code] || '无法连接本机服务') || '无法连接本机服务';
+          appearanceSaveNote = '界面已切换，但保存失败：' + reason;
+        }
+        notifyAppearance();
+        return { ok: false, persisted: false, mode: nextMode, note: appearanceSaveNote };
+      }
+      function ensureAppearanceLoaded() {
+        if (!canCallServices() || appearanceLoaded || appearanceFlight || appearanceTouched) return;
+        appearanceLoaded = true;
+        const flight = new AbortController();
+        appearanceFlight = flight;
+        void consoleCall({ method: 'GET', path: '/api/services/status' }, flight.signal).then(value => {
+          if (disposed || flight.signal.aborted || !httpOk(value)) return;
+          const json = isObject(value.json) ? value.json : null;
+          if (isObject(json?.ui) && !appearanceTouched) applyAppearance(json.ui.appearanceMode);
+        }).catch(() => {}).finally(() => {
+          if (appearanceFlight === flight) appearanceFlight = null;
+        });
+      }
       let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null, webuiUrl: '', webuiReady: false, hookAutoLoad: false };
       let snowlumaRuntimeFlight = null, snowlumaRuntimeLoaded = false;
       const servicesWatchers = new Set(), snowlumaWatchers = new Set(), standaloneAutoTried = new Set();
@@ -812,6 +878,7 @@ window.__ModuleLoader__.load({
       function setServicesStatus(next) {
         if (!isServicesStatus(next)) return;
         servicesStatus = next;
+        if (!appearanceTouched && isObject(next.ui)) applyAppearance(next.ui.appearanceMode);
         if (isObject(next.snowluma)) rememberSnowlumaStatus(next.snowluma);
         for (const listener of [...servicesWatchers]) {
           try { listener(next); } catch { /* UI sync is best effort. */ }
@@ -1300,7 +1367,22 @@ window.__ModuleLoader__.load({
       diagnostics.setAttribute('aria-haspopup', 'dialog');
       options.list.append(status, refresh, diagnostics);
       const utilities = element('div', '', 'wh-utilities');
-      utilities.append(dev, options.wrap);
+      const appearanceToggle = button('', () => {
+        void setAppearanceMode(appearanceMode === 'standard' ? 'minimal' : 'standard');
+      });
+      appearanceToggle.className = 'wh-appearance-toggle';
+      const syncAppearanceToggle = () => {
+        const standard = appearanceMode === 'standard';
+        appearanceToggle.textContent = standard ? '✦ 标准模式' : '✧ 简约模式';
+        appearanceToggle.setAttribute('aria-pressed', String(standard));
+        appearanceToggle.setAttribute('aria-label', standard ? '切换到简约模式' : '切换到标准模式（DeepSeek 深海星图）');
+        appearanceToggle.title = standard
+          ? '当前为标准模式（DeepSeek 深海星图），点击切换到简约模式'
+          : '当前为简约模式，点击切换到标准模式（DeepSeek 深海星图）';
+      };
+      syncAppearanceToggle();
+      appearanceWatchers.add(syncAppearanceToggle);
+      utilities.append(appearanceToggle, dev, options.wrap);
       bar.append(brand, menu, utilities);
       doc.addEventListener?.('click', outside);
       doc.addEventListener?.('keydown', escapeMenu);
@@ -1374,6 +1456,532 @@ window.__ModuleLoader__.load({
         }
         return svg;
       }
+      function createDeepSeekStage(doc, portraitFn) {
+        const mk = (tag, cls, text) => {
+          const node = doc.createElement(tag);
+          if (text) node.textContent = text;
+          if (cls) node.className = cls;
+          return node;
+        };
+        const svgEl = (tag, attrs = {}, text = '') => {
+          const node = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+          for (const [name, value] of Object.entries(attrs)) {
+            if (value !== undefined && value !== null) node.setAttribute(name, String(value));
+          }
+          if (text) node.textContent = text;
+          return node;
+        };
+        const star4Path = (x, y, r, inner = r * 0.22) => `M${x} ${y - r} L${x + inner} ${y - inner} L${x + r} ${y} L${x + inner} ${y + inner} L${x} ${y + r} L${x - inner} ${y + inner} L${x - r} ${y} L${x - inner} ${y - inner} Z`;
+        const el = mk('div', 'wh-ds-stage');
+        el.setAttribute('aria-hidden', 'true');
+        el.hidden = true;
+        let active = false, disposed = false, resizeTimer = null, resizeObserver = null, winResize = null;
+
+        const backdrop = mk('div', 'wh-ds-backdrop');
+        const canvas = mk('canvas', 'wh-ds-canvas');
+        el.append(backdrop, canvas);
+
+        const chart = svgEl('svg', { class: 'wh-ds-chart-svg', viewBox: '0 0 1408 920', preserveAspectRatio: 'xMidYMid slice', 'aria-hidden': 'true' });
+        const chartDefs = svgEl('defs');
+        const glowFilter = svgEl('filter', { id: 'wh-ds-mp-glow', x: '-200%', y: '-200%', width: '400%', height: '400%' });
+        glowFilter.append(svgEl('feGaussianBlur', { stdDeviation: '2.2', result: 'blur' }));
+        const merge = svgEl('feMerge');
+        merge.append(svgEl('feMergeNode', { in: 'blur' }), svgEl('feMergeNode', { in: 'SourceGraphic' }));
+        glowFilter.append(merge);
+        chartDefs.append(glowFilter);
+        chart.append(chartDefs);
+        const chartCx = 704, chartCy = 460, chartR = 290;
+        const chartAdd = (tag, attrs) => {
+          const node = svgEl(tag, attrs);
+          chart.append(node);
+          return node;
+        };
+        for (const [radius, stroke, width, dash] of [
+          [chartR, 'rgba(232,213,168,0.45)', 1.4, ''],
+          [chartR - 6, 'rgba(126,200,255,0.35)', 1, ''],
+          [chartR * 0.84, 'rgba(126,200,255,0.28)', 1, '2 7'],
+          [chartR * 0.72, 'rgba(232,213,168,0.28)', 1, ''],
+        ]) {
+          chartAdd('circle', { cx: chartCx, cy: chartCy, r: radius.toFixed(1), fill: 'none', stroke, 'stroke-width': width, 'stroke-dasharray': dash || undefined });
+        }
+        for (let i = 0; i < 72; i++) {
+          const a = (i * 5 - 90) * Math.PI / 180, major = i % 6 === 0;
+          const r1 = chartR - (major ? 16 : 8), r2 = chartR + 2;
+          chartAdd('line', {
+            x1: (chartCx + Math.cos(a) * r1).toFixed(1), y1: (chartCy + Math.sin(a) * r1).toFixed(1),
+            x2: (chartCx + Math.cos(a) * r2).toFixed(1), y2: (chartCy + Math.sin(a) * r2).toFixed(1),
+            stroke: major ? '#e8d5a8' : 'rgba(126,200,255,0.35)', 'stroke-width': major ? 1.4 : 0.8, 'stroke-opacity': major ? 0.78 : 0.5,
+          });
+        }
+        for (const a of [-Math.PI / 2, 0, Math.PI / 2, Math.PI]) {
+          chartAdd('path', {
+            d: star4Path(chartCx + Math.cos(a) * (chartR + 22), chartCy + Math.sin(a) * (chartR + 22), 7.5, 1.8),
+            fill: '#e8d5a8', opacity: 0.85, class: 'wh-ds-twinkle',
+          });
+        }
+        for (let i = 0; i < 12; i++) {
+          const a = (i * 30 - 75) * Math.PI / 180, rr = chartR * 0.60;
+          const x = chartCx + Math.cos(a) * rr, y = chartCy + Math.sin(a) * rr;
+          const g = svgEl('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${(i * 30).toFixed(1)})`, opacity: 0.78 });
+          if (i % 3 === 0) g.append(svgEl('path', { d: star4Path(0, 0, 10, 2.2), fill: '#e8d5a8' }));
+          else if (i % 3 === 1) g.append(svgEl('path', { d: 'M2 -8 A8 8 0 1 0 2 8 A6.4 6.4 0 1 1 2 -8 Z', fill: 'rgba(126,200,255,0.72)' }));
+          else g.append(svgEl('path', { d: 'M-9 4 Q-3 -7 0 0 Q3 7 9 -4 M-7 8 Q-2 3 1 6', fill: 'none', stroke: 'rgba(126,200,255,0.66)', 'stroke-width': 1.3, 'stroke-linecap': 'round' }));
+          chart.append(g);
+        }
+        const dialRing = svgEl('g', { class: 'wh-ds-dial-ring' });
+        dialRing.append(
+          svgEl('circle', { cx: chartCx, cy: chartCy, r: (chartR * 0.46).toFixed(1), fill: 'none', stroke: 'rgba(126,200,255,0.55)', 'stroke-width': 1.2, 'stroke-dasharray': '4 9' }),
+          svgEl('path', { d: star4Path(chartCx, chartCy - chartR * 0.46, 5, 1.2), fill: 'rgba(232,213,168,0.78)' }),
+          svgEl('path', { d: star4Path(chartCx, chartCy + chartR * 0.46, 5, 1.2), fill: 'rgba(232,213,168,0.78)' }),
+          svgEl('path', { d: star4Path(chartCx - chartR * 0.46, chartCy, 5, 1.2), fill: 'rgba(126,200,255,0.78)' }),
+          svgEl('path', { d: star4Path(chartCx + chartR * 0.46, chartCy, 5, 1.2), fill: 'rgba(126,200,255,0.78)' }),
+        );
+        chart.append(dialRing);
+        for (const [idx, angle, rx, ry, stroke] of [
+          [1, -18, chartR * 1.02, chartR * 0.48, 'rgba(56,189,248,0.32)'],
+          [2, 24, chartR * 0.92, chartR * 0.40, 'rgba(232,213,168,0.28)'],
+        ]) {
+          const g = svgEl('g', { transform: `rotate(${angle} ${chartCx} ${chartCy})` });
+          g.append(svgEl('ellipse', {
+            cx: chartCx, cy: chartCy, rx: rx.toFixed(1), ry: ry.toFixed(1), fill: 'none', stroke,
+            'stroke-width': 1, 'stroke-dasharray': idx === 1 ? '1 6' : '2 8', 'stroke-opacity': 0.85,
+          }));
+          const node = svgEl('circle', { r: idx === 1 ? 4.2 : 3.4, fill: idx === 1 ? '#7ec8ff' : '#e8d5a8', opacity: 0.92, filter: 'url(#wh-ds-mp-glow)' });
+          const d = `M ${(chartCx - rx).toFixed(1)} ${chartCy} A ${rx.toFixed(1)} ${ry.toFixed(1)} 0 1 0 ${(chartCx + rx).toFixed(1)} ${chartCy} A ${rx.toFixed(1)} ${ry.toFixed(1)} 0 1 0 ${(chartCx - rx).toFixed(1)} ${chartCy}`;
+          node.append(svgEl('animateMotion', { dur: idx === 1 ? '18s' : '24s', repeatCount: 'indefinite', path: d, rotate: 'auto' }));
+          g.append(node);
+          chart.append(g);
+        }
+        const moonPhases = [
+          [0], [-2.8], [-5.2], null, [5.2], [2.8], [0],
+        ];
+        for (let i = 0; i < 7; i++) {
+          const angle = (142 - i * 17.3) * Math.PI / 180, rr = chartR * 0.64;
+          const x = chartCx + Math.cos(angle) * rr, y = chartCy + Math.sin(angle) * rr;
+          const clip = svgEl('clipPath', { id: `wh-ds-mp-moon-clip-${i}` });
+          clip.append(svgEl('circle', { cx: 0, cy: 0, r: 6.3 }));
+          chartDefs.append(clip);
+          const g = svgEl('g', { id: `wh-ds-mp-moon-${i}`, transform: `translate(${x.toFixed(1)} ${y.toFixed(1)})` });
+          g.append(svgEl('circle', { r: 6.3, fill: 'rgba(7,17,31,0.82)', stroke: 'rgba(126,200,255,0.32)', 'stroke-width': 0.8 }));
+          const lit = svgEl('g', { 'clip-path': `url(#wh-ds-mp-moon-clip-${i})` });
+          lit.append(svgEl('circle', { r: 6.3, fill: '#e8d5a8', opacity: 0.86 }));
+          if (moonPhases[i]) lit.append(svgEl('circle', { cx: moonPhases[i][0], cy: 0, r: 6.3, fill: '#07111f' }));
+          g.append(lit);
+          chart.append(g);
+        }
+        el.append(chart);
+
+        const veil = mk('div', 'wh-ds-veil');
+        el.append(veil);
+        const props = mk('div', 'wh-ds-props');
+
+        const pendant = mk('div', 'wh-ds-pendant-wrap');
+        const psvg = svgEl('svg', { viewBox: '0 0 180 300', 'aria-hidden': 'true' });
+        const pdefs = svgEl('defs');
+        const pgrad = svgEl('linearGradient', { id: 'wh-ds-mp-pend-grad', x1: '0', y1: '0', x2: '1', y2: '1' });
+        pgrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#e8d5a8', 'stop-opacity': 0.72 }), svgEl('stop', { offset: '55%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.42 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.58 }));
+        pdefs.append(pgrad);
+        psvg.append(pdefs,
+          svgEl('path', { d: 'M90 0 C92 44 86 92 90 142', fill: 'none', stroke: 'rgba(232,213,168,0.55)', 'stroke-width': 1.4 }),
+          svgEl('circle', { cx: 90, cy: 146, r: 5.5, fill: '#e8d5a8', opacity: 0.9 }),
+          svgEl('path', { d: 'M90 166 C70 148 42 146 24 166 C48 174 72 180 90 198 C108 180 132 174 156 166 C138 146 110 148 90 166 Z', fill: 'url(#wh-ds-mp-pend-grad)', stroke: 'rgba(232,213,168,0.75)', 'stroke-width': 1.5 }),
+          svgEl('path', { d: star4Path(90, 178, 15, 3.2), fill: '#7ec8ff', opacity: 0.94 }),
+          svgEl('circle', { cx: 90, cy: 178, r: 2.2, fill: '#e8d5a8' }),
+          svgEl('path', { d: 'M90 212 L90 230 M84 220 L96 220', stroke: 'rgba(232,213,168,0.45)', 'stroke-width': 1 }),
+        );
+        pendant.append(psvg);
+
+        const orb = mk('div', 'wh-ds-orb-unit');
+        const osvg = svgEl('svg', { viewBox: '0 0 240 380', 'aria-hidden': 'true' });
+        const odefs = svgEl('defs');
+        const ograd = svgEl('radialGradient', { id: 'wh-ds-mp-orb-grad', cx: '50%', cy: '50%', r: '50%' });
+        ograd.append(svgEl('stop', { offset: '0%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.62 }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.28 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0 }));
+        odefs.append(ograd);
+        osvg.append(odefs);
+        osvg.append(
+          svgEl('path', { d: 'M120 0 L120 72', stroke: 'rgba(126,200,255,0.32)', 'stroke-width': 1 }),
+          svgEl('path', { d: star4Path(120, 82, 8, 1.8), fill: 'rgba(232,213,168,0.8)' }),
+          svgEl('circle', { cx: 120, cy: 206, r: 82, fill: 'url(#wh-ds-mp-orb-grad)', class: 'wh-ds-orb-aura' }),
+          svgEl('circle', { cx: 120, cy: 206, r: 64, fill: 'none', stroke: 'rgba(126,200,255,0.48)', 'stroke-width': 1.2, 'stroke-dasharray': '4 9', class: 'wh-ds-orb-ring' }),
+          svgEl('circle', { cx: 120, cy: 206, r: 46, fill: 'none', stroke: 'rgba(232,213,168,0.35)', 'stroke-width': 0.9 }),
+          svgEl('path', { d: 'M120 124 L164 186 L148 242 L120 270 L92 242 L76 186 Z', fill: 'rgba(77,107,254,0.2)', stroke: 'rgba(126,200,255,0.72)', 'stroke-width': 1.4 }),
+          svgEl('path', { d: 'M120 124 L120 270 M76 186 L164 186 M92 242 L148 242 M92 170 L148 170 M120 124 L92 170 L92 242 M120 124 L148 170 L148 242', fill: 'none', stroke: 'rgba(232,213,168,0.36)', 'stroke-width': 0.9 }),
+          svgEl('path', { d: star4Path(120, 204, 13, 2.8), fill: 'rgba(232,213,168,0.75)' }),
+          svgEl('circle', { cx: 120, cy: 204, r: 3.2, fill: '#7ec8ff' }),
+        );
+        orb.append(osvg);
+
+        const lantern = mk('div', 'wh-ds-bl-group');
+        const lsvg = svgEl('svg', { viewBox: '0 0 220 240', 'aria-hidden': 'true' });
+        const ldefs = svgEl('defs');
+        const lgrad = svgEl('radialGradient', { id: 'wh-ds-mp-lantern-grad', cx: '50%', cy: '50%', r: '50%' });
+        lgrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#e8d5a8', 'stop-opacity': 0.72 }), svgEl('stop', { offset: '48%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.3 }), svgEl('stop', { offset: '100%', 'stop-color': '#38bdf8', 'stop-opacity': 0 }));
+        ldefs.append(lgrad);
+        lsvg.append(ldefs);
+        for (let i = 1; i <= 3; i++) {
+          lsvg.append(svgEl('circle', { cx: 110, cy: 146, r: 34 + i * 20, fill: 'none', stroke: 'rgba(126,200,255,0.16)', 'stroke-width': 1, class: `wh-ds-sonar wh-ds-sonar-${i}` }));
+        }
+        lsvg.append(
+          svgEl('circle', { cx: 110, cy: 146, r: 76, fill: 'url(#wh-ds-mp-lantern-grad)', class: 'wh-ds-lantern-glow' }),
+          svgEl('path', { d: 'M110 78 C112 100 108 114 110 128', fill: 'none', stroke: 'rgba(232,213,168,0.5)', 'stroke-width': 1.2 }),
+          svgEl('path', { d: 'M88 132 Q110 118 132 132 L126 160 Q110 176 94 160 Z', fill: 'rgba(232,213,168,0.16)', stroke: 'rgba(232,213,168,0.72)', 'stroke-width': 1.4 }),
+          svgEl('path', { d: 'M92 132 Q110 126 128 132 M96 160 Q110 168 124 160', fill: 'none', stroke: 'rgba(126,200,255,0.6)', 'stroke-width': 1 }),
+          svgEl('path', { d: 'M110 140 Q116 150 110 160 Q104 150 110 140 Z', fill: '#7ec8ff', opacity: 0.9 }),
+          svgEl('path', { d: 'M100 174 L120 174 M104 180 L116 180', stroke: 'rgba(232,213,168,0.5)', 'stroke-width': 1.2 }),
+        );
+        lantern.append(lsvg);
+        props.append(pendant, orb, lantern);
+        el.append(props);
+
+        const bokeh = mk('div', 'wh-ds-bokeh-layer');
+        for (const [left, top, delay] of [['18%', '34%', '0s'], ['72%', '62%', '-4s'], ['86%', '24%', '-7s'], ['38%', '78%', '-2s'], ['58%', '48%', '-9s']]) {
+          const orbDot = mk('span', 'wh-ds-bokeh');
+          orbDot.style.left = left;
+          orbDot.style.top = top;
+          orbDot.style.animationDelay = delay;
+          bokeh.append(orbDot);
+        }
+        const meteor = mk('div', 'wh-ds-meteor');
+        el.append(bokeh, meteor);
+
+        const hero = mk('div', 'wh-ds-hero-unit');
+        const haloBack = svgEl('svg', { class: 'wh-ds-halo-back', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
+        const hdefs = svgEl('defs');
+        const auraGrad = svgEl('radialGradient', { id: 'wh-ds-mp-hero-aura', cx: '50%', cy: '50%', r: '50%' });
+        auraGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8', 'stop-opacity': 0.28 }), svgEl('stop', { offset: '46%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.16 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0 }));
+        const orbitBackGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-back', x1: '0', y1: '0', x2: '1', y2: '1' });
+        orbitBackGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8' }), svgEl('stop', { offset: '55%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
+        hdefs.append(auraGrad, orbitBackGrad);
+        haloBack.append(hdefs);
+        const hcx = 402, hcy = 444;
+        haloBack.append(svgEl('circle', { cx: hcx, cy: hcy, r: 298, fill: 'url(#wh-ds-mp-hero-aura)' }));
+        const astro = svgEl('g', { class: 'wh-ds-astro-ring' });
+        astro.append(
+          svgEl('circle', { cx: hcx, cy: hcy, r: 236, fill: 'none', stroke: 'rgba(126,200,255,0.36)', 'stroke-width': 1.3 }),
+          svgEl('circle', { cx: hcx, cy: hcy, r: 226, fill: 'none', stroke: 'rgba(232,213,168,0.32)', 'stroke-width': 1, 'stroke-dasharray': '2 7' }),
+          svgEl('circle', { cx: hcx, cy: hcy, r: 170, fill: 'none', stroke: 'rgba(77,107,254,0.34)', 'stroke-width': 1 }),
+          svgEl('rect', { x: hcx - 124, y: hcy - 124, width: 248, height: 248, fill: 'none', stroke: 'rgba(126,200,255,0.24)', 'stroke-width': 1, transform: `rotate(45 ${hcx} ${hcy})` }),
+          svgEl('rect', { x: hcx - 156, y: hcy - 156, width: 312, height: 312, fill: 'none', stroke: 'rgba(232,213,168,0.2)', 'stroke-width': 1, transform: `rotate(22.5 ${hcx} ${hcy})` }),
+        );
+        for (let i = 0; i < 72; i++) {
+          const a = (i * 5 - 90) * Math.PI / 180, major = i % 6 === 0;
+          const r1 = 236, r2 = 236 + (major ? 14 : 7);
+          astro.append(svgEl('line', {
+            x1: (hcx + Math.cos(a) * r1).toFixed(1), y1: (hcy + Math.sin(a) * r1).toFixed(1),
+            x2: (hcx + Math.cos(a) * r2).toFixed(1), y2: (hcy + Math.sin(a) * r2).toFixed(1),
+            stroke: major ? '#e8d5a8' : 'rgba(126,200,255,0.45)', 'stroke-width': major ? 1.5 : 0.8, 'stroke-opacity': major ? 0.8 : 0.6,
+          }));
+        }
+        for (const a of [-Math.PI / 2, 0, Math.PI / 2, Math.PI]) {
+          astro.append(svgEl('path', { d: star4Path(hcx + Math.cos(a) * 196, hcy + Math.sin(a) * 196, 9, 2.1), fill: 'rgba(232,213,168,0.8)' }));
+        }
+        haloBack.append(astro);
+        const backOrbit = svgEl('g', { transform: `rotate(-18 ${hcx} ${hcy})` });
+        backOrbit.append(svgEl('path', { d: `M ${hcx - 282} ${hcy} A 282 105 0 0 1 ${hcx + 282} ${hcy}`, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-back)', 'stroke-width': 2.4, 'stroke-linecap': 'round', opacity: 0.78 }));
+        haloBack.append(backOrbit);
+        const mascotWrap = mk('div', 'wh-ds-hero-mascot');
+        const mascot = portraitFn(true);
+        if (mascot) mascotWrap.append(mascot);
+        const haloFront = svgEl('svg', { class: 'wh-ds-halo-front', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
+        const fdefs = svgEl('defs');
+        const orbitFrontGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-front', x1: '0', y1: '0', x2: '1', y2: '1' });
+        orbitFrontGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8' }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
+        fdefs.append(orbitFrontGrad);
+        haloFront.append(fdefs);
+        const frontGroup = svgEl('g', { transform: `rotate(-18 ${hcx} ${hcy})` });
+        const frontPath = `M ${hcx - 282} ${hcy} A 282 105 0 0 0 ${hcx + 282} ${hcy}`;
+        frontGroup.append(svgEl('path', { d: frontPath, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-front)', 'stroke-width': 3.4, 'stroke-linecap': 'round', filter: 'url(#wh-ds-mp-glow)' }));
+        for (const [begin, size, fill] of [['0s', 6, '#e8d5a8'], ['-6s', 4.5, '#7ec8ff']]) {
+          const starGroup = svgEl('g');
+          starGroup.append(svgEl('path', { d: star4Path(0, 0, size, size * 0.22), fill, opacity: 0.96 }));
+          starGroup.append(svgEl('animateMotion', { dur: '12s', repeatCount: 'indefinite', begin, path: frontPath }));
+          frontGroup.append(starGroup);
+        }
+        haloFront.append(frontGroup);
+        hero.append(haloBack, mascotWrap, haloFront);
+        el.append(hero);
+
+        const frame = svgEl('svg', { class: 'wh-ds-frame-svg', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+        frame.append(
+          svgEl('rect', { x: 2, y: 2, width: 96, height: 96, fill: 'none', stroke: 'rgba(232,213,168,0.26)', 'stroke-width': 0.32, 'vector-effect': 'non-scaling-stroke' }),
+          svgEl('rect', { x: 2.9, y: 2.9, width: 94.2, height: 94.2, fill: 'none', stroke: 'rgba(126,200,255,0.17)', 'stroke-width': 0.24, 'vector-effect': 'non-scaling-stroke' }),
+        );
+        for (const [sx, sy] of [[2.8, 2.8], [97.2, 2.8], [2.8, 97.2], [97.2, 97.2]]) {
+          frame.append(svgEl('path', { d: star4Path(sx, sy, 1.1, 0.24), fill: 'rgba(232,213,168,0.68)' }));
+        }
+        el.append(frame);
+
+        function mulberry32(seed) {
+          let a = seed >>> 0;
+          return function () {
+            a |= 0; a = (a + 0x6D2B79F5) | 0;
+            let t = Math.imul(a ^ (a >>> 15), 1 | a);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          };
+        }
+        function fillStar4(ctx, x, y, outer, inner, color) {
+          ctx.beginPath();
+          ctx.moveTo(x, y - outer);
+          ctx.lineTo(x + inner, y - inner);
+          ctx.lineTo(x + outer, y);
+          ctx.lineTo(x + inner, y + inner);
+          ctx.lineTo(x, y + outer);
+          ctx.lineTo(x - inner, y + inner);
+          ctx.lineTo(x - outer, y);
+          ctx.lineTo(x - inner, y - inner);
+          ctx.closePath();
+          ctx.fillStyle = color;
+          ctx.fill();
+        }
+        function drawTrellis(ctx, w, h, dpr) {
+          let off;
+          try { off = doc.createElement('canvas'); } catch { return; }
+          if (!off || typeof off.getContext !== 'function') return;
+          off.width = Math.max(1, Math.round(w * dpr));
+          off.height = Math.max(1, Math.round(h * dpr));
+          const o = off.getContext('2d');
+          if (!o) return;
+          o.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const step = Math.max(34, Math.round(Math.min(w, h) / 18));
+          for (let x = -h; x < w + h; x += step) {
+            for (const dir of [1, -1]) {
+              o.strokeStyle = 'rgba(116,176,255,0.06)';
+              o.lineWidth = 1;
+              o.beginPath();
+              o.moveTo(x, 0);
+              o.lineTo(dir === 1 ? x + h : x - h, h);
+              o.stroke();
+              for (let y = Math.abs(x) % step; y < h; y += step) {
+                const px = dir === 1 ? x + y : x - y;
+                if (px < 0 || px > w) continue;
+                const idx = Math.round((x + y) / step);
+                o.fillStyle = idx % 5 === 0 ? 'rgba(232,213,168,0.16)' : 'rgba(126,200,255,0.18)';
+                o.beginPath();
+                o.arc(px, y, idx % 5 === 0 ? 1.6 : 1.1, 0, Math.PI * 2);
+                o.fill();
+              }
+            }
+          }
+          if (typeof o.createRadialGradient === 'function') {
+            const radius = Math.max(240, Math.min(900, w * 0.72) * 0.78);
+            o.save();
+            o.globalCompositeOperation = 'destination-out';
+            o.translate(w / 2, h * 0.5);
+            o.scale(1, 1.35);
+            const mask = o.createRadialGradient(0, 0, 0, 0, 0, radius);
+            mask.addColorStop(0, 'rgba(0,0,0,0.96)');
+            mask.addColorStop(0.62, 'rgba(0,0,0,0.78)');
+            mask.addColorStop(0.86, 'rgba(0,0,0,0.26)');
+            mask.addColorStop(1, 'rgba(0,0,0,0)');
+            o.fillStyle = mask;
+            o.fillRect(-w, -h * 2, w * 2, h * 4);
+            o.restore();
+          }
+          if (typeof ctx.drawImage === 'function') ctx.drawImage(off, 0, 0, w, h);
+        }
+        function drawWhale(ctx, w, h) {
+          const ox = Math.max(22, w * 0.085), oy = Math.max(34, h * 0.11);
+          const scale = Math.max(0.62, Math.min(1.32, Math.min(w / 1220, h / 780)));
+          const pts = [[26, 74], [42, 48], [76, 34], [112, 32], [144, 40], [170, 28], [186, 16], [196, 46], [214, 64], [246, 34], [236, 74], [252, 108], [216, 86], [190, 98], [156, 108], [122, 112], [96, 108], [88, 132], [74, 104], [48, 100], [30, 86]];
+          const P = i => [ox + pts[i][0] * scale, oy + pts[i][1] * scale];
+          ctx.save();
+          ctx.beginPath();
+          const last = P(pts.length - 1), first = P(0);
+          ctx.moveTo((last[0] + first[0]) / 2, (last[1] + first[1]) / 2);
+          for (let i = 0; i < pts.length; i++) {
+            const p = P(i), n = P((i + 1) % pts.length);
+            ctx.quadraticCurveTo(p[0], p[1], (p[0] + n[0]) / 2, (p[1] + n[1]) / 2);
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(77,107,254,0.07)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(126,200,255,0.22)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          const bodySegs = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 13], [13, 14], [14, 15], [15, 16], [16, 17], [17, 18], [18, 19], [19, 20], [20, 0]];
+          ctx.lineWidth = 1;
+          for (const [a, b] of bodySegs) {
+            const p = P(a), q = P(b);
+            ctx.strokeStyle = (a >= 8 && a <= 12) || a === 17 ? 'rgba(126,200,255,0.5)' : 'rgba(232,213,168,0.44)';
+            ctx.beginPath();
+            ctx.moveTo(p[0], p[1]);
+            ctx.lineTo(q[0], q[1]);
+            ctx.stroke();
+          }
+          const eye = [ox + 64 * scale, oy + 68 * scale];
+          const e1 = P(1), e2 = P(2);
+          ctx.strokeStyle = 'rgba(126,200,255,0.34)';
+          ctx.beginPath();
+          ctx.moveTo(e1[0], e1[1]); ctx.lineTo(eye[0], eye[1]); ctx.lineTo(e2[0], e2[1]);
+          ctx.stroke();
+          for (let i = 0; i < pts.length; i++) {
+            const p = P(i);
+            const major = i === 0 || i === 3 || i === 6 || i === 9 || i === 11 || i === 17;
+            fillStar4(ctx, p[0], p[1], (major ? 4.6 : 2.8) * Math.min(1.2, scale + 0.1), (major ? 1.1 : 0.66) * scale, major ? 'rgba(232,213,168,0.92)' : 'rgba(126,200,255,0.78)');
+          }
+          if (typeof ctx.createRadialGradient === 'function') {
+            const glow = ctx.createRadialGradient(eye[0], eye[1], 0, eye[0], eye[1], 18 * scale);
+            glow.addColorStop(0, 'rgba(126,200,255,0.55)');
+            glow.addColorStop(0.55, 'rgba(232,213,168,0.25)');
+            glow.addColorStop(1, 'rgba(126,200,255,0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(eye[0], eye[1], 18 * scale, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          fillStar4(ctx, eye[0], eye[1], 5.4 * scale, 1.25 * scale, '#e8d5a8');
+          fillStar4(ctx, eye[0], eye[1], 2.7 * scale, 0.7 * scale, '#7ec8ff');
+          ctx.restore();
+        }
+        function drawMoon(ctx, w, h) {
+          const mx = w * 0.80, my = h * 0.17, r = Math.max(20, Math.min(42, h * 0.047));
+          ctx.save();
+          if (typeof ctx.createRadialGradient === 'function') {
+            const glow = ctx.createRadialGradient(mx, my, r * 0.2, mx, my, r * 3.4);
+            glow.addColorStop(0, 'rgba(232,213,168,0.20)');
+            glow.addColorStop(0.5, 'rgba(126,200,255,0.09)');
+            glow.addColorStop(1, 'rgba(126,200,255,0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(mx, my, r * 3.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(mx, my, r, Math.PI * 0.25, Math.PI * 1.75, false);
+          ctx.arc(mx + r * 0.42, my - r * 0.06, r * 0.86, Math.PI * 1.56, Math.PI * 0.44, true);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(232,213,168,0.78)';
+          ctx.fill();
+          fillStar4(ctx, mx + r * 1.65, my - r * 0.55, r * 0.34, r * 0.08, 'rgba(126,200,255,0.92)');
+          fillStar4(ctx, mx - r * 1.35, my + r * 0.62, r * 0.24, r * 0.06, 'rgba(232,213,168,0.82)');
+          ctx.strokeStyle = 'rgba(126,200,255,0.12)';
+          ctx.lineWidth = 1;
+          for (let i = 1; i <= 3; i++) {
+            ctx.beginPath();
+            ctx.arc(mx, my, r * (2.1 + i * 0.65), -0.35, 1.45);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        function drawStarfield(ctx, w, h) {
+          const rnd = mulberry32(2026);
+          const colors = [[126, 200, 255], [77, 107, 254], [232, 213, 168], [86, 212, 245]];
+          const halfBand = Math.min(880, w * 0.72) / 2;
+          const inCenter = (x, y) => Math.abs(x - w / 2) < halfBand && y > h * 0.10 && y < h * 0.92;
+          for (let i = 0; i < 1800; i++) {
+            const r1 = rnd(), r2 = rnd(), r3 = rnd(), r4 = rnd(), r5 = rnd();
+            const x = ((r1 * w + (r2 - 0.5) * w * 0.34) % w + w) % w;
+            const y = r2 * h;
+            const center = inCenter(x, y);
+            if (center && r3 < 0.75) continue;
+            const color = colors[Math.floor(r4 * colors.length)];
+            const alpha = (0.12 + r5 * 0.55) * (center ? 0.58 : 1);
+            ctx.fillStyle = `rgba(${color[0]},${color[1]},${color[2]},${alpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(x, y, 0.35 + r3 * 1.25, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          for (let i = 0; i < 180; i++) {
+            const r1 = rnd(), r2 = rnd(), r3 = rnd(), r4 = rnd();
+            const x = r1 * w, y = r2 * h;
+            if (inCenter(x, y) && r4 < 0.55) continue;
+            const alpha = 0.3 + r3 * 0.58;
+            ctx.fillStyle = r4 > 0.72 ? `rgba(232,213,168,${alpha.toFixed(3)})` : `rgba(206,232,255,${alpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(x, y, 0.45 + r4 * 0.75, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          for (let i = 0; i < 18; i++) {
+            let x = rnd() * w;
+            const y = rnd() * h;
+            if (inCenter(x, y)) x = x < w / 2 ? Math.max(12, w / 2 - halfBand - 22) : Math.min(w - 12, w / 2 + halfBand + 22);
+            const size = 3.2 + rnd() * 5;
+            const color = i % 3 === 0 ? 'rgba(232,213,168,0.9)' : 'rgba(126,200,255,0.92)';
+            ctx.save();
+            ctx.shadowColor = i % 3 === 0 ? 'rgba(232,213,168,0.85)' : 'rgba(56,189,248,0.85)';
+            ctx.shadowBlur = size * 2.2;
+            fillStar4(ctx, x, y, size, size * 0.2, color);
+            ctx.restore();
+          }
+        }
+        function paint() {
+          if (disposed || !active) return;
+          let ctx;
+          try {
+            const rect = el.getBoundingClientRect?.() || {};
+            const w = Math.max(320, Math.round(rect.width > 20 ? rect.width : (el.clientWidth || 1280)));
+            const h = Math.max(360, Math.round(rect.height > 20 ? rect.height : (el.clientHeight || 820)));
+            const dpr = Math.min(2, Math.max(1, Number(doc.defaultView?.devicePixelRatio) || 1));
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+            canvas.style.width = w + 'px';
+            canvas.style.height = h + 'px';
+            ctx = canvas.getContext?.('2d');
+            if (!ctx) return;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, w, h);
+            drawTrellis(ctx, w, h, dpr);
+            drawStarfield(ctx, w, h);
+            drawWhale(ctx, w, h);
+            drawMoon(ctx, w, h);
+          } catch { /* Canvas 2D 不可用时保留静态星图 SVG 层。 */ }
+        }
+        function schedulePaint() {
+          if (disposed || !active) return;
+          const win = doc.defaultView;
+          const raf = win && typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
+          if (raf) {
+            try { raf(() => { if (active && !disposed) paint(); }); return; } catch { /* fall through */ }
+          }
+          setTimeout(() => { if (active && !disposed) paint(); }, 0);
+        }
+        function setActive(next) {
+          const on = next === true;
+          el.hidden = !on;
+          if (active === on) {
+            if (on) schedulePaint();
+            return;
+          }
+          active = on;
+          if (on) schedulePaint();
+          else if (resizeTimer) {
+            clearTimeout(resizeTimer);
+            resizeTimer = null;
+          }
+        }
+        const win = doc.defaultView;
+        const onResize = () => {
+          if (!active || disposed) return;
+          if (resizeTimer) clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            if (active && !disposed) paint();
+          }, 120);
+        };
+        if (win && typeof win.ResizeObserver === 'function') {
+          try {
+            resizeObserver = new win.ResizeObserver(onResize);
+            resizeObserver.observe(el);
+          } catch { resizeObserver = null; }
+        } else if (win && typeof win.addEventListener === 'function') {
+          winResize = onResize;
+          win.addEventListener('resize', winResize);
+        }
+        function dispose() {
+          if (disposed) return;
+          disposed = true;
+          active = false;
+          if (resizeTimer) clearTimeout(resizeTimer);
+          resizeTimer = null;
+          try { resizeObserver?.disconnect?.(); } catch { /* ignore */ }
+          if (winResize) {
+            try { win?.removeEventListener?.('resize', winResize); } catch { /* ignore */ }
+          }
+          el.remove?.();
+        }
+        return { el, setActive, dispose };
+      }
       const nav = new Map();
       let navigationRevision = 0;
       function navigate(key, preset = '') {
@@ -1440,8 +2048,10 @@ window.__ModuleLoader__.load({
         root.tabIndex = -1;
         sideHost = element('div', '', 'wh-personal-side');
         const stage = element('div', '', 'wh-personal-stage');
-        stage.append(bar, shell);
+        dsStage = createDeepSeekStage(doc, portrait);
+        stage.append(dsStage.el, bar, shell);
         root.replaceChildren(styles, sideHost, stage);
+        applyAppearance(appearanceMode);
         root.focus({ preventScroll: true });
         // Don't tab into the covered coding session. Native nested dialogs
         // retain their own focus traversal and Escape behavior.
@@ -1455,7 +2065,11 @@ window.__ModuleLoader__.load({
           event.preventDefault();
           target.focus();
         };
-      } else root.replaceChildren(styles, bar, shell);
+      } else {
+        dsStage = createDeepSeekStage(doc, portrait);
+        root.replaceChildren(styles, dsStage.el, bar, shell);
+        applyAppearance(appearanceMode);
+      }
 
       const pageCaption = element('span', '', 'wh-page-caption');
       utilities.before?.(pageCaption);
@@ -1657,6 +2271,7 @@ window.__ModuleLoader__.load({
       };
       let tasks = null, taskCall, taskTimeout, taskExpiry, selected = '', intent = '', taskView, appView, returnPage = 0;
       let taskCreateNotice = '';
+      let createOpen = false, createBusy = false, createMsg = '', createDraft = { goal: '', time: '明天 09:00' };
       let paperEntry, readingView, readingJump = false, readingHit = '';
       let taskDeadline = 0, taskQueryAccess = false;
       function forgetTasks() {
@@ -1676,6 +2291,10 @@ window.__ModuleLoader__.load({
         selected = intent = '';
         returnPage = 0;
         taskCreateNotice = '';
+        createOpen = false;
+        createBusy = false;
+        createMsg = '';
+        createDraft = { goal: '', time: '明天 09:00' };
       }
 
 
@@ -10989,7 +11608,6 @@ window.__ModuleLoader__.load({
           el.className = 'wh-primary';
           return el;
         };
-        let createOpen = false, createBusy = false, createMsg = '', createDraft = { goal: '', time: '明天 09:00' };
         function createControl() {
           const wrap = element('div', '', 'wh-task-create');
           const renderCreate = () => {
@@ -14399,6 +15017,46 @@ window.__ModuleLoader__.load({
         if (provider?.id === 'deepseek') return 'deepseek';
         if (isOllamaProvider(provider)) return 'ollama';
         return 'openai';
+      }
+
+      function cxAppearancePanel() {
+        if (appearancePanelListener) {
+          appearanceWatchers.delete(appearancePanelListener);
+          appearancePanelListener = null;
+        }
+        const panel = element('section', '', 'wh-panel wh-appearance-panel');
+        panel.setAttribute('aria-label', '外观与主题');
+        const head = element('div', '', 'wh-panel-head wh-appearance-head');
+        head.append(element('h3', '外观与主题'));
+        const subtitle = element('p', '随时切换 DeepSeek 深海星图标准模式或清爽纸面简约模式，右上角亦可一键切换。', 'wh-note wh-appearance-subtitle');
+        const choices = element('div', '', 'wh-appearance-choices');
+        const choice = (mode, title, desc) => {
+          const btn = button('', () => { void setAppearanceMode(mode); });
+          btn.type = 'button';
+          btn.className = 'wh-appearance-choice';
+          btn.dataset.appearanceChoice = mode;
+          btn.append(element('strong', title), element('span', desc));
+          return btn;
+        };
+        const standardChoice = choice('standard', '✦ 标准模式（DeepSeek 深海星图）', '深海星空动态画布、鲸鱼座星图、星盘光环与磨砂玻璃卡片，专精 DeepSeek 小鲸鱼视觉。');
+        const minimalChoice = choice('minimal', '✧ 简约模式（清爽纸面）', '保留原版轻量留白纸面布局，低干扰专注阅读，关闭背景星图动效。');
+        choices.append(standardChoice, minimalChoice);
+        const note = element('p', '', 'wh-appearance-note');
+        note.setAttribute('role', 'status');
+        note.setAttribute('aria-live', 'polite');
+        const paint = () => {
+          const standard = appearanceMode === 'standard';
+          standardChoice.setAttribute('aria-pressed', String(standard));
+          minimalChoice.setAttribute('aria-pressed', String(!standard));
+          note.textContent = appearanceSaveNote || (standard
+            ? '当前为标准模式（DeepSeek 深海星图），选择即时生效并保存到本机。'
+            : '当前为简约模式（清爽纸面），已关闭背景星图动效。');
+        };
+        paint();
+        appearancePanelListener = paint;
+        appearanceWatchers.add(paint);
+        panel.append(head, subtitle, choices, note);
+        return panel;
       }
 
       function cxModelsSettingsPanel({ initial = null, compact = false, onChanged = null } = {}) {
@@ -21448,6 +22106,10 @@ window.__ModuleLoader__.load({
         if (passive !== true) shutMenus();
         body.setAttribute('data-page', page);
         if (current.state === 'snapshot' && qqDisconnected() && ['home', 'tasks', 'system'].includes(page)) ensureSnowlumaRuntime();
+        if (page !== 'system' && appearancePanelListener) {
+          appearanceWatchers.delete(appearancePanelListener);
+          appearancePanelListener = null;
+        }
         content.replaceChildren();
         if (page === 'live' || page === 'center') {
           status.textContent = snap ? '桥接记录 · ' + new Date(current.at).toLocaleTimeString() :
@@ -21557,6 +22219,7 @@ window.__ModuleLoader__.load({
           return;
         }
         if (page === 'system') {
+          content.append(cxAppearancePanel());
           content.append(cxModelsSettingsPanel({ initial: servicesStatus }));
           drawNotificationSettings();
         }
@@ -21987,6 +22650,7 @@ window.__ModuleLoader__.load({
       panelWindow?.addEventListener?.('blur', pauseProbe);
       panelWindow?.addEventListener?.('offline', connectionLost);
       void load();
+      if (canCallServices()) ensureAppearanceLoaded();
       return () => {
         disposed = true;
         if (personal) root.onkeydown = null;
@@ -22004,6 +22668,12 @@ window.__ModuleLoader__.load({
         dismissOnboarding?.();
         servicesWatchers.clear();
         snowlumaWatchers.clear();
+        appearanceWatchers.clear();
+        appearancePanelListener = null;
+        appearanceFlight?.abort?.();
+        appearanceFlight = null;
+        dsStage?.dispose?.();
+        dsStage = null;
         releasePrivateViews();
         pending?.abort();
         clearTimeout(timer);
@@ -24285,6 +24955,138 @@ window.__ModuleLoader__.load({
       @container(max-width:520px){
         .wh-workspace .wh-snowluma-inline{width:100%}
         .wh-workspace .wh-task-create-form .wh-task-tools button{flex:1 1 auto}
+      }
+      `,
+      `
+      /* 双外观模式：标准模式（DeepSeek 深海星图） / 简约模式（清爽纸面，保持原纸面布局不变） */
+      .wh-workspace .wh-appearance-toggle{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:34px;padding:5px 11px;border:1px solid var(--wh-line);border-radius:999px;background:var(--wh-paper);color:var(--wh-muted);font:inherit;font-size:12px;line-height:1.4;font-weight:550;white-space:nowrap;cursor:pointer;flex:none}
+      .wh-workspace .wh-appearance-toggle:hover{color:var(--wh-text);border-color:var(--wh-accent)}
+      .wh-workspace .wh-appearance-panel{display:flex;flex-direction:column;gap:8px}
+      .wh-workspace .wh-appearance-head{margin-bottom:0}
+      .wh-workspace .wh-appearance-subtitle{margin:0 0 4px;color:var(--wh-muted);font-size:13px;line-height:1.6;opacity:1}
+      .wh-workspace .wh-appearance-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+      .wh-workspace .wh-appearance-choice{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:0;box-sizing:border-box;padding:12px 14px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-paper);color:var(--wh-text);font:inherit;text-align:left;cursor:pointer;transition:border-color .16s,background-color .16s,box-shadow .16s}
+      .wh-workspace .wh-appearance-choice strong{font-size:14px;font-weight:600;color:var(--wh-text);line-height:1.45}
+      .wh-workspace .wh-appearance-choice span{font-size:12px;color:var(--wh-muted);line-height:1.6}
+      .wh-workspace .wh-appearance-choice:hover{border-color:var(--wh-accent)}
+      .wh-workspace .wh-appearance-choice[aria-pressed=true]{border-color:color-mix(in srgb,var(--wh-accent) 66%,var(--wh-line));background:var(--wh-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--wh-accent) 34%,transparent)}
+      .wh-workspace .wh-appearance-note{margin:0;min-height:1.5em;color:var(--wh-muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+      .wh-workspace .wh-ds-stage{container-type:size;position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:0;display:block;isolation:isolate}
+      .wh-workspace .wh-ds-stage[hidden]{display:none!important}
+      .wh-workspace[data-appearance="minimal"] .wh-ds-stage{display:none!important}
+      .wh-workspace[data-appearance="minimal"] .wh-ds-stage *{animation:none!important;transition:none!important}
+      @container (max-width:520px){
+        .wh-workspace .wh-appearance-choices{grid-template-columns:minmax(0,1fr)}
+        .wh-workspace .wh-appearance-toggle{font-size:11px;padding:4px 6px;min-height:30px;gap:3px}
+      }
+      .wh-workspace[data-appearance="standard"],
+      body[data-ds-dark-theme] .wh-workspace[data-appearance="standard"],
+      html body .wh-workspace.wh-workspace[data-appearance="standard"]{
+        --wh-fog:#07111f;--wh-paper:rgba(11,25,48,0.82);--wh-card:rgba(11,25,48,0.78);
+        --wh-text:#eaf2ff;--wh-fg:#eaf2ff;--wh-muted:#9bb4d4;--wh-accent:#7ec8ff;--wh-brand:#38bdf8;
+        --wh-soft:rgba(77,107,254,0.16);--wh-line:rgba(116,176,255,0.24);--wh-hairline:rgba(126,200,255,0.14);
+        --wh-attention:#ffb38a;--wh-action:#4d6bfe;--wh-on-action:#f4f8ff;--wh-bubble:rgba(32,64,132,0.82);
+        --wh-shadow:0 18px 48px rgba(2,8,20,0.45),0 2px 8px rgba(2,8,20,0.3);
+        --wh-float:0 24px 64px rgba(2,8,20,0.55),0 4px 14px rgba(2,8,20,0.35);
+        color-scheme:dark;
+      }
+      .wh-workspace[data-appearance="standard"] .wh-personal-stage{position:relative;isolation:isolate;background:#07111f}
+      .wh-workspace[data-appearance="standard"] .wh-personal-stage>.wh-top{position:relative;z-index:5}
+      .wh-workspace[data-appearance="standard"] .wh-personal-stage>.wh-shell{position:relative;z-index:1}
+      .wh-workspace[data-appearance="standard"]:not([data-layout=personal]){position:relative;isolation:isolate;background:#07111f}
+      .wh-workspace[data-appearance="standard"]:not([data-layout=personal])>.wh-top{position:relative;z-index:5}
+      .wh-workspace[data-appearance="standard"]:not([data-layout=personal])>.wh-shell{position:relative;z-index:1}
+      .wh-workspace[data-appearance="standard"] .wh-shell,.wh-workspace[data-appearance="standard"] .wh-body{background:transparent}
+      .wh-workspace[data-appearance="standard"] .wh-ds-backdrop{position:absolute;inset:0;z-index:0;background:radial-gradient(120% 90% at 16% 10%,rgba(20,48,92,0.9),transparent 58%),radial-gradient(100% 90% at 86% 14%,rgba(77,107,254,0.26),transparent 55%),radial-gradient(90% 80% at 50% 110%,rgba(56,189,248,0.16),transparent 64%),linear-gradient(180deg,#07111f 0%,#0a1a33 48%,#0e2240 100%)}
+      .wh-workspace[data-appearance="standard"] .wh-ds-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1;opacity:.96}
+      .wh-workspace[data-appearance="standard"] .wh-ds-chart-svg{position:absolute;inset:0;width:100%;height:100%;z-index:2;opacity:.9;overflow:visible;pointer-events:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-dial-ring{transform-origin:704px 460px;transform-box:view-box;animation:wh-ds-spin-rev 96s linear infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-twinkle{animation:wh-ds-twinkle 5.5s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-veil{position:absolute;left:50%;top:6%;bottom:2%;width:min(880px,72cqi);transform:translateX(-50%);z-index:3;background:radial-gradient(ellipse at 50% 45%,rgba(7,17,31,0.72) 0%,rgba(7,17,31,0.48) 48%,rgba(7,17,31,0) 78%);-webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 12%,#000 88%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0%,#000 12%,#000 88%,transparent 100%);filter:blur(2px)}
+      .wh-workspace[data-appearance="standard"] .wh-ds-props,
+      .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer,
+      .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap{position:absolute;right:clamp(22px,5.5cqi,76px);top:0;width:clamp(84px,10cqi,142px);transform-origin:50% 0;filter:drop-shadow(0 0 16px rgba(126,200,255,0.22));animation:wh-ds-sway 9s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap svg{display:block;width:100%;height:auto;overflow:visible}
+      .wh-workspace[data-appearance="standard"] .wh-ds-orb-unit{position:absolute;left:clamp(14px,3.2cqi,52px);top:26%;width:clamp(112px,14cqi,196px);filter:drop-shadow(0 0 22px rgba(56,189,248,0.2));animation:wh-ds-float 11s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-orb-unit svg{display:block;width:100%;height:auto;overflow:visible}
+      .wh-workspace[data-appearance="standard"] .wh-ds-orb-aura{animation:wh-ds-breathe 6.5s ease-in-out infinite;transform-origin:120px 206px;transform-box:view-box}
+      .wh-workspace[data-appearance="standard"] .wh-ds-orb-ring{animation:wh-ds-spin 28s linear infinite;transform-origin:120px 206px;transform-box:view-box}
+      .wh-workspace[data-appearance="standard"] .wh-ds-bl-group{position:absolute;left:clamp(10px,2.6cqi,46px);bottom:clamp(8px,2cqi,30px);width:clamp(122px,16cqi,210px);filter:drop-shadow(0 0 18px rgba(232,213,168,0.16))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-bl-group svg{display:block;width:100%;height:auto;overflow:visible}
+      .wh-workspace[data-appearance="standard"] .wh-ds-lantern-glow{animation:wh-ds-breathe 7s ease-in-out infinite;transform-origin:110px 146px;transform-box:view-box}
+      .wh-workspace[data-appearance="standard"] .wh-ds-sonar{animation:wh-ds-sonar 6s ease-out infinite;transform-origin:110px 146px;transform-box:view-box}
+      .wh-workspace[data-appearance="standard"] .wh-ds-sonar-2{animation-delay:2s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-sonar-3{animation-delay:4s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden}
+      .wh-workspace[data-appearance="standard"] .wh-ds-bokeh{position:absolute;width:clamp(24px,3.2cqi,52px);height:clamp(24px,3.2cqi,52px);border-radius:50%;background:radial-gradient(circle at 42% 38%,rgba(126,200,255,0.28),rgba(77,107,254,0.08) 55%,transparent 72%);filter:blur(1px);animation:wh-ds-drift 18s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-meteor{position:absolute;right:12%;top:10%;width:150px;height:1px;z-index:4;background:linear-gradient(90deg,rgba(126,200,255,0),rgba(232,213,168,0.9));transform:rotate(-32deg);opacity:0;filter:drop-shadow(0 0 6px rgba(126,200,255,0.8));animation:wh-ds-meteor 13s linear infinite;animation-delay:4s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{position:absolute;right:clamp(6px,2.6cqi,36px);bottom:0;width:clamp(300px,33cqi,470px);aspect-ratio:714 / 828;z-index:5;display:none;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .45s ease,visibility .45s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit :is(.wh-ds-halo-back,.wh-ds-halo-front){position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-back{z-index:0}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-front{z-index:2}
+      .wh-workspace[data-appearance="standard"] .wh-ds-astro-ring{transform-origin:402px 444px;transform-box:view-box;animation:wh-ds-spin 140s linear infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-mascot{position:absolute;left:50%;bottom:8%;z-index:1;width:62%;transform:translateX(-50%);display:flex;justify-content:center;align-items:flex-end;filter:drop-shadow(0 0 30px rgba(56,189,248,0.32)) drop-shadow(0 14px 24px rgba(2,8,20,0.6))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-mascot .wh-portrait{width:100%;height:auto;max-width:none;display:block;margin:0;filter:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-frame-svg{position:absolute;inset:0;width:100%;height:100%;z-index:6;pointer-events:none;overflow:visible}
+      .wh-workspace[data-appearance="standard"]:has(.wh-welcome) .wh-ds-hero-unit{opacity:0!important;visibility:hidden!important}
+      @container (min-width:960px){
+        .wh-workspace[data-appearance="standard"] .wh-ds-props,
+        .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{display:block}
+        .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:block}
+      }
+      @container (min-width:1020px){
+        .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{display:block;opacity:1;visibility:visible}
+      }
+      .wh-workspace[data-appearance="standard"] .wh-top{background:rgba(8,19,38,0.72);border-bottom:1px solid rgba(126,200,255,0.12);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+      .wh-workspace[data-appearance="standard"] .wh-top .wh-brand{color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-top .wh-page-caption{color:#dbe9ff}
+      .wh-workspace[data-appearance="standard"] .wh-top :is(.wh-tab,.wh-pop summary,.wh-dev){color:#a9c2e2}
+      .wh-workspace[data-appearance="standard"] .wh-top :is(.wh-tab,.wh-pop summary,.wh-dev):hover{background:rgba(126,200,255,0.1);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-toggle{color:#f0dcae;background:rgba(11,25,48,0.66);border-color:rgba(232,213,168,0.34);box-shadow:inset 0 1px 0 rgba(255,255,255,0.08),0 0 18px rgba(56,189,248,0.12);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-toggle:hover{color:#fff4d6;border-color:rgba(232,213,168,0.72);background:rgba(18,38,72,0.82)}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side{background:linear-gradient(180deg,rgba(7,16,32,0.96) 0%,rgba(11,26,50,0.95) 100%);border-inline-end-color:rgba(126,200,255,0.16)}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-nav{color:#dbe9ff;--nav-blue:#f0dcae;--nav-muted:#8fa9cd;--nav-soft:rgba(77,107,254,0.24)}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-nav button{color:#dbe9ff}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-nav button:hover:not(:disabled){background:rgba(126,200,255,0.08)}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-nav .wh-native-group{color:#dbe9ff}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-items button[aria-current=page]{background:linear-gradient(90deg,rgba(77,107,254,0.36),rgba(56,189,248,0.18));color:#f7f1e5;font-weight:600;box-shadow:inset 3px 0 0 #e8d5a8,0 0 0 1px rgba(232,213,168,0.2),var(--wh-shadow)}
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-nav button[aria-current=page] .wh-icon{color:#f0dcae}
+      .wh-workspace[data-appearance="standard"] .wh-side-snowluma{border-color:rgba(126,200,255,0.22);background:rgba(11,25,48,0.5);color:#dbe9ff}
+      .wh-workspace[data-appearance="standard"] .wh-dialog .wh-compose,.wh-workspace[data-appearance="standard"] .wh-compose{background:linear-gradient(155deg,rgba(16,36,68,0.88),rgba(9,22,44,0.92));border-color:rgba(232,213,168,0.46);box-shadow:0 0 0 1px rgba(77,107,254,0.24),var(--wh-shadow),0 0 34px rgba(56,189,248,0.08);backdrop-filter:blur(14px) saturate(1.12);-webkit-backdrop-filter:blur(14px) saturate(1.12)}
+      .wh-workspace[data-appearance="standard"] .wh-dialog .wh-compose:focus-within,.wh-workspace[data-appearance="standard"] .wh-compose:focus-within{border-color:rgba(232,213,168,0.78);box-shadow:0 0 0 1px rgba(126,200,255,0.45),0 0 0 4px rgba(56,189,248,0.12),var(--wh-shadow)}
+      .wh-workspace[data-appearance="standard"] :is(.wh-panel,.wh-card,.wh-brief,.wh-proactive-brief,.wh-notifications,.wh-models-panel,.wh-pop-list,.wh-model-menu,.wh-dialog-review,.wh-mail-modal,.wh-memory-session,.wh-track-session,.wh-paper-recall){background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border-color:rgba(116,176,255,0.24);box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow)}
+      .wh-workspace[data-appearance="standard"] .wh-mine>.wh-markdown{background:rgba(32,64,132,0.82);border:1px solid rgba(126,200,255,0.34);color:#eaf2ff;box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),0 6px 20px rgba(2,8,20,0.25)}
+      .wh-workspace[data-appearance="standard"] .wh-dialog-message{color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-prompts button{background:rgba(11,25,48,0.52);border:1px solid rgba(126,200,255,0.22);color:#e8f2ff;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+      .wh-workspace[data-appearance="standard"] .wh-prompts button:hover{background:rgba(77,107,254,0.28);border-color:rgba(126,200,255,0.58);box-shadow:0 0 18px rgba(56,189,248,0.18)}
+      .wh-workspace[data-appearance="standard"] .wh-welcome .wh-portrait{filter:drop-shadow(0 0 24px rgba(56,189,248,0.28)) drop-shadow(0 10px 20px rgba(2,8,20,0.4))}
+      .wh-workspace[data-appearance="standard"] :is(input,select,textarea){color:#eaf2ff;background-color:rgba(9,22,44,0.72);border-color:rgba(116,176,255,0.28);caret-color:#7ec8ff}
+      .wh-workspace[data-appearance="standard"] :is(input,select,textarea)::placeholder{color:#7f9bc0}
+      .wh-workspace[data-appearance="standard"] select option{background:#0d1d36;color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] :is(code,pre){background:rgba(5,14,30,0.62);color:#dcecff;border-color:rgba(116,176,255,0.22)}
+      .wh-workspace[data-appearance="standard"] .wh-markdown :is(code,pre){background:rgba(5,14,30,0.62);color:#dcecff}
+      .wh-workspace[data-appearance="standard"] :is(.wh-markdown table,.wh-table){color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] :is(.wh-markdown :is(td,th),.wh-table :is(td,th)){border-color:rgba(116,176,255,0.18)}
+      .wh-workspace[data-appearance="standard"] .wh-markdown th{background:rgba(77,107,254,0.22)}
+      .wh-workspace[data-appearance="standard"] .wh-note{color:#9bb4d4}
+      .wh-workspace[data-appearance="standard"] .wh-panel-head h3{color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-panel{background:rgba(11,25,48,0.82)}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-choice{background:rgba(9,22,44,0.66);border-color:rgba(116,176,255,0.24);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-choice[aria-pressed=true]{background:linear-gradient(150deg,rgba(77,107,254,0.3),rgba(56,189,248,0.12));border-color:rgba(232,213,168,0.56);box-shadow:inset 0 0 0 1px rgba(232,213,168,0.22)}
+      .wh-workspace[data-appearance="standard"] .wh-appearance-note{color:#9bb4d4}
+      @keyframes wh-ds-spin{to{transform:rotate(360deg)}}
+      @keyframes wh-ds-spin-rev{to{transform:rotate(-360deg)}}
+      @keyframes wh-ds-sway{0%,100%{transform:rotate(-3.5deg)}50%{transform:rotate(3.5deg)}}
+      @keyframes wh-ds-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-14px)}}
+      @keyframes wh-ds-breathe{0%,100%{opacity:.72;transform:scale(.96)}50%{opacity:1;transform:scale(1.05)}}
+      @keyframes wh-ds-sonar{0%{opacity:.55;transform:scale(.62)}100%{opacity:0;transform:scale(1.28)}}
+      @keyframes wh-ds-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(18px,-22px,0)}}
+      @keyframes wh-ds-meteor{0%,82%,100%{opacity:0;transform:translate3d(0,0,0) rotate(-32deg)}84%{opacity:.9}90%{opacity:0;transform:translate3d(-220px,150px,0) rotate(-32deg)}}
+      @keyframes wh-ds-twinkle{0%,100%{opacity:.55}50%{opacity:1}}
+      @media (prefers-reduced-motion:reduce){
+        .wh-workspace .wh-ds-stage *,.wh-workspace .wh-ds-stage{animation:none!important;transition:none!important}
+        .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:none!important}
       }
       `,
     ].join('');

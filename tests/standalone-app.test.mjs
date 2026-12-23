@@ -434,7 +434,17 @@ test('5. /app/portraits.json 仅白名单保留合法 base64 webp/png，info.has
     authRequired: true,
     providers: [mock.provider],
     hasPortraits: true,
+    appearanceMode: 'standard',
   });
+  // v20a：cfg.ui.appearanceMode === 'minimal' 时 info 透出 minimal；未知值回落 standard。
+  const minimalCtx = await startServer(t, { root: dir, handler: { cfg: { ui: { appearanceMode: 'minimal' } } } });
+  const minimalInfo = await request(minimalCtx.port, '/api/standalone/info', { headers: { 'x-console-token': TOKEN } });
+  assert.equal(minimalInfo.status, 200);
+  assert.equal(minimalInfo.json().appearanceMode, 'minimal');
+  const oddCtx = await startServer(t, { root: dir, handler: { cfg: { ui: { appearanceMode: 'neon' } } } });
+  const oddInfo = await request(oddCtx.port, '/api/standalone/info', { headers: { 'x-console-token': TOKEN } });
+  assert.equal(oddInfo.status, 200);
+  assert.equal(oddInfo.json().appearanceMode, 'standard', '未知外观值必须回落 standard');
 
   fs.writeFileSync(portraitsPath, '{not-json');
   const broken = await request(ctx.port, '/app/portraits.json');

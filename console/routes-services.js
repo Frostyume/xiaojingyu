@@ -27,6 +27,10 @@ const DEFAULT_DSH_EFFORT = 'low';
 const MAX_PROVIDER_MODELS = 32;
 const MAX_MODEL_LENGTH = 128;
 const DSH_CATALOG_TIMEOUT_MS = 2600;
+const APPEARANCE_MODES = new Set(['standard', 'minimal']);
+function normalizeAppearanceMode(value) {
+  return value === 'minimal' ? 'minimal' : 'standard';
+}
 const DEFAULT_SNOWLUMA_WEBUI_PORT = 5099;
 const SNOWLUMA_RUNTIME_META_MAX_BYTES = 64 * 1024;
 const SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS = 200;
@@ -510,6 +514,9 @@ export function createServicesRouteHandler({
         uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
         storageReady: Boolean(isStorageReady()),
       },
+      ui: {
+        appearanceMode: normalizeAppearanceMode(cfg?.ui?.appearanceMode),
+      },
       snowluma: {
         connected: snowHealth.connected === true,
         configured: Boolean(launcher),
@@ -733,6 +740,29 @@ export function createServicesRouteHandler({
 
     if (method === 'GET' && pathname === '/api/services/status') {
       sendJson(await buildStatus());
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/ui/appearance') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      if (typeof body.mode !== 'string' || !APPEARANCE_MODES.has(body.mode.trim())) {
+        sendJson({ ok: false, error: 'mode 必须是 standard 或 minimal' }, 400);
+        return true;
+      }
+      const mode = body.mode.trim();
+      const cfg = getCfg() || {};
+      const prevUi = cfg.ui && typeof cfg.ui === 'object' && !Array.isArray(cfg.ui) ? cfg.ui : {};
+      cfg.ui = { ...prevUi, appearanceMode: mode };
+      persistCfg(cfg);
+      sendJson({
+        ok: true,
+        ui: { appearanceMode: mode },
+        note: mode === 'standard' ? '已切换为标准模式（DeepSeek 深海星图）' : '已切换为简约模式',
+      });
       return true;
     }
 

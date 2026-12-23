@@ -1648,6 +1648,11 @@ function loadConfig() {
   if (file.standaloneModel && typeof file.standaloneModel === 'object' && !Array.isArray(file.standaloneModel)) {
     cfg.standaloneModel = file.standaloneModel;
   }
+  if (file.ui && typeof file.ui === 'object' && !Array.isArray(file.ui)) {
+    cfg.ui = {
+      appearanceMode: file.ui.appearanceMode === 'minimal' ? 'minimal' : 'standard',
+    };
+  }
   cfg.features = normalizeFeatureConfig(file.features);
   cfg.transport = {
     kind: 'snowluma',
@@ -9630,6 +9635,9 @@ async function main() {
           const disk = readConfigObject(path.join(ROOT, 'config.json'));
           const sourceCfg = next && typeof next === 'object' ? next : {};
           if (sourceCfg.snowluma) disk.snowluma = { ...(disk.snowluma || {}), ...sourceCfg.snowluma };
+          if (sourceCfg.ui && typeof sourceCfg.ui === 'object' && !Array.isArray(sourceCfg.ui)) {
+            disk.ui = { ...(disk.ui && typeof disk.ui === 'object' && !Array.isArray(disk.ui) ? disk.ui : {}), ...sourceCfg.ui };
+          }
           if (Array.isArray(sourceCfg.providers)) disk.providers = sourceCfg.providers;
           if (Object.hasOwn(sourceCfg, 'standaloneOllama')) {
             if (sourceCfg.standaloneOllama === undefined) delete disk.standaloneOllama;

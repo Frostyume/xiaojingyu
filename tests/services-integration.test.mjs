@@ -19,6 +19,7 @@ import {
   probeLoopbackPort,
 } from '../console/routes-services.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
+import { createStandaloneAppHandler } from '../console/standalone-app.js';
 import { evaluateAgentAccess } from '../console/auth.js';
 import { buildStandaloneProviderRouter, createStandaloneLlmContext } from '../console/standalone-llm-ctx.js';
 
@@ -1122,4 +1123,114 @@ test('routes-services: snowluma runtime meta, webuiUrl, live webuiReady probe, h
   assert.equal(cleared.status, 200);
   assert.equal(cfg.snowluma.webuiUrl, '');
   assert.equal(persisted.at(-1).snowluma.webuiUrl, '');
+});
+
+test('routes-services + standalone-app: ui.appearanceMode defaults, persists minimal/standard and rejects invalid or agent writes', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const configFile = path.join(root, 'config.json');
+  const cfg = { ownerQQ: '123456789', existing: 'keep' };
+  fs.writeFileSync(configFile, JSON.stringify(cfg, null, 2));
+  const writes = [];
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    getProviderList: () => [],
+    snowlumaHealthSnapshot: () => ({ connected: false }),
+    writeConfigFile: (next) => {
+      writes.push(JSON.parse(JSON.stringify(next)));
+      fs.writeFileSync(configFile, JSON.stringify(next, null, 2));
+    },
+  });
+  const app = createStandaloneAppHandler({
+    root,
+    stateDir,
+    getCfg: () => cfg,
+    getAuthRequired: () => false,
+    getPort: () => 3100,
+  });
+  t.after(() => app.dispose());
+  const info = async () => {
+    const out = { status: 0, body: null };
+    await app.handle({
+      req: { method: 'GET' },
+      res: {},
+      url: new URL('http://127.0.0.1:3100/api/standalone/info'),
+      headers: {},
+      readBody: async () => ({}),
+      sendJson: (obj, status = 200) => { out.status = status; out.body = obj; },
+    });
+    return out;
+  };
+
+  // 1) Defaults: standard in both services status and standalone info.
+  const defaultStatus = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(defaultStatus.status, 200);
+  assert.deepEqual(defaultStatus.body.ui, { appearanceMode: 'standard' });
+  const defaultInfo = await info();
+  assert.equal(defaultInfo.status, 200);
+  assert.equal(defaultInfo.body.appearanceMode, 'standard');
+
+  // 3) Invalid payloads return 400 and never modify config.json.
+  const before = fs.readFileSync(configFile, 'utf8');
+  for (const [body, expectedError] of [
+    [{ mode: 'dark' }, 'mode 必须是 standard 或 minimal'],
+    [{ mode: '' }, 'mode 必须是 standard 或 minimal'],
+    [{ mode: 123 }, 'mode 必须是 standard 或 minimal'],
+    [[], '请求体必须是 JSON 对象'],
+    [null, '请求体必须是 JSON 对象'],
+    ['minimal', '请求体必须是 JSON 对象'],
+  ]) {
+    const out = await callRoute(handle, 'POST', '/api/services/ui/appearance', body);
+    assert.equal(out.status, 400, JSON.stringify(body));
+    assert.equal(out.body.ok, false);
+    assert.equal(out.body.error, expectedError);
+  }
+  assert.equal(fs.readFileSync(configFile, 'utf8'), before, '非法外观模式请求不得改写 config.json');
+  assert.equal(writes.length, 0);
+  assert.equal(cfg.ui, undefined);
+
+  // 2) Persist minimal then standard into config.json and reflect everywhere immediately.
+  const minimal = await callRoute(handle, 'POST', '/api/services/ui/appearance', { mode: ' minimal ' });
+  assert.equal(minimal.status, 200);
+  assert.equal(minimal.body.ok, true);
+  assert.deepEqual(minimal.body.ui, { appearanceMode: 'minimal' });
+  assert.equal(minimal.body.note, '已切换为简约模式');
+  assert.equal(cfg.ui.appearanceMode, 'minimal');
+  assert.equal(writes.length, 1);
+  let disk = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  assert.equal(disk.ui.appearanceMode, 'minimal');
+  assert.equal(disk.existing, 'keep');
+  assert.deepEqual((await callRoute(handle, 'GET', '/api/services/status')).body.ui, { appearanceMode: 'minimal' });
+  assert.equal((await info()).body.appearanceMode, 'minimal');
+
+  cfg.ui.keep = 'preserved';
+  const standard = await callRoute(handle, 'POST', '/api/services/ui/appearance', { mode: 'standard' });
+  assert.equal(standard.status, 200);
+  assert.equal(standard.body.ok, true);
+  assert.deepEqual(standard.body.ui, { appearanceMode: 'standard' });
+  assert.equal(standard.body.note, '已切换为标准模式（DeepSeek 深海星图）');
+  assert.equal(cfg.ui.appearanceMode, 'standard');
+  assert.equal(writes.length, 2);
+  disk = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  assert.equal(disk.ui.appearanceMode, 'standard');
+  assert.equal(disk.ui.keep, 'preserved');
+  assert.equal(disk.existing, 'keep');
+  assert.deepEqual((await callRoute(handle, 'GET', '/api/services/status')).body.ui, { appearanceMode: 'standard' });
+  assert.equal((await info()).body.appearanceMode, 'standard');
+
+  // 4) Agent tokens are rejected by the existing console policy gate (policy.js untouched).
+  const agent = evaluateAgentAccess({
+    method: 'POST',
+    pathname: '/api/services/ui/appearance',
+    headers: { 'x-agent-token': 'agent-session-fixture-0001' },
+    simulationPaused: false,
+    simulationEnabled: true,
+    mode: 'simulation',
+    slangStoreWritable: true,
+    stickerStoreWritable: true,
+  });
+  assert.equal(agent.action, 'respond');
+  assert.equal(agent.status, 403);
 });

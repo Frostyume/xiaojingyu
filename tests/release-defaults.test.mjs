@@ -11,7 +11,8 @@ test('release metadata and documented sticker defaults match the candidate', () 
   assert.equal(lock.packages[''].version, version);
   for (const file of ['README.md', 'README.en.md']) {
     assert.ok(read(file).includes('**v' + version + '**'));
-    assert.ok(read(file).includes('badge/version-' + version + '-'));
+    const badgeVersion = version.replace(/-/g, '--');
+    assert.ok(read(file).includes('badge/version-' + badgeVersion + '-'));
   }
   assert.ok(read('CHANGELOG.md').includes('## ' + version + '\n') ||
     read('CHANGELOG.md').includes('## ' + version + '\r\n'));

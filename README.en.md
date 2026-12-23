@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.3-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.0.0--alpha.1-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.3.3** brings a **native embedded SnowLuma QQ gateway sub-window** inside the desktop app: the tray menu and the workspace sidebar "QQ 网关" entry open or reuse a dedicated `snowluma` native child window that loads the local SnowLuma WebUI (`http://127.0.0.1:<port>`, default 5099), so you no longer switch to a browser. The `open_snowluma_webui` command enforces a strict loopback check (only `http://127.0.0.1:<port>`, no path, query, fragment or credentials), and the `snowluma` window is excluded from capabilities `windows` for **zero Tauri IPC privilege isolation**. When the WebUI is ready but `hookAutoLoad` is off, the app hints to click "打开 QQ 网关界面" to log in or hook QQ, while the sidebar live-shows connected / pending mount / not started.
+> **v2.0.0-alpha.1** is the **preview iteration build toward 2.0.0 (the formal 2.0.0 release is still pending)**: it introduces the **Dual Appearance Mode** — `Standard Mode (DeepSeek Deep-Sea Star Chart)` (dynamic deep-sea starfield canvas, whale constellation, nautical astrolabe chart, frosted-glass cards, and a bottom-right hero mascot halo) and `Minimal Mode (clean paper)` — switchable live from the top-right pill or System Settings → Appearance & Theme and persisted in `config.json`. It also consolidates the **All-in-One desktop shell (`npm run standalone` → `/app` and the Tauri 2.0 native shell)**, **default reuse and alignment with the signed-in DSH model** plus the DSH-style two-level model switcher, the **native embedded zero-IPC SnowLuma QQ gateway sub-window**, and **direct local pairing** for the workspace panels (Memory / Preferences / Quiet Hours / Quota / Pause / Companion connect directly without prior authorization; the three Memory-Management sub-resources run serially to avoid the "busy connecting" prompt).
 
 > [!TIP]
 > **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 | Document | Summary |
 | --- | --- |
 | **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 83 MCP tools & `/` instant search (start here)** |
-| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.3` details included) |
+| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.0.0-alpha.1` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent-driven & manual 6-step deployment |
