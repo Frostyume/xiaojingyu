@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.2-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.3-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.3.2** 聚焦**独立桌面端真实可用性**：SnowLuma 升级为**内置 Node 直启**（`node.exe + index.mjs`，自动清代理并前置 PATH，尾部输出脱敏并回显退出码与错误），并新增可选的**启动桌面端时自动拉起**（默认关闭，总览可勾选 `snowluma.autoStart`，受 `WHALE_DISABLE_AUTOSTART_SNOWLUMA=1` 保护）；**6 大工作台面板**（记忆 / 偏好 / 静默 / 配额 / 暂停 / 陪伴）免授权直连彻底打通并消除 15 分钟 `busy` 卡忙自锁；**任务中心**可直接「+ 新建委托」，**配置向导**三张试检卡通过后一键「保存并启用」，**功能控制**新增 QQ / TTS / 生活管家真实**就绪徽章**与离线一键「启动 SnowLuma」入口。
+> **v2.3.3** 带来**应用内原生内嵌 SnowLuma QQ 网关子窗口**：桌面壳托盘与工作台侧边栏「QQ 网关」入口可直接打开或复用独立的 `snowluma` 原生子窗口加载本机 SnowLuma WebUI（`http://127.0.0.1:<port>`，缺省 5099），无需再切浏览器；`open_snowluma_webui` 命令严格回环校验（仅 `http://127.0.0.1:<port>`，无路径 / 查询 / 片段 / 凭据），`snowluma` 子窗口不在 capabilities 的 `windows` 中，**零 Tauri IPC 权限隔离**；WebUI 就绪但 `hookAutoLoad` 未开启时提示点击「打开 QQ 网关界面」登录或挂载 QQ，侧边栏实时显示 已连 QQ / 待挂载 / 未启动。
 
 > [!TIP]
 > **快速了解全部功能 → [在线交互式功能手册](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 | 文档 | 说明 |
 | --- | --- |
 | **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)** | **10 大分类 / 58 项功能、83 个 MCP 工具与 `/` 即时搜索（推荐首选）** |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.3.2` 完整记录） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.3.3` 完整记录） |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全量文档索引与目录/脚本地图 |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面工作台与主人委托指南 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent 自动部署与手动六步部署 |

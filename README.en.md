@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.2-5B8DEF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.3-5B8DEF?style=flat-square">
   <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
@@ -30,7 +30,7 @@
 
 ---
 
-> **v2.3.2** focuses on **making the standalone desktop genuinely reliable**: SnowLuma now starts **directly on the bundled Node runtime** (`node.exe + index.mjs`, proxy-free with a prefixed PATH, sanitized stdout/stderr tails and exit-code reporting) and adds an optional **auto-start when the desktop app launches** (off by default via `snowluma.autoStart`, toggled in Overview, guarded by `WHALE_DISABLE_AUTOSTART_SNOWLUMA=1`). All **six workspace panels** (Memory, Preferences, Quiet Hours, Quota, Pause, Companion) now grant ready straight through without pre-authorization and no longer hit the 15-minute `busy` self-lock. The **Tasks Center** can create delegations inline (`+ 新建委托`), the **Setup Wizard** offers one-click save-and-enable after a passing probe, and **Feature Control** shows real **readiness badges** for QQ / TTS / Life Butler plus a one-click "Start SnowLuma" action when offline.
+> **v2.3.3** brings a **native embedded SnowLuma QQ gateway sub-window** inside the desktop app: the tray menu and the workspace sidebar "QQ 网关" entry open or reuse a dedicated `snowluma` native child window that loads the local SnowLuma WebUI (`http://127.0.0.1:<port>`, default 5099), so you no longer switch to a browser. The `open_snowluma_webui` command enforces a strict loopback check (only `http://127.0.0.1:<port>`, no path, query, fragment or credentials), and the `snowluma` window is excluded from capabilities `windows` for **zero Tauri IPC privilege isolation**. When the WebUI is ready but `hookAutoLoad` is off, the app hints to click "打开 QQ 网关界面" to log in or hook QQ, while the sidebar live-shows connected / pending mount / not started.
 
 > [!TIP]
 > **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
@@ -163,7 +163,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 | Document | Summary |
 | --- | --- |
 | **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 83 MCP tools & `/` instant search (start here)** |
-| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.2` details included) |
+| [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.3.3` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent-driven & manual 6-step deployment |

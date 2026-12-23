@@ -1192,3 +1192,86 @@ test('10. 任务中心「+ 新建委托」表单与「运行中心 → 总览」
   assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
   assertClean(handle, '新建委托与 SnowLuma 自启');
 });
+
+test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 QQ 网关界面」的浏览器/Tauri 路径与 hookAutoLoad 提示', async (t) => {
+  const handle = await openStandalone(t);
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  // 侧边栏入口：纯浏览器模式（无 __TAURI_INTERNALS__）回退提示本机地址。
+  const sideBtn = page.locator('.wh-side-snowluma');
+  await sideBtn.waitFor({ state: 'visible' });
+  assert.equal(await sideBtn.getAttribute('aria-label'), 'QQ 网关');
+  assert.ok((await sideBtn.innerText()).includes('QQ 网关'));
+  await waitFor(() => fixture.apiCalls.some((call) => call.method === 'GET' && call.path === '/api/services/status'), { message: '侧边栏未读取 /api/services/status' });
+  assert.equal(await sideBtn.getAttribute('data-state'), 'off');
+  assert.equal((await sideBtn.locator('.wh-side-snowluma-status').innerText()).trim(), '未启动');
+  await sideBtn.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-side-snowluma-feedback');
+    return !!el && !el.hidden && (el.textContent || '').includes('当前为浏览器模式，请在本机打开 http://127.0.0.1:5099 登录或挂载 QQ');
+  });
+
+  // 注入 Tauri invoke 桩：侧边栏点击必须调用 open_snowluma_webui 并传入 http://127.0.0.1:5099。
+  await page.evaluate(() => {
+    window.__tauriCalls = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        window.__tauriCalls.push({ cmd, args });
+        return args && args.url ? args.url : '';
+      },
+    };
+  });
+  await sideBtn.click();
+  await page.waitForFunction(() => (window.__tauriCalls || []).length === 1);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-side-snowluma-feedback');
+    return !!el && !el.hidden && (el.textContent || '').includes('已在应用内打开 SnowLuma 窗口');
+  });
+  const callsAfterSide = await page.evaluate(() => window.__tauriCalls);
+  assert.deepEqual(callsAfterSide[0], { cmd: 'open_snowluma_webui', args: { url: 'http://127.0.0.1:5099' } });
+
+  // 运行中心 → 总览：渲染「打开 QQ 网关界面」按钮；hookAutoLoad 未知时不显示挂载提示。
+  const chips = await openCenter(page);
+  assert.equal(await chips.count(), 13, '运行中心仍应保留 13 个视图');
+  await waitCenterStatus(page, CENTER_VIEWS[0]);
+  const openGateway = page.locator('.wh-center-body button.wh-snowluma-open', { hasText: '打开 QQ 网关界面' });
+  await openGateway.waitFor({ state: 'visible' });
+  assert.equal((await openGateway.innerText()).trim(), '打开 QQ 网关界面');
+  assert.equal(await page.locator('.wh-center-body .wh-snowluma-gateway-hint').count(), 0, 'hookAutoLoad 未知时不得显示挂载提示');
+
+  // managed && !connected && hookAutoLoad === false：刷新后显示自动挂载未开启提示。
+  Object.assign(fixture.services.snowluma, {
+    managed: true,
+    connected: false,
+    webuiReady: true,
+    webuiUrl: 'http://127.0.0.1:5099',
+    hookAutoLoad: false,
+  });
+  await page.locator('.wh-center .wh-live-head button', { hasText: '刷新本页' }).click();
+  const hint = page.locator('.wh-center-body .wh-snowluma-gateway-hint');
+  await hint.waitFor({ state: 'visible' });
+  assert.ok((await hint.innerText()).includes('SnowLuma WebUI 已就绪（自动挂载未开启），点击「打开 QQ 网关界面」登录或挂载 QQ 即可连上'));
+  await page.waitForFunction(() => (document.querySelector('.wh-side-snowluma-status')?.textContent || '').trim() === '待挂载');
+  assert.equal(await sideBtn.getAttribute('data-state'), 'pending');
+
+  // 总览按钮同样触发 open_snowluma_webui，并在面板内提示已在应用内打开。
+  await openGateway.click();
+  await page.waitForFunction(() => (window.__tauriCalls || []).length === 2);
+  const calls = await page.evaluate(() => window.__tauriCalls);
+  assert.deepEqual(calls[1], { cmd: 'open_snowluma_webui', args: { url: 'http://127.0.0.1:5099' } });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-center-body .wh-snowluma-panel-note');
+    return !!el && !el.hidden && (el.textContent || '').includes('已在应用内打开 SnowLuma 窗口');
+  });
+
+  // 全程零报错、零外部请求、零存储 / Cookie。
+  const storage = await page.evaluate(() => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
+  assertClean(handle, 'QQ 网关入口');
+});

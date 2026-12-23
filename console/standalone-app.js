@@ -254,6 +254,26 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
         selectPanel: function () {},
         panelInfo: { getSnapshot: function () { return { activePanelId: 'whale-workspace' }; } },
       },
+      openSnowlumaWebui: async function (url) {
+        var target = typeof url === 'string' ? url.trim() : '';
+        if (!/^http:\\/\\/127\\.0\\.0\\.1:\\d{1,5}\\/?$/.test(target)) {
+          return { ok: false, mode: 'invalid', error: '仅允许打开本机回环 SnowLuma 地址' };
+        }
+        var parsedPort = Number(target.split(':')[2].replace(/\\/$/, ''));
+        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          return { ok: false, mode: 'invalid', error: '仅允许打开有效端口的本机回环 SnowLuma 地址' };
+        }
+        var internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.invoke === 'function') {
+          try {
+            var opened = await internals.invoke('open_snowluma_webui', { url: target });
+            return { ok: true, mode: 'tauri', url: opened || target };
+          } catch (err) {
+            return { ok: false, mode: 'tauri', error: String((err && err.message) || err || '打开窗口失败') };
+          }
+        }
+        return { ok: false, mode: 'browser', url: target };
+      },
     };
     try {
       const api = moduleEntry.factory(function () { return ReactShim; });

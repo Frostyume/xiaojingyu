@@ -7,6 +7,7 @@
 // - POST /api/services/llm/save
 import { spawn as defaultSpawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import {
   deleteProviderSecret,
@@ -26,6 +27,9 @@ const DEFAULT_DSH_EFFORT = 'low';
 const MAX_PROVIDER_MODELS = 32;
 const MAX_MODEL_LENGTH = 128;
 const DSH_CATALOG_TIMEOUT_MS = 2600;
+const DEFAULT_SNOWLUMA_WEBUI_PORT = 5099;
+const SNOWLUMA_RUNTIME_META_MAX_BYTES = 64 * 1024;
+const SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS = 200;
 const FALLBACK_MODEL_NAMES = Object.freeze({
   'deepseek-flash': 'DeepSeek Flash',
   'deepseek-v4-pro': 'DeepSeek V4 Pro',
@@ -84,6 +88,91 @@ function isRegularFile(filePath) {
   } catch {
     return false;
   }
+}
+
+function parseSnowlumaWebuiUrl(raw, allowedSchemes) {
+  if (typeof raw !== 'string' || CONTROL_RE.test(raw)) return null;
+  const text = raw.trim();
+  if (!text) return null;
+  const match = /^(https?):\/\/127\.0\.0\.1:(\d{1,5})\/?$/.exec(text);
+  if (!match) return null;
+  const scheme = match[1];
+  if (!allowedSchemes.includes(scheme)) return null;
+  if (match[2].length > 1 && match[2].startsWith('0')) return null;
+  const port = Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { scheme, port, url: `${scheme}://127.0.0.1:${port}` };
+}
+
+export function readSnowlumaRuntimeMeta(homeDir) {
+  const fallback = { webuiPort: DEFAULT_SNOWLUMA_WEBUI_PORT, webuiTls: false, hookAutoLoad: null };
+  if (typeof homeDir !== 'string' || !homeDir.trim()) return fallback;
+  try {
+    const file = path.join(homeDir.trim(), 'config', 'runtime.json');
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > SNOWLUMA_RUNTIME_META_MAX_BYTES) return fallback;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+    const webuiPort = Number.isInteger(parsed.webuiPort) && parsed.webuiPort >= 1 && parsed.webuiPort <= 65535
+      ? parsed.webuiPort
+      : DEFAULT_SNOWLUMA_WEBUI_PORT;
+    return {
+      webuiPort,
+      webuiTls: parsed?.webuiTls?.enabled === true,
+      hookAutoLoad: typeof parsed?.hookAutoLoad === 'boolean' ? parsed.hookAutoLoad : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function resolveSnowlumaWebuiUrl(cfg, homeDir, meta) {
+  const configured = cfg?.snowluma?.webuiUrl;
+  const hasConfigured = typeof configured === 'string'
+    ? configured.trim() !== ''
+    : (configured !== undefined && configured !== null && String(configured).trim() !== '');
+  if (hasConfigured) {
+    const parsed = parseSnowlumaWebuiUrl(configured, meta?.webuiTls === true ? ['http', 'https'] : ['http']);
+    return parsed ? parsed.url : '';
+  }
+  const dir = typeof homeDir === 'string' ? homeDir.trim() : '';
+  if (!dir) return '';
+  const port = Number.isInteger(meta?.webuiPort) && meta.webuiPort >= 1 && meta.webuiPort <= 65535
+    ? meta.webuiPort
+    : DEFAULT_SNOWLUMA_WEBUI_PORT;
+  const scheme = meta?.webuiTls === true ? 'https' : 'http';
+  return `${scheme}://127.0.0.1:${port}`;
+}
+
+export function probeLoopbackPort(port, timeoutMs = SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS) {
+  const targetPort = Number(port);
+  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) return Promise.resolve(false);
+  const rawTimeout = Number(timeoutMs);
+  const limit = Number.isFinite(rawTimeout) && rawTimeout > 0
+    ? Math.min(Math.trunc(rawTimeout), SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS)
+    : SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket = null;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { socket?.destroy(); } catch { /* ignore */ }
+      resolve(ok);
+    };
+    timer = setTimeout(() => finish(false), limit);
+    try {
+      socket = net.connect({ host: '127.0.0.1', port: targetPort });
+      socket.once('connect', () => finish(true));
+      socket.once('error', () => finish(false));
+      socket.once('timeout', () => finish(false));
+      socket.setTimeout?.(limit);
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 function cleanToken(value, maxLength) {
@@ -399,6 +488,10 @@ export function createServicesRouteHandler({
   function buildBaseStatus(cfg = getCfg() || {}) {
     const launcher = resolveSnowlumaLauncher(cfg);
     const launcherExists = Boolean(launcher && LAUNCHER_EXT_RE.test(launcher) && isRegularFile(launcher));
+    const configuredHomeDir = typeof cfg?.snowluma?.homeDir === 'string' ? cfg.snowluma.homeDir.trim() : '';
+    const homeDir = configuredHomeDir || (launcher ? path.dirname(launcher) : '');
+    const runtimeMeta = readSnowlumaRuntimeMeta(homeDir);
+    const webuiUrl = resolveSnowlumaWebuiUrl(cfg, homeDir, runtimeMeta);
     const managedPid = refreshManagedPid();
     const snowHealth = snowlumaHealthSnapshot() || {};
     if (snowHealth.connected === true) {
@@ -425,6 +518,9 @@ export function createServicesRouteHandler({
         managedPid: managedPid || null,
         wsUrl: String(cfg?.snowluma?.wsUrl || 'ws://127.0.0.1:3001'),
         httpUrl: String(cfg?.snowluma?.httpUrl || 'http://127.0.0.1:3000'),
+        webuiUrl,
+        webuiReady: false,
+        hookAutoLoad: runtimeMeta.hookAutoLoad,
         autoStart: cfg?.snowluma?.autoStart === true,
         lastError: managedSnowluma.lastError || null,
         lastExitCode: managedSnowluma.lastExitCode ?? null,
@@ -465,9 +561,17 @@ export function createServicesRouteHandler({
   async function buildStatus() {
     const cfg = getCfg() || {};
     const base = buildBaseStatus(cfg);
-    const catalog = await resolveDshCatalog(base.dsh);
+    const webuiPort = parseSnowlumaWebuiUrl(base.snowluma.webuiUrl, ['http', 'https'])?.port || 0;
+    const [catalog, webuiReady] = await Promise.all([
+      resolveDshCatalog(base.dsh),
+      webuiPort > 0 ? probeLoopbackPort(webuiPort, SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS) : Promise.resolve(false),
+    ]);
     return {
       ...base,
+      snowluma: {
+        ...base.snowluma,
+        webuiReady,
+      },
       dsh: {
         ...base.dsh,
         catalogSource: catalog.source,
@@ -689,6 +793,23 @@ export function createServicesRouteHandler({
           return true;
         }
         nextSnow.autoStart = body.autoStart;
+      }
+      if (body.webuiUrl !== undefined) {
+        if (body.webuiUrl !== null && typeof body.webuiUrl !== 'string') {
+          sendJson({ ok: false, error: 'webuiUrl 仅允许本机回环地址' }, 400);
+          return true;
+        }
+        const rawWebui = typeof body.webuiUrl === 'string' ? body.webuiUrl : '';
+        if (rawWebui && CONTROL_RE.test(rawWebui)) {
+          sendJson({ ok: false, error: 'webuiUrl 仅允许本机回环地址' }, 400);
+          return true;
+        }
+        const val = rawWebui.trim();
+        if (val && !parseSnowlumaWebuiUrl(val, ['http', 'https'])) {
+          sendJson({ ok: false, error: 'webuiUrl 仅允许 http://127.0.0.1:<port> 或 https://127.0.0.1:<port>' }, 400);
+          return true;
+        }
+        nextSnow.webuiUrl = val;
       }
       cfg.snowluma = nextSnow;
       persistCfg(cfg);

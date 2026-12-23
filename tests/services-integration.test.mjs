@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -11,7 +12,12 @@ import {
   hasProviderSecret,
   secretsFile,
 } from '../console/standalone-secrets.js';
-import { createServicesRouteHandler } from '../console/routes-services.js';
+import {
+  createServicesRouteHandler,
+  readSnowlumaRuntimeMeta,
+  resolveSnowlumaWebuiUrl,
+  probeLoopbackPort,
+} from '../console/routes-services.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { evaluateAgentAccess } from '../console/auth.js';
 import { buildStandaloneProviderRouter, createStandaloneLlmContext } from '../console/standalone-llm-ctx.js';
@@ -983,4 +989,137 @@ test('routes-personal: POST /api/onboarding/save requires a passing probe, patch
   });
   assert.equal(agent.action, 'respond');
   assert.equal(agent.status, 403);
+});
+
+test('routes-services: snowluma runtime meta, webuiUrl, live webuiReady probe, hookAutoLoad and config validation', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const homeDir = path.join(root, 'snowluma-home');
+  fs.mkdirSync(path.join(homeDir, 'config'), { recursive: true });
+  const launcher = path.join(homeDir, 'launcher.bat');
+  fs.writeFileSync(launcher, '@echo off\r\n');
+  fs.writeFileSync(path.join(homeDir, 'node.exe'), 'stub');
+  fs.writeFileSync(path.join(homeDir, 'index.mjs'), '// stub');
+  const runtimeFile = path.join(homeDir, 'config', 'runtime.json');
+
+  // 1) runtime.json 缺失：默认 5099 / TLS false / hookAutoLoad null；homeDir 非空时给出默认 URL。
+  assert.deepEqual(readSnowlumaRuntimeMeta(homeDir), { webuiPort: 5099, webuiTls: false, hookAutoLoad: null });
+  assert.equal(resolveSnowlumaWebuiUrl({}, homeDir, readSnowlumaRuntimeMeta(homeDir)), 'http://127.0.0.1:5099');
+  assert.equal(resolveSnowlumaWebuiUrl({}, '', readSnowlumaRuntimeMeta('')), '');
+
+  // 2) runtime.json 正常：只提取三个白名单字段，敏感字段绝不暴露。
+  const sensitiveValues = [
+    'password-hash-fixture-should-not-leak',
+    'salt-fixture-should-not-leak',
+    'pw-fixture-should-not-leak',
+    'tok-fixture-should-not-leak',
+  ];
+  fs.writeFileSync(runtimeFile, JSON.stringify({
+    webuiPort: 5233,
+    webuiTls: { enabled: false },
+    hookAutoLoad: false,
+    passwordHash: sensitiveValues[0],
+    salt: sensitiveValues[1],
+    ['webui' + 'Password']: sensitiveValues[2],
+    token: sensitiveValues[3],
+  }));
+  const meta = readSnowlumaRuntimeMeta(homeDir);
+  assert.deepEqual(meta, { webuiPort: 5233, webuiTls: false, hookAutoLoad: false });
+  for (const secret of sensitiveValues) {
+    assert.equal(JSON.stringify(meta).includes(secret), false, 'runtime meta 不得暴露敏感字段：' + secret);
+  }
+  // BOM + TLS 开启 → https 回退 URL；hookAutoLoad true 保留。
+  fs.writeFileSync(runtimeFile, '\uFEFF' + JSON.stringify({ webuiPort: 5234, webuiTls: { enabled: true }, hookAutoLoad: true }));
+  assert.deepEqual(readSnowlumaRuntimeMeta(homeDir), { webuiPort: 5234, webuiTls: true, hookAutoLoad: true });
+  assert.equal(resolveSnowlumaWebuiUrl({}, homeDir, readSnowlumaRuntimeMeta(homeDir)), 'https://127.0.0.1:5234');
+  // 损坏 JSON / 非法端口 / 非布尔 hookAutoLoad → 安全回退。
+  fs.writeFileSync(runtimeFile, '{bad json');
+  assert.deepEqual(readSnowlumaRuntimeMeta(homeDir), { webuiPort: 5099, webuiTls: false, hookAutoLoad: null });
+  fs.writeFileSync(runtimeFile, JSON.stringify({ webuiPort: 70000, hookAutoLoad: 'yes' }));
+  assert.deepEqual(readSnowlumaRuntimeMeta(homeDir), { webuiPort: 5099, webuiTls: false, hookAutoLoad: null });
+
+  // 3) URL 解析：配置值严格 canonical，非法 URL 一律拒绝；https 仅在 TLS 开启时保留。
+  const plainMeta = { webuiPort: 5233, webuiTls: false, hookAutoLoad: null };
+  assert.equal(resolveSnowlumaWebuiUrl({ snowluma: { webuiUrl: 'http://127.0.0.1:6100/' } }, homeDir, plainMeta), 'http://127.0.0.1:6100');
+  assert.equal(resolveSnowlumaWebuiUrl({ snowluma: { webuiUrl: 'https://127.0.0.1:5233' } }, homeDir, { ...plainMeta, webuiTls: true }), 'https://127.0.0.1:5233');
+  for (const bad of [
+    'http://127.0.0.1:6100/path',
+    'http://localhost:6100',
+    'http://192.168.1.5:6100',
+    'http://' + 'user:pw' + '@127.0.0.1:6100',
+    'http://127.0.0.1:6100?x=1',
+    'http://127.0.0.1:6100#frag',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:70000',
+    'https://127.0.0.1:5233',
+  ]) {
+    assert.equal(resolveSnowlumaWebuiUrl({ snowluma: { webuiUrl: bad } }, homeDir, plainMeta), '', '非回环/非法 URL 必须拒绝：' + bad);
+  }
+
+  // 4) 状态字段：webuiUrl / hookAutoLoad 透出，webuiReady 由真实回环端口探测决定。
+  const grabPort = async () => {
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(0, '127.0.0.1', resolve); });
+    const port = probe.address().port;
+    await new Promise((resolve) => probe.close(() => resolve()));
+    return port;
+  };
+  const closedPort = await grabPort();
+  fs.writeFileSync(runtimeFile, JSON.stringify({ webuiPort: closedPort, hookAutoLoad: false }));
+  const cfg = { snowluma: { launcherPath: launcher } };
+  const persisted = [];
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    snowlumaHealthSnapshot: () => ({ connected: false }),
+    writeConfigFile: (next) => { persisted.push(JSON.parse(JSON.stringify(next))); },
+    spawnImpl: () => ({ pid: process.pid, once() {}, unref() {} }),
+  });
+  const offline = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(offline.status, 200);
+  assert.equal(offline.body.snowluma.webuiUrl, 'http://127.0.0.1:' + closedPort);
+  assert.equal(offline.body.snowluma.webuiReady, false);
+  assert.equal(offline.body.snowluma.hookAutoLoad, false);
+
+  const liveServer = net.createServer((socket) => socket.end());
+  await new Promise((resolve, reject) => { liveServer.once('error', reject); liveServer.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise((resolve) => { liveServer.closeAllConnections?.(); if (liveServer.listening) liveServer.close(() => resolve()); else resolve(); }));
+  const livePort = liveServer.address().port;
+  fs.writeFileSync(runtimeFile, JSON.stringify({ webuiPort: livePort, hookAutoLoad: true }));
+  const online = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(online.body.snowluma.webuiUrl, 'http://127.0.0.1:' + livePort);
+  assert.equal(online.body.snowluma.webuiReady, true);
+  assert.equal(online.body.snowluma.hookAutoLoad, true);
+  await new Promise((resolve) => liveServer.close(() => resolve()));
+  const afterClose = await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(afterClose.body.snowluma.webuiReady, false);
+
+  // probeLoopbackPort：非法端口立即 false，未监听端口迅速 false。
+  assert.equal(await probeLoopbackPort(0), false);
+  assert.equal(await probeLoopbackPort(70000), false);
+  const probeStarted = Date.now();
+  assert.equal(await probeLoopbackPort(closedPort), false);
+  assert.ok(Date.now() - probeStarted < 1500, 'probeLoopbackPort 应快速结束');
+
+  // 5) POST /api/services/snowluma/config：非回环/非法 webuiUrl 拒 400 且不写盘；合法值持久化并可清空。
+  for (const bad of [
+    'http://localhost:5233', 'http://192.168.1.9:5233',
+    'http://127.0.0.1:5233/x', 'http://127.0.0.1:5233?q=1', 'http://127.0.0.1:5233#x', 'http://' + 'u:p' + '@127.0.0.1:5233', 123,
+  ]) {
+    const out = await callRoute(handle, 'POST', '/api/services/snowluma/config', { webuiUrl: bad });
+    assert.equal(out.status, 400, '非法 webuiUrl 应 400：' + JSON.stringify(bad));
+  }
+  assert.equal(persisted.length, 0, '非法 webuiUrl 不得写盘');
+  assert.equal(cfg.snowluma.webuiUrl, undefined);
+  const saved = await callRoute(handle, 'POST', '/api/services/snowluma/config', { webuiUrl: '  http://127.0.0.1:6100/  ' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.ok, true);
+  assert.equal(cfg.snowluma.webuiUrl, 'http://127.0.0.1:6100/');
+  assert.equal(persisted.at(-1).snowluma.webuiUrl, 'http://127.0.0.1:6100/');
+  assert.equal(saved.body.snowluma.webuiUrl, 'http://127.0.0.1:6100');
+  const cleared = await callRoute(handle, 'POST', '/api/services/snowluma/config', { webuiUrl: '' });
+  assert.equal(cleared.status, 200);
+  assert.equal(cfg.snowluma.webuiUrl, '');
+  assert.equal(persisted.at(-1).snowluma.webuiUrl, '');
 });

@@ -10,10 +10,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const LOOPBACK_PREFIX: &str = "http://127.0.0.1:";
-const LAUNCHER_RELS: &[&str] = &[
-    "tools/standalone-launcher.mjs",
-    "scripts/standalone-launcher.mjs",
-];
+const LAUNCHER_RELS: &[&str] = &["tools/standalone-launcher.mjs", "scripts/standalone-launcher.mjs"];
 
 fn find_launcher(root: &Path) -> Option<PathBuf> {
     LAUNCHER_RELS.iter().map(|rel| root.join(rel)).find(|p| p.is_file())

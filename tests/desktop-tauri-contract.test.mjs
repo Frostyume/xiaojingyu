@@ -119,7 +119,9 @@ test('2b. tauri.conf.json：CSP 仅放行 127.0.0.1，无危险来源', () => {
 test('2c. capabilities/default.json：最小权限，无 fs/shell/http 等危险插件权限', () => {
   const cap = JSON.parse(readApp('capabilities/default.json'));
   assert.equal(cap.identifier, 'default');
-  assert.ok(Array.isArray(cap.windows) && cap.windows.includes('main'), '能力必须仅绑定主窗口 main');
+  assert.ok(Array.isArray(cap.windows) && cap.windows.length === 1 && cap.windows[0] === 'main',
+    'capabilities.windows 必须严格仅含 ["main"]');
+  assert.equal(cap.windows.includes('snowluma'), false, 'snowluma 子窗口不得获得任何 Tauri IPC 权限');
   assert.ok(Array.isArray(cap.permissions));
   for (const required of [
     'core:default',
@@ -128,6 +130,7 @@ test('2c. capabilities/default.json：最小权限，无 fs/shell/http 等危险
     'core:window:allow-set-focus',
     'core:window:allow-close',
     'allow-take-launch-token',
+    'allow-open-snowluma-webui',
   ]) {
     assert.ok(cap.permissions.includes(required), `capabilities 缺少 ${required}`);
   }
@@ -138,6 +141,7 @@ test('2c. capabilities/default.json：最小权限，无 fs/shell/http 等危险
     'core:window:allow-set-focus',
     'core:window:allow-close',
     'allow-take-launch-token',
+    'allow-open-snowluma-webui',
   ]);
   assert.equal(cap.permissions.length, allowlist.size, 'capabilities 只能包含最小必要权限，不得夹带插件权限');
   for (const permission of cap.permissions) {
@@ -180,6 +184,7 @@ test('3a. src/main.rs + src/bridge.rs 总行数 <= 400 且覆盖关键契约', (
   const combined = `${mainRs}\n${bridgeRs}`;
   for (const marker of [
     'take_launch_token',
+    'open_snowluma_webui',
     'single_instance',
     'CREATE_NO_WINDOW',
     '0x08000000',
@@ -195,7 +200,10 @@ test('3a. src/main.rs + src/bridge.rs 总行数 <= 400 且覆盖关键契约', (
     assert.ok(combined.includes(marker), `Rust 壳缺少关键契约标识：${marker}`);
   }
   assert.match(combined, /Alt\+Space|Modifiers::ALT[\s\S]{0,80}Code::Space|Code::SPACE/, '必须注册 Alt+Space 全局快捷键');
-  assert.ok(/commands\(&\[\s*"take_launch_token"\s*\]\)/.test(readApp('build.rs')), 'build.rs 必须为 take_launch_token 生成最小应用 ACL');
+  assert.ok(
+    /commands\(&\[\s*"take_launch_token"\s*,\s*"open_snowluma_webui"\s*\]\)/.test(readApp('build.rs')),
+    'build.rs 必须为 take_launch_token 与 open_snowluma_webui 生成最小应用 ACL',
+  );
 });
 
 test('3b. main.rs：托盘菜单、单实例、一次性 IPC、关闭拦截与优雅退出', () => {
@@ -215,6 +223,34 @@ test('3b. main.rs：托盘菜单、单实例、一次性 IPC、关闭拦截与�
   assert.ok(mainRs.includes('window.navigate('), '必须把主窗口运行时导航到本机 /app');
   assert.ok(mainRs.includes('tauri::Url'), '必须使用 tauri::Url 解析握手 URL');
   assert.ok(mainRs.includes('tauri::generate_context!()'), '必须使用 tauri::generate_context!()');
+
+  // v233：SnowLuma 子窗口入口、托盘菜单与 invoke_handler 注册契约。
+  assert.ok(mainRs.includes('MenuItem::with_id(app, "snowluma", "打开 QQ 网关 (SnowLuma)"'),
+    '托盘菜单必须包含「打开 QQ 网关 (SnowLuma)」入口');
+  assert.ok(mainRs.includes('"snowluma" => { let _ = open_snowluma_window(app, None); }'),
+    '托盘 snowluma 菜单项必须调用 open_snowluma_window');
+  assert.ok(mainRs.includes('#[tauri::command]') && mainRs.includes('fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String>'),
+    'main.rs 必须定义 open_snowluma_webui 命令');
+  assert.ok(mainRs.includes('generate_handler![take_launch_token, open_snowluma_webui]'),
+    'invoke_handler 必须同时注册 take_launch_token 与 open_snowluma_webui');
+  assert.ok(mainRs.includes('fn validate_snowluma_url(raw: &str) -> Result<tauri::Url, String>'),
+    'main.rs 必须提供 validate_snowluma_url 回环硬校验');
+  for (const marker of [
+    'raw.starts_with("http://127.0.0.1:")',
+    'url.scheme() == "http"',
+    'url.host_str() == Some("127.0.0.1")',
+    'url.username().is_empty()',
+    'url.password().is_none()',
+    'matches!(url.port(), Some(1..=65535))',
+    'matches!(url.path(), "/" | "")',
+    'url.query().is_none()',
+    'url.fragment().is_none()',
+  ]) {
+    assert.ok(mainRs.includes(marker), 'validate_snowluma_url 缺少回环校验：' + marker);
+  }
+  assert.ok(mainRs.includes('get_webview_window("snowluma")') && mainRs.includes('WebviewWindowBuilder::new(app, "snowluma", tauri::WebviewUrl::External(url.clone()))'),
+    'snowluma 子窗口必须按 label 复用或以 External URL 新建');
+  assert.ok(mainRs.includes('if window.label() == "main"'), '关闭到托盘拦截必须仅作用于 main 窗口');
 });
 
 test('3c. bridge.rs：CREATE_NO_WINDOW、回环 URL 硬校验、一次性令牌与 shutdown', () => {

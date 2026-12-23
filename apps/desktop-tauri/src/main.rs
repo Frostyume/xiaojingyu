@@ -11,10 +11,42 @@ struct AppState {
     bridge: Arc<BridgeHandle>,
 }
 
-/// 唯一 IPC 命令：把启动器经私有管道交来的令牌一次性交给 /app/host-bridge.js。
+/// 一次性把启动令牌交给 /app/host-bridge.js（仅主窗口有 ACL）。
 #[tauri::command]
 fn take_launch_token(state: State<'_, AppState>) -> Option<String> {
     state.bridge.take_token()
+}
+
+fn validate_snowluma_url(raw: &str) -> Result<tauri::Url, String> {
+    if !raw.starts_with("http://127.0.0.1:") {
+        return Err("仅允许本机回环 http://127.0.0.1:<port>".into());
+    }
+    let url: tauri::Url = raw.parse().map_err(|_| "SnowLuma WebUI 地址无效".to_string())?;
+    let ok = url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+        && url.username().is_empty() && url.password().is_none()
+        && matches!(url.port(), Some(1..=65535)) && matches!(url.path(), "/" | "")
+        && url.query().is_none() && url.fragment().is_none();
+    if !ok { return Err("仅允许本机回环 http://127.0.0.1:<port>".into()); }
+    Ok(url)
+}
+
+fn open_snowluma_window(app: &AppHandle, raw_url: Option<String>) -> Result<String, String> {
+    let raw = raw_url.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("http://127.0.0.1:5099");
+    let url = validate_snowluma_url(raw)?;
+    if let Some(win) = app.get_webview_window("snowluma") {
+        win.navigate(url.clone()).map_err(|e| e.to_string())?;
+        let _ = win.unminimize(); let _ = win.show(); let _ = win.set_focus();
+        return Ok(url.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(app, "snowluma", tauri::WebviewUrl::External(url.clone()))
+        .title("SnowLuma · QQ 网关").inner_size(1100.0, 760.0).min_inner_size(720.0, 520.0).center()
+        .build().map_err(|e| e.to_string())?;
+    Ok(url.to_string())
+}
+
+#[tauri::command]
+fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String> {
+    open_snowluma_window(&app, url)
 }
 
 fn show_main(app: &AppHandle) {
@@ -52,8 +84,9 @@ fn shutdown_bridge(app: &AppHandle) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示小鲸鱼", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+    let snowluma = MenuItem::with_id(app, "snowluma", "打开 QQ 网关 (SnowLuma)", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出小鲸鱼", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &hide, &snowluma, &quit])?;
     let mut tray = TrayIconBuilder::with_id("xiaojingyu-tray")
         .tooltip("小鲸鱼")
         .menu(&menu)
@@ -61,6 +94,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "hide" => hide_main(app),
+            "snowluma" => { let _ = open_snowluma_window(app, None); }
             "quit" => {
                 shutdown_bridge(app);
                 app.exit(0);
@@ -92,7 +126,7 @@ fn main() {
             show_main(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![take_launch_token])
+        .invoke_handler(tauri::generate_handler![take_launch_token, open_snowluma_webui])
         .setup(|app| {
             let bridge = BridgeHandle::launch()?;
             eprintln!(
