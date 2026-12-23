@@ -1293,11 +1293,56 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
   assertClean(handle, 'QQ 网关入口');
 });
 
-test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与刷新持久化、系统设置面板同步、hero 防重复', async (t) => {
+test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画布、hero 可见、6 张切图加载、简约切换/刷新零切图请求、系统设置同步', async (t) => {
   const handle = await openStandalone(t);
   if (!handle) return;
-  const { page, fixture } = handle;
+  const { page, fixture, rpcRequests } = handle;
   await unlockAndWait(page, fixture.token);
+
+  // 6 张深海星图切图：选择器与期望 PNG 原始尺寸一一对应，验证 key → 素材映射不串位。
+  const THEME_ART = [
+    ['hero', '.wh-ds-hero-art', 714, 828],
+    ['ribbon', '.wh-ds-ribbon', 363, 340],
+    ['pendant', '.wh-ds-pendant', 304, 360],
+    ['hourglass', '.wh-ds-hourglass', 220, 320],
+    ['whale', '.wh-ds-whale', 320, 340],
+    ['lantern', '.wh-ds-lantern', 174, 280],
+  ];
+  const themeArtPaths = THEME_ART.map(([key]) => '/live-assets/whale-theme-' + key + '.png').sort();
+  const themeImageCalls = () => rpcRequests.filter((entry) => entry.endpoint === 'consoleImage'
+    && typeof entry.payload?.path === 'string' && entry.payload.path.startsWith('/live-assets/whale-theme-'));
+  const themeArtState = () => page.evaluate((selectors) => selectors.map((selector) => {
+    const img = document.querySelector(selector);
+    if (!img) return { selector, missing: true };
+    return {
+      selector,
+      complete: img.complete,
+      naturalWidth: img.naturalWidth,
+      naturalHeight: img.naturalHeight,
+      dataPng: typeof img.src === 'string' && img.src.startsWith('data:image/png;base64,'),
+      hasSrcAttr: img.hasAttribute('src'),
+      hidden: img.hidden,
+      ready: img.classList.contains('wh-ds-art-ready'),
+    };
+  }), THEME_ART.map(([, selector]) => selector));
+  const waitThemeArtLoaded = async (label) => {
+    await page.waitForFunction((selectors) => selectors.every((selector) => {
+      const img = document.querySelector(selector);
+      return !!img && img.complete && img.naturalWidth > 0 && img.src.startsWith('data:image/png;base64,');
+    }), THEME_ART.map(([, selector]) => selector), { timeout: 8000 });
+    const states = await themeArtState();
+    THEME_ART.forEach(([, selector, width, height], index) => {
+      const state = states[index];
+      assert.equal(state.missing, undefined, label + '：缺少切图 ' + selector);
+      assert.equal(state.complete, true, label + '：' + selector + ' 未完成加载');
+      assert.ok(state.naturalWidth > 0, label + '：' + selector + ' naturalWidth=0');
+      assert.equal(state.naturalWidth, width, label + '：' + selector + ' 宽度不符（素材与 key 错位）');
+      assert.equal(state.naturalHeight, height, label + '：' + selector + ' 高度不符（素材与 key 错位）');
+      assert.equal(state.dataPng, true, label + '：' + selector + ' src 必须是 data:image/png;base64,');
+      assert.equal(state.hidden, false, label + '：' + selector + ' 加载后必须取消 hidden');
+      assert.equal(state.ready, true, label + '：' + selector + ' 加载后必须带 wh-ds-art-ready');
+    });
+  };
 
   // 1) 初始标准模式：data-appearance="standard"、星图舞台可见、canvas 已绘制、右上角胶囊显示标准模式。
   assert.equal(await page.locator('#root.wh-workspace').getAttribute('data-appearance'), 'standard');
@@ -1321,23 +1366,29 @@ test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与�
   assert.equal((await toggle.innerText()).trim(), '✦ 标准模式');
   assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
 
-  // 2) 欢迎区可见时，英雄鲸鱼单元必须隐藏/透明（不与欢迎鲸鱼重复；0.45s 淡出过渡结束后稳定为 0）。
+  // 2) 欢迎区可见时英雄鲸鱼单元必须可见（v20a 主题切图：移除防重复隐藏规则），
+  //    且 6 张切图全部经 consoleImage 以 data:image/png;base64 载入并显示。
   await page.locator('.wh-welcome').first().waitFor({ state: 'visible' });
   await page.waitForFunction(() => {
     const hero = document.querySelector('.wh-ds-hero-unit');
     if (!hero) return false;
     const style = getComputedStyle(hero);
-    return style.opacity === '0' && style.visibility === 'hidden';
+    return style.opacity === '1' && style.visibility === 'visible';
   }, null, { timeout: 4000 });
   const heroState = await page.evaluate(() => {
     const hero = document.querySelector('.wh-ds-hero-unit');
     const style = getComputedStyle(hero);
-    return { opacity: style.opacity, visibility: style.visibility };
+    return { opacity: style.opacity, visibility: style.visibility, display: style.display };
   });
-  assert.equal(heroState.opacity, '0', '欢迎区可见时英雄单元必须透明');
-  assert.equal(heroState.visibility, 'hidden', '欢迎区可见时英雄单元必须隐藏');
+  assert.equal(heroState.opacity, '1', '欢迎区可见时英雄单元必须完全不透明');
+  assert.equal(heroState.visibility, 'visible', '欢迎区可见时英雄单元必须可见');
+  assert.notEqual(heroState.display, 'none', '英雄单元必须参与布局');
+  await waitThemeArtLoaded('初始标准模式');
+  await waitFor(() => themeImageCalls().length >= 6, { message: '初始标准模式未发出 6 次 whale-theme consoleImage 请求' });
+  assert.deepEqual(themeImageCalls().map((entry) => entry.payload.path).sort(), themeArtPaths);
+  assert.equal(themeImageCalls().length, 6, '每张切图在初始标准模式只应请求一次');
 
-  // 3) 点击右上角胶囊立即切到 minimal：data-appearance、舞台隐藏、POST 持久化。
+  // 3) 点击右上角胶囊立即切到 minimal：data-appearance、舞台隐藏、POST 持久化、不新增切图请求。
   await toggle.click();
   await page.waitForFunction(() => document.querySelector('#root.wh-workspace')?.getAttribute('data-appearance') === 'minimal');
   assert.equal(await stage.evaluate((el) => el.hidden), true);
@@ -1350,8 +1401,10 @@ test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与�
   assert.deepEqual(appearancePosts()[0].body, { mode: 'minimal' });
   assert.equal(fixture.cfg.ui.appearanceMode, 'minimal');
   assert.equal(fixture.services.ui.appearanceMode, 'minimal');
+  assert.equal(themeImageCalls().length, 6, '切换到 minimal 不应新增 whale-theme 切图请求');
 
-  // 4) 刷新页面后从 /api/standalone/info 恢复 minimal。
+  // 4) 刷新页面后从 /api/standalone/info 恢复 minimal，且简约模式下 0 次 whale-theme consoleImage 调用。
+  const callsBeforeReload = themeImageCalls().length;
   await page.reload({ waitUntil: 'domcontentloaded' });
   await unlockAndWait(page, fixture.token);
   assert.equal(await page.evaluate(() => window.__WHALE_STANDALONE_INFO__?.appearanceMode), 'minimal', '刷新后 info 必须携带 minimal');
@@ -1364,8 +1417,20 @@ test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与�
   await reloadedToggle.waitFor({ state: 'visible' });
   assert.equal((await reloadedToggle.innerText()).trim(), '✧ 简约模式');
   assert.equal(await reloadedToggle.getAttribute('aria-pressed'), 'false');
+  await sleep(800);
+  assert.equal(themeImageCalls().length, callsBeforeReload, '简约模式下不得发出 whale-theme consoleImage 请求');
+  assert.equal(rpcRequests.filter((entry) => entry.endpoint === 'consoleImage'
+    && String(entry.payload?.path || '').startsWith('/live-assets/')).length, callsBeforeReload,
+    '简约模式下不得发出任何 /live-assets/ 图片请求');
+  const minimalArt = await themeArtState();
+  for (const state of minimalArt) {
+    assert.equal(state.missing, undefined, '简约模式 DOM 应保留切图占位：' + state.selector);
+    assert.equal(state.hasSrcAttr, false, '简约模式切图不得设置 src：' + state.selector);
+    assert.equal(state.hidden, true, '简约模式切图必须保持 hidden：' + state.selector);
+  }
 
-  // 5) 系统设置「外观与主题」：minimal 选中；点击 standard 立即切回并同步胶囊与舞台。
+  // 5) 系统设置「外观与主题」：minimal 选中；点击 standard 立即切回并同步胶囊与舞台，
+  //    6 张切图重新经 consoleImage 载入并全部干净加载，hero 单元保持可见。
   await openSection(page, '系统设置');
   const panel = page.locator('.wh-personal-stage .wh-appearance-panel');
   await panel.waitFor({ state: 'visible' });
@@ -1394,6 +1459,16 @@ test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与�
     const el = document.querySelector('.wh-appearance-toggle');
     return !!el && (el.textContent || '').trim() === '✦ 标准模式' && el.getAttribute('aria-pressed') === 'true';
   });
+  await waitThemeArtLoaded('切回标准模式');
+  await waitFor(() => themeImageCalls().length >= 12, { message: '切回 standard 未重新请求 6 张 whale-theme 切图' });
+  assert.deepEqual(themeImageCalls().slice(-6).map((entry) => entry.payload.path).sort(), themeArtPaths);
+  assert.equal(themeImageCalls().length, 12, '切回 standard 后每张切图只应再请求一次');
+  await page.waitForFunction(() => {
+    const hero = document.querySelector('.wh-ds-hero-unit');
+    if (!hero) return false;
+    const style = getComputedStyle(hero);
+    return style.opacity === '1' && style.visibility === 'visible';
+  }, null, { timeout: 4000 });
 
   // 6) 全程零报错、外部请求 0、存储/Cookie 全空。
   const storage = await page.evaluate(() => ({
@@ -1402,5 +1477,5 @@ test('12. v20a 双外观模式：standard 星图舞台/画布、简约切换与�
     cookie: document.cookie,
   }));
   assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
-  assertClean(handle, '双外观模式');
+  assertClean(handle, '双外观模式与主题切图');
 });

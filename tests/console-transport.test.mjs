@@ -189,11 +189,16 @@ test('image proxy only forwards the three library paths and returns a data url',
     assert.equal((await client.image({ path: `/live-assets/whale-pixel-${name}.png` })).dataUrl,
       'data:image/png;base64,' + png.toString('base64'));
   }
+  for (const name of ['hero', 'ribbon', 'pendant', 'hourglass', 'whale', 'lantern']) {
+    assert.equal((await client.image({ path: `/live-assets/whale-theme-${name}.png` })).dataUrl,
+      'data:image/png;base64,' + png.toString('base64'));
+  }
   for (const payload of [
     null, [], { path: '/api/status' }, { path: '/api/library/images/../secret' }, { path: '/api/library/images/a\\b' },
     { path: '/api/library/images/abc?x=1' }, { path: '/api/library/images/' + 'a'.repeat(200) },
     { path: '/api/library/images/abc', extra: 1 }, { path: '/api/sticker-library/image/mood/happy' },
     { path: '/live-assets/other.png' }, { path: '/live-assets/whale-pixel-other.png' },
+    { path: '/live-assets/whale-theme-other.png' }, { path: '/live-assets/whale-theme-hero.png?x=1' },
     { path: '/live-assets/../secret.png' }, { path: '/live-assets/whale-pixel-wave.png?x=1' },
   ]) await assert.rejects(client.image(payload), { code: 'bad-request' });
   await assert.rejects(client.image({ path: '/api/library/images/text' }), { code: 'bad-response' });

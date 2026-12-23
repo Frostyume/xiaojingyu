@@ -30,6 +30,7 @@ const IMAGE_PATHS = [
   /^\/api\/library\/images\/[^/]+$/,
   /^\/api\/sticker-library\/image\/(?:mood|scene)\/[^/]+\/[^/]+$/,
   /^\/live-assets\/whale-pixel-(wave|sit|idle|excited|pout)\.png$/,
+  /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/,
 ];
 
 const get = new Set([

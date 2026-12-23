@@ -92,6 +92,7 @@ const ready = (items = [record, another], parts = {}) => receipt({ state: 'ready
   until: now + 900000, remainingMs: 30000, outcome: 'current', items, ...parts });
 const reply = (parts = {}) => receipt({ state: 'answer', text: '单次答复\n<script>纯文本</script>', remainingMs: 5000, ...parts });
 const ops = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request);
+const taskRequests = target => target.filter(r => r.method === 'tasks');
 const area = ui => ui.root.querySelector('.wh-memory');
 const field = ui => area(ui).querySelector('textarea');
 const text = ui => area(ui).walk().map(el => el.textContent).join(' ');
@@ -121,6 +122,9 @@ function ask(ui, index = 0) {
 test('memory panel: independent views and explicit grant, no automatic read or cross-link to preferences and bookmarks', async t => {
   const ui = await enter(t, true);
   const { press, requests, answer } = ui;
+  const mountImages = requests.filter(r => r.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
   await answer(pending());
   assert.ok(ui.find('授权记忆 ' + code));
   const view = requests.at(-1).body.view;
@@ -129,7 +133,7 @@ test('memory panel: independent views and explicit grant, no automatic read or c
   await answer(pending({ code: 'aaaabbbbcccc' }));
   press('连接阅读清单');
   await answer(pending({ code: 'ddddeeeeffff' }));
-  assert.equal(new Set(requests.slice(1).map(r => r.body.view)).size, 3);
+  assert.equal(new Set(taskRequests(requests).map(r => r.body.view)).size, 3);
   assert.doesNotMatch(text(ui), /aaaabbbbcccc|ddddeeeeffff/);
   press('检查记忆授权');
   assert.equal(requests.at(-1).body.view, view);
@@ -149,7 +153,7 @@ test('memory panel: independent views and explicit grant, no automatic read or c
   assert.ok(ui.find('授权阅读清单 ddddeeeeffff'));
   assert.deepEqual(ops(ui), [{ op: 'memoryConnect' }, { op: 'preferenceConnect' }, { op: 'readingConnect' },
     { op: 'memoryRead' }, { op: 'memoryClose' }]);
-  assert.ok(requests.slice(1).every(r => r.body.bridgeSession === 'a'.repeat(32)));
+  assert.ok(taskRequests(requests).every(r => r.body.bridgeSession === 'a'.repeat(32)));
   assert.doesNotMatch(JSON.stringify(requests), /模拟安排|合成材料|aaaabbbbcccc|012345abcdef/);
 });
 
@@ -168,7 +172,7 @@ test('memory panel: save, edit and forget only after review, scoped to the corre
     assert.match(turn, /^[0-9a-f]{32}$/);
     assert.ok(!turns.has(turn));
     turns.add(turn);
-    assert.equal(requests.at(-1).body.view, requests[1].body.view);
+    assert.equal(requests.at(-1).body.view, taskRequests(requests)[0].body.view);
     assert.doesNotMatch(text(ui), /模拟安排|新的内容/);
   };
   press('新建记忆');
@@ -341,7 +345,7 @@ test('memory panel: revoked links reconnect explicitly while busy and stale neve
   for (const failure of [{ ok: false, error: { code: 'denied' } }, receipt({ state: 'denied' }), receipt({ state: 'unconfigured' })]) {
     for (const label of ['断开记忆', '刷新记忆', '确认忘记']) {
       const ui = await opened(t);
-      const original = ui.requests[1].body.view;
+      const original = taskRequests(ui.requests)[0].body.view;
       if (label === '确认忘记') ui.press('忘记');
       ui.press(label);
       await ui.answer(failure);
@@ -364,13 +368,13 @@ test('memory panel: revoked links reconnect explicitly while busy and stale neve
   denied.press('刷新记忆入口');
   await denied.answer(snapshot());
   denied.press('连接私人记忆');
-  assert.notEqual(denied.requests.at(-1).body.view, denied.requests[1].body.view);
+  assert.notEqual(denied.requests.at(-1).body.view, taskRequests(denied.requests)[0].body.view);
   const ui = await opened(t);
   ui.press('刷新记忆');
   await ui.answer({ ok: false, error: { code: 'busy' } });
   assert.equal(ui.find('连接私人记忆'), undefined);
   ui.press('重新读取记忆');
-  assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+  assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
   await ui.answer(ready());
   ui.press('忘记');
   ui.press('确认忘记');
@@ -448,7 +452,7 @@ test('memory panel: hidden, expired, disconnected and replaced views discard dra
     ui.event('pageshow');
     assert.match(text(ui), /核实操作结果/);
     ui.press('重新读取记忆');
-    assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+    assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
     assert.equal(ops(ui).filter(r => r.op === 'memoryForget').length, 1);
   }
   const ui = await opened(t);
@@ -557,7 +561,7 @@ test('memory panel: earlier QQ draft and ordinary pending frames never mix, chan
   assert.match(text(old), /检查桥接版本/);
   old.press('连接私人记忆');
   assert.deepEqual(ops(old).at(-1), { op: 'memoryConnect' });
-  assert.notEqual(old.requests.at(-1).body.view, old.requests[1].body.view);
+  assert.notEqual(old.requests.at(-1).body.view, taskRequests(old.requests)[0].body.view);
   await old.answer(pending());
   assert.ok(old.find('授权记忆 ' + code));
   const stale = await collectEarlier(t);
@@ -959,7 +963,7 @@ async function pairedRecall(t, command, items = [excludedRecall, record, another
   await ui.answer(pending());
   ui.press('检查记忆授权');
   assert.deepEqual(ops(ui).slice(1), [{ op: 'memoryConnect' }, { op: 'memoryRead' }]);
-  assert.notEqual(ui.requests[1].body.view, ui.requests.at(-1).body.view);
+  assert.notEqual(taskRequests(ui.requests)[0].body.view, ui.requests.at(-1).body.view);
   await ui.answer(ready(items));
   return ui;
 }

@@ -65,7 +65,13 @@ export const LIVE_ASSET_NAMES = new Set([
   'whale-pixel-sit.png',
   'whale-pixel-idle.png',
   'whale-pixel-excited.png',
-  'whale-pixel-pout.png'
+  'whale-pixel-pout.png',
+  'whale-theme-hero.png',
+  'whale-theme-ribbon.png',
+  'whale-theme-pendant.png',
+  'whale-theme-hourglass.png',
+  'whale-theme-whale.png',
+  'whale-theme-lantern.png'
 ]);
 
 /** 只读降级涉及的写端点：启动时库加载失败后必须明确 503，而不是假装保存成功。 */

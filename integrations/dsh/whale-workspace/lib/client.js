@@ -1476,6 +1476,30 @@ window.__ModuleLoader__.load({
         el.setAttribute('aria-hidden', 'true');
         el.hidden = true;
         let active = false, disposed = false, resizeTimer = null, resizeObserver = null, winResize = null;
+        const THEME_ART_PATHS = {
+          hero: '/live-assets/whale-theme-hero.png',
+          ribbon: '/live-assets/whale-theme-ribbon.png',
+          pendant: '/live-assets/whale-theme-pendant.png',
+          hourglass: '/live-assets/whale-theme-hourglass.png',
+          whale: '/live-assets/whale-theme-whale.png',
+          lantern: '/live-assets/whale-theme-lantern.png',
+        };
+        const themeArtCache = new Map();
+        const themeArtPending = new Set();
+        const themeArtEls = {};
+        const themeArtImg = (key, cls) => {
+          const img = mk('img', cls);
+          img.alt = '';
+          img.setAttribute('aria-hidden', 'true');
+          img.draggable = false;
+          img.hidden = true;
+          img.onerror = () => {
+            img.hidden = true;
+            img.classList.remove('wh-ds-art-ready');
+          };
+          themeArtEls[key] = img;
+          return img;
+        };
 
         const backdrop = mk('div', 'wh-ds-backdrop');
         const canvas = mk('canvas', 'wh-ds-canvas');
@@ -1575,62 +1599,40 @@ window.__ModuleLoader__.load({
         el.append(veil);
         const props = mk('div', 'wh-ds-props');
 
+        const ribbonWrap = mk('div', 'wh-ds-ribbon-wrap');
+        const ribbonImg = themeArtImg('ribbon', 'wh-ds-ribbon');
+        ribbonWrap.append(ribbonImg);
+
         const pendant = mk('div', 'wh-ds-pendant-wrap');
-        const psvg = svgEl('svg', { viewBox: '0 0 180 300', 'aria-hidden': 'true' });
-        const pdefs = svgEl('defs');
-        const pgrad = svgEl('linearGradient', { id: 'wh-ds-mp-pend-grad', x1: '0', y1: '0', x2: '1', y2: '1' });
-        pgrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#e8d5a8', 'stop-opacity': 0.72 }), svgEl('stop', { offset: '55%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.42 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.58 }));
-        pdefs.append(pgrad);
-        psvg.append(pdefs,
-          svgEl('path', { d: 'M90 0 C92 44 86 92 90 142', fill: 'none', stroke: 'rgba(232,213,168,0.55)', 'stroke-width': 1.4 }),
-          svgEl('circle', { cx: 90, cy: 146, r: 5.5, fill: '#e8d5a8', opacity: 0.9 }),
-          svgEl('path', { d: 'M90 166 C70 148 42 146 24 166 C48 174 72 180 90 198 C108 180 132 174 156 166 C138 146 110 148 90 166 Z', fill: 'url(#wh-ds-mp-pend-grad)', stroke: 'rgba(232,213,168,0.75)', 'stroke-width': 1.5 }),
-          svgEl('path', { d: star4Path(90, 178, 15, 3.2), fill: '#7ec8ff', opacity: 0.94 }),
-          svgEl('circle', { cx: 90, cy: 178, r: 2.2, fill: '#e8d5a8' }),
-          svgEl('path', { d: 'M90 212 L90 230 M84 220 L96 220', stroke: 'rgba(232,213,168,0.45)', 'stroke-width': 1 }),
-        );
-        pendant.append(psvg);
+        const pendantCord = mk('div', 'wh-ds-pendant-cord');
+        const pendantImg = themeArtImg('pendant', 'wh-ds-pendant');
+        pendant.append(pendantCord, pendantImg);
 
-        const orb = mk('div', 'wh-ds-orb-unit');
-        const osvg = svgEl('svg', { viewBox: '0 0 240 380', 'aria-hidden': 'true' });
-        const odefs = svgEl('defs');
-        const ograd = svgEl('radialGradient', { id: 'wh-ds-mp-orb-grad', cx: '50%', cy: '50%', r: '50%' });
-        ograd.append(svgEl('stop', { offset: '0%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.62 }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.28 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0 }));
-        odefs.append(ograd);
-        osvg.append(odefs);
-        osvg.append(
-          svgEl('path', { d: 'M120 0 L120 72', stroke: 'rgba(126,200,255,0.32)', 'stroke-width': 1 }),
-          svgEl('path', { d: star4Path(120, 82, 8, 1.8), fill: 'rgba(232,213,168,0.8)' }),
-          svgEl('circle', { cx: 120, cy: 206, r: 82, fill: 'url(#wh-ds-mp-orb-grad)', class: 'wh-ds-orb-aura' }),
-          svgEl('circle', { cx: 120, cy: 206, r: 64, fill: 'none', stroke: 'rgba(126,200,255,0.48)', 'stroke-width': 1.2, 'stroke-dasharray': '4 9', class: 'wh-ds-orb-ring' }),
-          svgEl('circle', { cx: 120, cy: 206, r: 46, fill: 'none', stroke: 'rgba(232,213,168,0.35)', 'stroke-width': 0.9 }),
-          svgEl('path', { d: 'M120 124 L164 186 L148 242 L120 270 L92 242 L76 186 Z', fill: 'rgba(77,107,254,0.2)', stroke: 'rgba(126,200,255,0.72)', 'stroke-width': 1.4 }),
-          svgEl('path', { d: 'M120 124 L120 270 M76 186 L164 186 M92 242 L148 242 M92 170 L148 170 M120 124 L92 170 L92 242 M120 124 L148 170 L148 242', fill: 'none', stroke: 'rgba(232,213,168,0.36)', 'stroke-width': 0.9 }),
-          svgEl('path', { d: star4Path(120, 204, 13, 2.8), fill: 'rgba(232,213,168,0.75)' }),
-          svgEl('circle', { cx: 120, cy: 204, r: 3.2, fill: '#7ec8ff' }),
+        const hgUnit = mk('div', 'wh-ds-hg-unit');
+        const hgThread = mk('div', 'wh-ds-hg-thread');
+        const hgStar = svgEl('svg', { class: 'wh-ds-hg-anchor-star', viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+        hgStar.append(svgEl('path', { d: star4Path(12, 12, 10, 2.2), fill: 'rgba(232,213,168,0.82)' }));
+        const hgGlow = mk('div', 'wh-ds-hg-glow');
+        const hgRing = svgEl('svg', { class: 'wh-ds-hg-ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' });
+        hgRing.append(
+          svgEl('circle', { cx: 60, cy: 60, r: 52, fill: 'none', stroke: 'rgba(126,200,255,0.52)', 'stroke-width': 1.4, 'stroke-dasharray': '4 9' }),
+          svgEl('path', { d: star4Path(60, 8, 4, 1), fill: 'rgba(232,213,168,0.8)' }),
+          svgEl('path', { d: star4Path(60, 112, 4, 1), fill: 'rgba(232,213,168,0.8)' }),
+          svgEl('path', { d: star4Path(8, 60, 4, 1), fill: 'rgba(126,200,255,0.8)' }),
+          svgEl('path', { d: star4Path(112, 60, 4, 1), fill: 'rgba(126,200,255,0.8)' }),
         );
-        orb.append(osvg);
+        const hgImg = themeArtImg('hourglass', 'wh-ds-hourglass');
+        hgUnit.append(hgThread, hgStar, hgGlow, hgRing, hgImg);
 
-        const lantern = mk('div', 'wh-ds-bl-group');
-        const lsvg = svgEl('svg', { viewBox: '0 0 220 240', 'aria-hidden': 'true' });
-        const ldefs = svgEl('defs');
-        const lgrad = svgEl('radialGradient', { id: 'wh-ds-mp-lantern-grad', cx: '50%', cy: '50%', r: '50%' });
-        lgrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#e8d5a8', 'stop-opacity': 0.72 }), svgEl('stop', { offset: '48%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.3 }), svgEl('stop', { offset: '100%', 'stop-color': '#38bdf8', 'stop-opacity': 0 }));
-        ldefs.append(lgrad);
-        lsvg.append(ldefs);
-        for (let i = 1; i <= 3; i++) {
-          lsvg.append(svgEl('circle', { cx: 110, cy: 146, r: 34 + i * 20, fill: 'none', stroke: 'rgba(126,200,255,0.16)', 'stroke-width': 1, class: `wh-ds-sonar wh-ds-sonar-${i}` }));
-        }
-        lsvg.append(
-          svgEl('circle', { cx: 110, cy: 146, r: 76, fill: 'url(#wh-ds-mp-lantern-grad)', class: 'wh-ds-lantern-glow' }),
-          svgEl('path', { d: 'M110 78 C112 100 108 114 110 128', fill: 'none', stroke: 'rgba(232,213,168,0.5)', 'stroke-width': 1.2 }),
-          svgEl('path', { d: 'M88 132 Q110 118 132 132 L126 160 Q110 176 94 160 Z', fill: 'rgba(232,213,168,0.16)', stroke: 'rgba(232,213,168,0.72)', 'stroke-width': 1.4 }),
-          svgEl('path', { d: 'M92 132 Q110 126 128 132 M96 160 Q110 168 124 160', fill: 'none', stroke: 'rgba(126,200,255,0.6)', 'stroke-width': 1 }),
-          svgEl('path', { d: 'M110 140 Q116 150 110 160 Q104 150 110 140 Z', fill: '#7ec8ff', opacity: 0.9 }),
-          svgEl('path', { d: 'M100 174 L120 174 M104 180 L116 180', stroke: 'rgba(232,213,168,0.5)', 'stroke-width': 1.2 }),
-        );
-        lantern.append(lsvg);
-        props.append(pendant, orb, lantern);
+        const blGroup = mk('div', 'wh-ds-bl-group');
+        const whaleImg = themeArtImg('whale', 'wh-ds-whale');
+        const lanternWrap = mk('div', 'wh-ds-lantern-wrap');
+        const lanternGlow = mk('div', 'wh-ds-lantern-glow');
+        const lanternImg = themeArtImg('lantern', 'wh-ds-lantern');
+        lanternWrap.append(lanternGlow, lanternImg);
+        blGroup.append(whaleImg, lanternWrap);
+
+        props.append(ribbonWrap, pendant, hgUnit, blGroup);
         el.append(props);
 
         const bokeh = mk('div', 'wh-ds-bokeh-layer');
@@ -1648,57 +1650,56 @@ window.__ModuleLoader__.load({
         const haloBack = svgEl('svg', { class: 'wh-ds-halo-back', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
         const hdefs = svgEl('defs');
         const auraGrad = svgEl('radialGradient', { id: 'wh-ds-mp-hero-aura', cx: '50%', cy: '50%', r: '50%' });
-        auraGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8', 'stop-opacity': 0.28 }), svgEl('stop', { offset: '46%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.16 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0 }));
-        const orbitBackGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-back', x1: '0', y1: '0', x2: '1', y2: '1' });
-        orbitBackGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8' }), svgEl('stop', { offset: '55%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
+        auraGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#7ec8ff', 'stop-opacity': 0.34 }), svgEl('stop', { offset: '42%', 'stop-color': '#4d6bfe', 'stop-opacity': 0.17 }), svgEl('stop', { offset: '100%', 'stop-color': '#4d6bfe', 'stop-opacity': 0 }));
+        const orbitBackGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-back', x1: '0', y1: '0', x2: '1', y2: '0' });
+        orbitBackGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#70d6ff' }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
         hdefs.append(auraGrad, orbitBackGrad);
         haloBack.append(hdefs);
-        const hcx = 402, hcy = 444;
-        haloBack.append(svgEl('circle', { cx: hcx, cy: hcy, r: 298, fill: 'url(#wh-ds-mp-hero-aura)' }));
+        const haloCx = 380, haloCy = 285;
+        haloBack.append(svgEl('circle', { cx: haloCx, cy: haloCy, r: 286, fill: 'url(#wh-ds-mp-hero-aura)' }));
         const astro = svgEl('g', { class: 'wh-ds-astro-ring' });
         astro.append(
-          svgEl('circle', { cx: hcx, cy: hcy, r: 236, fill: 'none', stroke: 'rgba(126,200,255,0.36)', 'stroke-width': 1.3 }),
-          svgEl('circle', { cx: hcx, cy: hcy, r: 226, fill: 'none', stroke: 'rgba(232,213,168,0.32)', 'stroke-width': 1, 'stroke-dasharray': '2 7' }),
-          svgEl('circle', { cx: hcx, cy: hcy, r: 170, fill: 'none', stroke: 'rgba(77,107,254,0.34)', 'stroke-width': 1 }),
-          svgEl('rect', { x: hcx - 124, y: hcy - 124, width: 248, height: 248, fill: 'none', stroke: 'rgba(126,200,255,0.24)', 'stroke-width': 1, transform: `rotate(45 ${hcx} ${hcy})` }),
-          svgEl('rect', { x: hcx - 156, y: hcy - 156, width: 312, height: 312, fill: 'none', stroke: 'rgba(232,213,168,0.2)', 'stroke-width': 1, transform: `rotate(22.5 ${hcx} ${hcy})` }),
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 212, fill: 'none', stroke: 'rgba(126,200,255,0.36)', 'stroke-width': 1.3 }),
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 202, fill: 'none', stroke: 'rgba(232,213,168,0.32)', 'stroke-width': 1, 'stroke-dasharray': '2 7' }),
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 154, fill: 'none', stroke: 'rgba(77,107,254,0.34)', 'stroke-width': 1 }),
+          svgEl('rect', { x: haloCx - 112, y: haloCy - 112, width: 224, height: 224, fill: 'none', stroke: 'rgba(126,200,255,0.24)', 'stroke-width': 1, transform: `rotate(45 ${haloCx} ${haloCy})` }),
+          svgEl('rect', { x: haloCx - 142, y: haloCy - 142, width: 284, height: 284, fill: 'none', stroke: 'rgba(232,213,168,0.2)', 'stroke-width': 1, transform: `rotate(22.5 ${haloCx} ${haloCy})` }),
         );
         for (let i = 0; i < 72; i++) {
           const a = (i * 5 - 90) * Math.PI / 180, major = i % 6 === 0;
-          const r1 = 236, r2 = 236 + (major ? 14 : 7);
+          const r1 = 212, r2 = 212 + (major ? 14 : 7);
           astro.append(svgEl('line', {
-            x1: (hcx + Math.cos(a) * r1).toFixed(1), y1: (hcy + Math.sin(a) * r1).toFixed(1),
-            x2: (hcx + Math.cos(a) * r2).toFixed(1), y2: (hcy + Math.sin(a) * r2).toFixed(1),
+            x1: (haloCx + Math.cos(a) * r1).toFixed(1), y1: (haloCy + Math.sin(a) * r1).toFixed(1),
+            x2: (haloCx + Math.cos(a) * r2).toFixed(1), y2: (haloCy + Math.sin(a) * r2).toFixed(1),
             stroke: major ? '#e8d5a8' : 'rgba(126,200,255,0.45)', 'stroke-width': major ? 1.5 : 0.8, 'stroke-opacity': major ? 0.8 : 0.6,
           }));
         }
         for (const a of [-Math.PI / 2, 0, Math.PI / 2, Math.PI]) {
-          astro.append(svgEl('path', { d: star4Path(hcx + Math.cos(a) * 196, hcy + Math.sin(a) * 196, 9, 2.1), fill: 'rgba(232,213,168,0.8)' }));
+          astro.append(svgEl('path', { d: star4Path(haloCx + Math.cos(a) * 176, haloCy + Math.sin(a) * 176, 8.5, 2), fill: 'rgba(232,213,168,0.82)' }));
         }
         haloBack.append(astro);
-        const backOrbit = svgEl('g', { transform: `rotate(-18 ${hcx} ${hcy})` });
-        backOrbit.append(svgEl('path', { d: `M ${hcx - 282} ${hcy} A 282 105 0 0 1 ${hcx + 282} ${hcy}`, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-back)', 'stroke-width': 2.4, 'stroke-linecap': 'round', opacity: 0.78 }));
+        const orbitCx = 392, orbitCy = 470, orbitRx = 264, orbitRy = 98;
+        const backOrbit = svgEl('g', { transform: `rotate(-21 ${orbitCx} ${orbitCy})` });
+        backOrbit.append(svgEl('path', { d: `M ${orbitCx - orbitRx} ${orbitCy} A ${orbitRx} ${orbitRy} 0 0 1 ${orbitCx + orbitRx} ${orbitCy}`, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-back)', 'stroke-width': 2.8, 'stroke-linecap': 'round', opacity: 0.8 }));
         haloBack.append(backOrbit);
-        const mascotWrap = mk('div', 'wh-ds-hero-mascot');
-        const mascot = portraitFn(true);
-        if (mascot) mascotWrap.append(mascot);
+        const heroArt = themeArtImg('hero', 'wh-ds-hero-art');
         const haloFront = svgEl('svg', { class: 'wh-ds-halo-front', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
         const fdefs = svgEl('defs');
-        const orbitFrontGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-front', x1: '0', y1: '0', x2: '1', y2: '1' });
-        orbitFrontGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#38bdf8' }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
+        const orbitFrontGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-front', x1: '0', y1: '0', x2: '1', y2: '0' });
+        orbitFrontGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#70d6ff' }), svgEl('stop', { offset: '52%', 'stop-color': '#4d6bfe' }), svgEl('stop', { offset: '100%', 'stop-color': '#e8d5a8' }));
         fdefs.append(orbitFrontGrad);
         haloFront.append(fdefs);
-        const frontGroup = svgEl('g', { transform: `rotate(-18 ${hcx} ${hcy})` });
-        const frontPath = `M ${hcx - 282} ${hcy} A 282 105 0 0 0 ${hcx + 282} ${hcy}`;
-        frontGroup.append(svgEl('path', { d: frontPath, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-front)', 'stroke-width': 3.4, 'stroke-linecap': 'round', filter: 'url(#wh-ds-mp-glow)' }));
-        for (const [begin, size, fill] of [['0s', 6, '#e8d5a8'], ['-6s', 4.5, '#7ec8ff']]) {
+        const frontGroup = svgEl('g', { transform: `rotate(-21 ${orbitCx} ${orbitCy})` });
+        const frontPath = `M ${orbitCx - orbitRx} ${orbitCy} A ${orbitRx} ${orbitRy} 0 0 0 ${orbitCx + orbitRx} ${orbitCy}`;
+        frontGroup.append(svgEl('path', { d: frontPath, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-front)', 'stroke-width': 3.8, 'stroke-linecap': 'round', filter: 'url(#wh-ds-mp-glow)' }));
+        for (const [begin, size, fill] of [['0s', 6.5, '#e8d5a8'], ['-6s', 4.8, '#7ec8ff']]) {
           const starGroup = svgEl('g');
           starGroup.append(svgEl('path', { d: star4Path(0, 0, size, size * 0.22), fill, opacity: 0.96 }));
           starGroup.append(svgEl('animateMotion', { dur: '12s', repeatCount: 'indefinite', begin, path: frontPath }));
           frontGroup.append(starGroup);
         }
         haloFront.append(frontGroup);
-        hero.append(haloBack, mascotWrap, haloFront);
+        hero.append(haloBack, heroArt, haloFront);
         el.append(hero);
 
         const frame = svgEl('svg', { class: 'wh-ds-frame-svg', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
@@ -1936,15 +1937,37 @@ window.__ModuleLoader__.load({
           }
           setTimeout(() => { if (active && !disposed) paint(); }, 0);
         }
+        function loadThemeArt() {
+          if (!active || disposed || typeof api?.consoleImage !== 'function') return;
+          for (const [key, artPath] of Object.entries(THEME_ART_PATHS)) {
+            if (themeArtCache.has(key) || themeArtPending.has(key)) continue;
+            themeArtPending.add(key);
+            void Promise.resolve().then(() => api.consoleImage(artPath)).then(res => {
+              const url = res?.ok && typeof res.value?.dataUrl === 'string' && /^data:image\/(?:png|webp);base64,/u.test(res.value.dataUrl)
+                ? res.value.dataUrl : '';
+              themeArtCache.set(key, url || null);
+              const img = themeArtEls[key];
+              if (!disposed && url && img) {
+                img.src = url;
+                img.hidden = false;
+                img.classList?.add('wh-ds-art-ready');
+              }
+            }).catch(() => {
+              themeArtCache.set(key, null);
+            }).finally(() => {
+              themeArtPending.delete(key);
+            });
+          }
+        }
         function setActive(next) {
           const on = next === true;
           el.hidden = !on;
           if (active === on) {
-            if (on) schedulePaint();
+            if (on) { schedulePaint(); loadThemeArt(); }
             return;
           }
           active = on;
-          if (on) schedulePaint();
+          if (on) { schedulePaint(); loadThemeArt(); }
           else if (resizeTimer) {
             clearTimeout(resizeTimer);
             resizeTimer = null;
@@ -1972,6 +1995,7 @@ window.__ModuleLoader__.load({
           if (disposed) return;
           disposed = true;
           active = false;
+          themeArtPending.clear();
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = null;
           try { resizeObserver?.disconnect?.(); } catch { /* ignore */ }
@@ -25006,36 +25030,41 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] .wh-ds-props,
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer,
       .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:none}
-      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap{position:absolute;right:clamp(22px,5.5cqi,76px);top:0;width:clamp(84px,10cqi,142px);transform-origin:50% 0;filter:drop-shadow(0 0 16px rgba(126,200,255,0.22));animation:wh-ds-sway 9s ease-in-out infinite}
-      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap svg{display:block;width:100%;height:auto;overflow:visible}
-      .wh-workspace[data-appearance="standard"] .wh-ds-orb-unit{position:absolute;left:clamp(14px,3.2cqi,52px);top:26%;width:clamp(112px,14cqi,196px);filter:drop-shadow(0 0 22px rgba(56,189,248,0.2));animation:wh-ds-float 11s ease-in-out infinite}
-      .wh-workspace[data-appearance="standard"] .wh-ds-orb-unit svg{display:block;width:100%;height:auto;overflow:visible}
-      .wh-workspace[data-appearance="standard"] .wh-ds-orb-aura{animation:wh-ds-breathe 6.5s ease-in-out infinite;transform-origin:120px 206px;transform-box:view-box}
-      .wh-workspace[data-appearance="standard"] .wh-ds-orb-ring{animation:wh-ds-spin 28s linear infinite;transform-origin:120px 206px;transform-box:view-box}
-      .wh-workspace[data-appearance="standard"] .wh-ds-bl-group{position:absolute;left:clamp(10px,2.6cqi,46px);bottom:clamp(8px,2cqi,30px);width:clamp(122px,16cqi,210px);filter:drop-shadow(0 0 18px rgba(232,213,168,0.16))}
-      .wh-workspace[data-appearance="standard"] .wh-ds-bl-group svg{display:block;width:100%;height:auto;overflow:visible}
-      .wh-workspace[data-appearance="standard"] .wh-ds-lantern-glow{animation:wh-ds-breathe 7s ease-in-out infinite;transform-origin:110px 146px;transform-box:view-box}
-      .wh-workspace[data-appearance="standard"] .wh-ds-sonar{animation:wh-ds-sonar 6s ease-out infinite;transform-origin:110px 146px;transform-box:view-box}
-      .wh-workspace[data-appearance="standard"] .wh-ds-sonar-2{animation-delay:2s}
-      .wh-workspace[data-appearance="standard"] .wh-ds-sonar-3{animation-delay:4s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-stage img[hidden]{display:none!important}
+      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern,.wh-ds-hero-art){opacity:0;transition:opacity .28s ease}
+      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern,.wh-ds-hero-art).wh-ds-art-ready{opacity:1}
+      .wh-workspace[data-appearance="standard"] .wh-ds-ribbon-wrap{position:absolute;left:1.2cqw;top:1.4cqh;pointer-events:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-ribbon{height:min(19cqh,13.5cqw);width:auto;display:block;filter:drop-shadow(0 0 8px rgba(77,107,254,0.28))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap{position:absolute;right:1.8cqw;top:1.2cqh;display:flex;flex-direction:column;align-items:center;transform-origin:50% 0;pointer-events:none;filter:drop-shadow(0 0 16px rgba(126,200,255,0.22));animation:wh-ds-pendant-sway 6.8s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-pendant-cord{width:1.5px;height:clamp(18px,4.2cqh,54px);border-radius:999px;background:linear-gradient(180deg,rgba(232,213,168,0.12),rgba(232,213,168,0.88))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-pendant{height:min(23cqh,15.8cqw);width:auto;display:block}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hg-unit{position:absolute;left:12.8cqw;top:52cqh;width:min(21cqh,14.5cqw);height:min(21cqh,14.5cqw);transform:translate(-50%,-50%);pointer-events:none;display:flex;align-items:center;justify-content:center}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hg-thread{position:absolute;left:50%;top:-34%;width:1px;height:36%;transform:translateX(-50%);background:linear-gradient(180deg,rgba(232,213,168,0),rgba(232,213,168,0.78))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hg-anchor-star{position:absolute;left:50%;top:-38%;width:15%;height:auto;transform:translate(-50%,-50%);overflow:visible;filter:drop-shadow(0 0 6px rgba(232,213,168,0.65))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hg-glow{position:absolute;inset:-32%;border-radius:50%;background:radial-gradient(circle,rgba(77,107,254,0.38),rgba(56,189,248,0.16) 46%,rgba(56,189,248,0) 72%);animation:wh-ds-breathe 6.5s ease-in-out infinite;pointer-events:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hg-ring{position:absolute;inset:-4%;width:108%;height:108%;overflow:visible;animation:wh-ds-spin 28s linear infinite;transform-origin:60px 60px;transform-box:view-box}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hourglass{position:relative;z-index:1;height:82%;width:auto;display:block;filter:drop-shadow(0 0 14px rgba(77,107,254,0.34));animation:wh-ds-hg-float 8.6s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-bl-group{position:absolute;left:1.5cqw;bottom:1.8cqh;display:flex;align-items:flex-end;gap:0.85cqw;pointer-events:none;filter:drop-shadow(0 0 18px rgba(232,213,168,0.14))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-whale{height:min(18.2cqh,12.0cqw);width:auto;display:block;transform-origin:50% 100%;animation:wh-ds-whale-breathe 6.8s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-lantern-wrap{position:relative;display:flex;align-items:flex-end;justify-content:center;flex:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-lantern-glow{position:absolute;left:50%;top:48%;width:190%;aspect-ratio:1/1;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(circle,rgba(232,213,168,0.42),rgba(126,200,255,0.16) 46%,rgba(126,200,255,0) 70%);animation:wh-ds-breathe 7s ease-in-out infinite;pointer-events:none;z-index:0}
+      .wh-workspace[data-appearance="standard"] .wh-ds-lantern{position:relative;z-index:1;height:min(14.2cqh,9.4cqw);width:auto;display:block;filter:drop-shadow(0 0 12px rgba(126,200,255,0.34))}
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden}
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh{position:absolute;width:clamp(24px,3.2cqi,52px);height:clamp(24px,3.2cqi,52px);border-radius:50%;background:radial-gradient(circle at 42% 38%,rgba(126,200,255,0.28),rgba(77,107,254,0.08) 55%,transparent 72%);filter:blur(1px);animation:wh-ds-drift 18s ease-in-out infinite}
       .wh-workspace[data-appearance="standard"] .wh-ds-meteor{position:absolute;right:12%;top:10%;width:150px;height:1px;z-index:4;background:linear-gradient(90deg,rgba(126,200,255,0),rgba(232,213,168,0.9));transform:rotate(-32deg);opacity:0;filter:drop-shadow(0 0 6px rgba(126,200,255,0.8));animation:wh-ds-meteor 13s linear infinite;animation-delay:4s}
-      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{position:absolute;right:clamp(6px,2.6cqi,36px);bottom:0;width:clamp(300px,33cqi,470px);aspect-ratio:714 / 828;z-index:5;display:none;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .45s ease,visibility .45s}
-      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit :is(.wh-ds-halo-back,.wh-ds-halo-front){position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-      .wh-workspace[data-appearance="standard"] .wh-ds-halo-back{z-index:0}
-      .wh-workspace[data-appearance="standard"] .wh-ds-halo-front{z-index:2}
-      .wh-workspace[data-appearance="standard"] .wh-ds-astro-ring{transform-origin:402px 444px;transform-box:view-box;animation:wh-ds-spin 140s linear infinite}
-      .wh-workspace[data-appearance="standard"] .wh-ds-hero-mascot{position:absolute;left:50%;bottom:8%;z-index:1;width:62%;transform:translateX(-50%);display:flex;justify-content:center;align-items:flex-end;filter:drop-shadow(0 0 30px rgba(56,189,248,0.32)) drop-shadow(0 14px 24px rgba(2,8,20,0.6))}
-      .wh-workspace[data-appearance="standard"] .wh-ds-hero-mascot .wh-portrait{width:100%;height:auto;max-width:none;display:block;margin:0;filter:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{position:absolute;right:-0.6cqw;bottom:0;height:min(66cqh,44cqw);aspect-ratio:714 / 828;width:auto;z-index:3;overflow:visible;transform-origin:60% 90%;pointer-events:none;display:none;opacity:0;visibility:hidden;transition:opacity .45s ease,visibility .45s;animation:wh-ds-hero-float 6.8s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit :is(.wh-ds-halo-back,.wh-ds-halo-front){position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-back{z-index:1}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-art{position:absolute;inset:0;z-index:2;width:100%;height:100%;object-fit:contain;object-position:bottom center;display:block;pointer-events:none;filter:saturate(1.04) contrast(1.03) drop-shadow(0 0 12px rgba(100,200,255,0.24))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-front{z-index:3}
+      .wh-workspace[data-appearance="standard"] .wh-ds-astro-ring{transform-origin:380px 285px;transform-box:view-box;animation:wh-ds-spin 140s linear infinite}
       .wh-workspace[data-appearance="standard"] .wh-ds-frame-svg{position:absolute;inset:0;width:100%;height:100%;z-index:6;pointer-events:none;overflow:visible}
-      .wh-workspace[data-appearance="standard"]:has(.wh-welcome) .wh-ds-hero-unit{opacity:0!important;visibility:hidden!important}
       @container (min-width:960px){
         .wh-workspace[data-appearance="standard"] .wh-ds-props,
         .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{display:block}
         .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:block}
       }
-      @container (min-width:1020px){
+      @container (min-width:980px){
         .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{display:block;opacity:1;visibility:visible}
       }
       .wh-workspace[data-appearance="standard"] .wh-top{background:rgba(8,19,38,0.72);border-bottom:1px solid rgba(126,200,255,0.12);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
@@ -25077,10 +25106,11 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] .wh-appearance-note{color:#9bb4d4}
       @keyframes wh-ds-spin{to{transform:rotate(360deg)}}
       @keyframes wh-ds-spin-rev{to{transform:rotate(-360deg)}}
-      @keyframes wh-ds-sway{0%,100%{transform:rotate(-3.5deg)}50%{transform:rotate(3.5deg)}}
-      @keyframes wh-ds-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-14px)}}
+      @keyframes wh-ds-pendant-sway{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(3deg)}}
+      @keyframes wh-ds-hg-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+      @keyframes wh-ds-whale-breathe{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-2px) scale(1.015)}}
+      @keyframes wh-ds-hero-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
       @keyframes wh-ds-breathe{0%,100%{opacity:.72;transform:scale(.96)}50%{opacity:1;transform:scale(1.05)}}
-      @keyframes wh-ds-sonar{0%{opacity:.55;transform:scale(.62)}100%{opacity:0;transform:scale(1.28)}}
       @keyframes wh-ds-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(18px,-22px,0)}}
       @keyframes wh-ds-meteor{0%,82%,100%{opacity:0;transform:translate3d(0,0,0) rotate(-32deg)}84%{opacity:.9}90%{opacity:0;transform:translate3d(-220px,150px,0) rotate(-32deg)}}
       @keyframes wh-ds-twinkle{0%,100%{opacity:.55}50%{opacity:1}}
