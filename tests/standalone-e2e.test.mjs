@@ -1293,14 +1293,15 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
   assertClean(handle, 'QQ 网关入口');
 });
 
-test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画布、无 chibi hero、5 张软化道具加载、简约切换/刷新零切图请求、系统设置同步', async (t) => {
+test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画布、canon hero 可见、6 张切图加载（opacity 0.9）、简约切换/刷新零切图请求、系统设置同步', async (t) => {
   const handle = await openStandalone(t);
   if (!handle) return;
   const { page, fixture, rpcRequests } = handle;
   await unlockAndWait(page, fixture.token);
 
-  // 5 张软化道具切图：选择器与期望 PNG 原始尺寸一一对应，验证 key → 素材映射不串位（chibi hero 已移除）。
+  // 6 张深海星图切图（canon 成人 hero + 5 件软化道具）：选择器与期望 PNG 原始尺寸一一对应，验证 key → 素材映射不串位。
   const THEME_ART = [
+    ['hero', '.wh-ds-hero-art', 714, 828],
     ['ribbon', '.wh-ds-ribbon', 363, 340],
     ['pendant', '.wh-ds-pendant', 304, 360],
     ['hourglass', '.wh-ds-hourglass', 220, 320],
@@ -1312,8 +1313,6 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
     && typeof entry.payload?.path === 'string' && entry.payload.path.startsWith('/live-assets/whale-theme-'));
   const liveAssetCalls = () => rpcRequests.filter((entry) => entry.endpoint === 'consoleImage'
     && typeof entry.payload?.path === 'string' && entry.payload.path.startsWith('/live-assets/'));
-  const heroImageCalls = () => rpcRequests.filter((entry) => entry.endpoint === 'consoleImage'
-    && typeof entry.payload?.path === 'string' && entry.payload.path.includes('whale-theme-hero'));
   const themeArtState = () => page.evaluate((selectors) => selectors.map((selector) => {
     const img = document.querySelector(selector);
     if (!img) return { selector, missing: true };
@@ -1326,13 +1325,17 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
       hasSrcAttr: img.hasAttribute('src'),
       hidden: img.hidden,
       ready: img.classList.contains('wh-ds-art-ready'),
+      opacity: getComputedStyle(img).opacity,
     };
   }), THEME_ART.map(([, selector]) => selector));
   const waitThemeArtLoaded = async (label) => {
     await page.waitForFunction((selectors) => selectors.every((selector) => {
       const img = document.querySelector(selector);
-      return !!img && img.complete && img.naturalWidth > 0 && img.src.startsWith('data:image/png;base64,');
-    }), THEME_ART.map(([, selector]) => selector), { timeout: 8000 });
+      return !!img && img.complete && img.naturalWidth > 0 && !img.hidden
+        && img.classList.contains('wh-ds-art-ready')
+        && img.src.startsWith('data:image/png;base64,')
+        && getComputedStyle(img).opacity === '0.9';
+    }), THEME_ART.map(([, selector]) => selector), { timeout: 10000 });
     const states = await themeArtState();
     THEME_ART.forEach(([, selector, width, height], index) => {
       const state = states[index];
@@ -1344,7 +1347,27 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
       assert.equal(state.dataPng, true, label + '：' + selector + ' src 必须是 data:image/png;base64,');
       assert.equal(state.hidden, false, label + '：' + selector + ' 加载后必须取消 hidden');
       assert.equal(state.ready, true, label + '：' + selector + ' 加载后必须带 wh-ds-art-ready');
+      assert.equal(state.opacity, '0.9', label + '：' + selector + ' 计算 opacity 必须为 0.9');
     });
+  };
+  const assertHeroVisible = async (label, requireChatWelcome = false) => {
+    if (requireChatWelcome) await page.locator('.wh-welcome').first().waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const hero = document.querySelector('.wh-ds-hero-unit');
+      if (!hero) return false;
+      const style = getComputedStyle(hero);
+      return style.opacity === '1' && style.visibility === 'visible' && style.display !== 'none';
+    }, null, { timeout: 6000 });
+    const heroState = await page.evaluate(() => {
+      const unit = document.querySelector('.wh-ds-hero-unit');
+      const style = getComputedStyle(unit);
+      return { count: document.querySelectorAll('.wh-ds-hero-unit').length, opacity: style.opacity, visibility: style.visibility, display: style.display, hasArt: !!unit.querySelector('.wh-ds-hero-art') };
+    });
+    assert.equal(heroState.count, 1, label + '：canon hero 单元数量应为 1');
+    assert.equal(heroState.opacity, '1', label + '：hero 单元 opacity 必须为 1');
+    assert.equal(heroState.visibility, 'visible', label + '：hero 单元 visibility 必须为 visible');
+    assert.notEqual(heroState.display, 'none', label + '：hero 单元 display 不得为 none');
+    assert.equal(heroState.hasArt, true, label + '：hero 单元内必须包含 .wh-ds-hero-art');
   };
 
   // 1) 初始标准模式：data-appearance="standard"、星图舞台可见、canvas 已绘制、右上角胶囊显示标准模式。
@@ -1369,17 +1392,14 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   assert.equal((await toggle.innerText()).trim(), '✦ 标准模式');
   assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
 
-  // 2) chibi hero 已移除（无 .wh-ds-hero-unit 残留、不发 hero 切图请求、无空挂光晕），
-  //    且 5 张软化道具全部经 consoleImage 以 data:image/png;base64 载入并显示。
-  await page.locator('.wh-welcome').first().waitFor({ state: 'visible' });
-  assert.equal(await page.locator('.wh-ds-hero-unit').count(), 0, 'chibi hero 移除后 .wh-ds-hero-unit 数量必须为 0');
-  assert.equal(await page.locator('.wh-ds-hero-art').count(), 0, 'chibi hero 切图占位 .wh-ds-hero-art 数量必须为 0');
+  // 2) Chat 欢迎区可见时 canon hero 单元可见（opacity=1、visibility=visible、display≠none），
+  //    且 6 张切图全部经 consoleImage 以 data:image/png;base64 载入、取消 hidden 并达到 opacity 0.9。
+  await assertHeroVisible('初始标准模式 Chat 欢迎区', true);
   await waitThemeArtLoaded('初始标准模式');
-  await waitFor(() => themeImageCalls().length >= 5, { message: '初始标准模式未发出 5 次 whale-theme consoleImage 请求' });
+  await waitFor(() => themeImageCalls().length >= 6, { message: '初始标准模式未发出 6 次 whale-theme consoleImage 请求' });
   assert.deepEqual(themeImageCalls().map((entry) => entry.payload.path).sort(), themeArtPaths);
-  assert.equal(themeImageCalls().length, 5, '每张切图在初始标准模式只应请求一次');
-  assert.equal(liveAssetCalls().length, 5, '初始标准模式 /live-assets/ 请求总数必须为 5');
-  assert.equal(heroImageCalls().length, 0, '初始标准模式不得请求 whale-theme-hero.png');
+  assert.equal(themeImageCalls().length, 6, '6 张切图在初始标准模式各只应请求一次');
+  assert.equal(liveAssetCalls().length, 6, '初始标准模式 /live-assets/ 请求总数必须为 6');
 
   // 3) 点击右上角胶囊立即切到 minimal：data-appearance、舞台隐藏、POST 持久化、不新增切图请求。
   await toggle.click();
@@ -1394,9 +1414,8 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   assert.deepEqual(appearancePosts()[0].body, { mode: 'minimal' });
   assert.equal(fixture.cfg.ui.appearanceMode, 'minimal');
   assert.equal(fixture.services.ui.appearanceMode, 'minimal');
-  assert.equal(themeImageCalls().length, 5, '切换到 minimal 不应新增 whale-theme 切图请求');
-  assert.equal(liveAssetCalls().length, 5, '切换到 minimal 不应新增 /live-assets/ 请求');
-  assert.equal(await page.locator('.wh-ds-hero-unit').count(), 0, '切换到 minimal 后 .wh-ds-hero-unit 数量仍为 0');
+  assert.equal(themeImageCalls().length, 6, '切换到 minimal 不应新增 whale-theme 切图请求');
+  assert.equal(liveAssetCalls().length, 6, '切换到 minimal 不应新增 /live-assets/ 请求');
 
   // 4) 刷新页面后从 /api/standalone/info 恢复 minimal，且简约模式下 0 次 /live-assets/ consoleImage 调用。
   const callsBeforeReload = themeImageCalls().length;
@@ -1415,11 +1434,9 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   await sleep(800);
   assert.equal(themeImageCalls().length, callsBeforeReload, '简约模式刷新后不得发出 whale-theme consoleImage 请求');
   assert.equal(liveAssetCalls().length, callsBeforeReload, '简约模式刷新后新增 /live-assets/ 请求必须为 0');
-  assert.equal(callsBeforeReload, 5, '刷新前 /live-assets/ 请求累计应为 5');
-  assert.equal(heroImageCalls().length, 0, '简约模式刷新后不得请求 whale-theme-hero.png');
-  assert.equal(await page.locator('.wh-ds-hero-unit').count(), 0, '简约模式刷新后 .wh-ds-hero-unit 数量仍为 0');
+  assert.equal(callsBeforeReload, 6, '刷新前 /live-assets/ 请求累计应为 6');
   const minimalArt = await themeArtState();
-  assert.equal(minimalArt.length, 5);
+  assert.equal(minimalArt.length, 6);
   for (const state of minimalArt) {
     assert.equal(state.missing, undefined, '简约模式 DOM 应保留切图占位：' + state.selector);
     assert.equal(state.hasSrcAttr, false, '简约模式切图不得设置 src：' + state.selector);
@@ -1427,7 +1444,7 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   }
 
   // 5) 系统设置「外观与主题」：minimal 选中；点击 standard 立即切回并同步胶囊与舞台，
-  //    5 张软化道具重新经 consoleImage 载入并全部干净加载（累计 10 次），无 hero 单元与 hero 请求。
+  //    6 张切图（含 canon hero）重新经 consoleImage 载入并全部干净加载（累计 12 次）。
   await openSection(page, '系统设置');
   const panel = page.locator('.wh-personal-stage .wh-appearance-panel');
   await panel.waitFor({ state: 'visible' });
@@ -1456,13 +1473,12 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
     const el = document.querySelector('.wh-appearance-toggle');
     return !!el && (el.textContent || '').trim() === '✦ 标准模式' && el.getAttribute('aria-pressed') === 'true';
   });
+  await assertHeroVisible('切回标准模式', false);
   await waitThemeArtLoaded('切回标准模式');
-  await waitFor(() => themeImageCalls().length >= 10, { message: '切回 standard 未重新请求 5 张 whale-theme 切图' });
-  assert.deepEqual(themeImageCalls().slice(-5).map((entry) => entry.payload.path).sort(), themeArtPaths);
-  assert.equal(themeImageCalls().length, 10, '切回 standard 后累计 10 次 whale-theme 请求（每批 5 张各一次）');
-  assert.equal(liveAssetCalls().length, 10, '切回 standard 后 /live-assets/ 累计请求必须为 10');
-  assert.equal(heroImageCalls().length, 0, '全程不得请求 whale-theme-hero.png');
-  assert.equal(await page.locator('.wh-ds-hero-unit').count(), 0, '切回标准模式后 .wh-ds-hero-unit 数量仍为 0');
+  await waitFor(() => themeImageCalls().length >= 12, { message: '切回 standard 未重新请求 6 张 whale-theme 切图' });
+  assert.deepEqual(themeImageCalls().slice(-6).map((entry) => entry.payload.path).sort(), themeArtPaths);
+  assert.equal(themeImageCalls().length, 12, '切回 standard 后累计 12 次 whale-theme 请求（每批 6 张各一次）');
+  assert.equal(liveAssetCalls().length, 12, '切回 standard 后 /live-assets/ 累计请求必须为 12');
 
   // 6) 全程零报错、外部请求 0、存储/Cookie 全空。
   const storage = await page.evaluate(() => ({

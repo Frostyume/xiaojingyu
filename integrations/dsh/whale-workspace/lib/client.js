@@ -1476,8 +1476,8 @@ window.__ModuleLoader__.load({
         el.setAttribute('aria-hidden', 'true');
         el.hidden = true;
         let active = false, disposed = false, resizeTimer = null, resizeObserver = null, winResize = null;
-        // /live-assets/whale-theme-hero.png is intentionally reserved in transport/policy for a future adult-proportioned silhouette.
         const THEME_ART_PATHS = {
+          hero: '/live-assets/whale-theme-hero.png',
           ribbon: '/live-assets/whale-theme-ribbon.png',
           pendant: '/live-assets/whale-theme-pendant.png',
           hourglass: '/live-assets/whale-theme-hourglass.png',
@@ -1645,6 +1645,62 @@ window.__ModuleLoader__.load({
         }
         const meteor = mk('div', 'wh-ds-meteor');
         el.append(bokeh, meteor);
+
+        const hero = mk('div', 'wh-ds-hero-unit');
+        const haloBack = svgEl('svg', { class: 'wh-ds-halo-back', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
+        const hdefs = svgEl('defs');
+        const auraGrad = svgEl('radialGradient', { id: 'wh-ds-mp-hero-aura', cx: '50%', cy: '50%', r: '50%' });
+        auraGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#a4d3f2', 'stop-opacity': 0.22 }), svgEl('stop', { offset: '42%', 'stop-color': '#7d93dc', 'stop-opacity': 0.12 }), svgEl('stop', { offset: '100%', 'stop-color': '#7d93dc', 'stop-opacity': 0 }));
+        const orbitBackGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-back', x1: '0', y1: '0', x2: '1', y2: '0' });
+        orbitBackGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#a4d3f2' }), svgEl('stop', { offset: '52%', 'stop-color': '#7d93dc' }), svgEl('stop', { offset: '100%', 'stop-color': '#e4cf96' }));
+        hdefs.append(auraGrad, orbitBackGrad);
+        haloBack.append(hdefs);
+        const haloCx = 338, haloCy = 236;
+        haloBack.append(svgEl('circle', { cx: haloCx, cy: haloCy, r: 286, fill: 'url(#wh-ds-mp-hero-aura)' }));
+        const astro = svgEl('g', { class: 'wh-ds-astro-ring' });
+        astro.append(
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 212, fill: 'none', stroke: 'rgba(164,211,242,0.28)', 'stroke-width': 1.3 }),
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 202, fill: 'none', stroke: 'rgba(228,207,150,0.24)', 'stroke-width': 1, 'stroke-dasharray': '2 7' }),
+          svgEl('circle', { cx: haloCx, cy: haloCy, r: 154, fill: 'none', stroke: 'rgba(125,147,220,0.26)', 'stroke-width': 1 }),
+          svgEl('rect', { x: haloCx - 112, y: haloCy - 112, width: 224, height: 224, fill: 'none', stroke: 'rgba(164,211,242,0.18)', 'stroke-width': 1, transform: `rotate(45 ${haloCx} ${haloCy})` }),
+          svgEl('rect', { x: haloCx - 142, y: haloCy - 142, width: 284, height: 284, fill: 'none', stroke: 'rgba(228,207,150,0.16)', 'stroke-width': 1, transform: `rotate(22.5 ${haloCx} ${haloCy})` }),
+        );
+        for (let i = 0; i < 72; i++) {
+          const a = (i * 5 - 90) * Math.PI / 180, major = i % 6 === 0;
+          const r1 = 212, r2 = 212 + (major ? 14 : 7);
+          astro.append(svgEl('line', {
+            x1: (haloCx + Math.cos(a) * r1).toFixed(1), y1: (haloCy + Math.sin(a) * r1).toFixed(1),
+            x2: (haloCx + Math.cos(a) * r2).toFixed(1), y2: (haloCy + Math.sin(a) * r2).toFixed(1),
+            stroke: major ? '#e4cf96' : 'rgba(164,211,242,0.38)', 'stroke-width': major ? 1.5 : 0.8,
+          }));
+        }
+        for (const a of [-Math.PI / 2, 0, Math.PI / 2, Math.PI]) {
+          astro.append(svgEl('path', { d: star4Path(haloCx + Math.cos(a) * 176, haloCy + Math.sin(a) * 176, 8.5, 2), fill: 'rgba(228,207,150,0.75)' }));
+        }
+        haloBack.append(astro);
+        const orbitCx = 342, orbitCy = 468, orbitRx = 264, orbitRy = 94;
+        const backOrbit = svgEl('g', { transform: `rotate(-21 ${orbitCx} ${orbitCy})` });
+        backOrbit.append(svgEl('path', { d: `M ${orbitCx - orbitRx} ${orbitCy} A ${orbitRx} ${orbitRy} 0 0 1 ${orbitCx + orbitRx} ${orbitCy}`, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-back)', 'stroke-width': 2.8, 'stroke-linecap': 'round', opacity: 0.68 }));
+        haloBack.append(backOrbit);
+        const heroArt = themeArtImg('hero', 'wh-ds-hero-art');
+        const haloFront = svgEl('svg', { class: 'wh-ds-halo-front', viewBox: '0 0 714 828', 'aria-hidden': 'true' });
+        const fdefs = svgEl('defs');
+        const orbitFrontGrad = svgEl('linearGradient', { id: 'wh-ds-mp-hero-orbit-front', x1: '0', y1: '0', x2: '1', y2: '0' });
+        orbitFrontGrad.append(svgEl('stop', { offset: '0%', 'stop-color': '#a4d3f2' }), svgEl('stop', { offset: '52%', 'stop-color': '#7d93dc' }), svgEl('stop', { offset: '100%', 'stop-color': '#e4cf96' }));
+        fdefs.append(orbitFrontGrad);
+        haloFront.append(fdefs);
+        const frontGroup = svgEl('g', { transform: `rotate(-21 ${orbitCx} ${orbitCy})` });
+        const frontPath = `M ${orbitCx - orbitRx} ${orbitCy} A ${orbitRx} ${orbitRy} 0 0 0 ${orbitCx + orbitRx} ${orbitCy}`;
+        frontGroup.append(svgEl('path', { d: frontPath, fill: 'none', stroke: 'url(#wh-ds-mp-hero-orbit-front)', 'stroke-width': 3.2, 'stroke-linecap': 'round', filter: 'url(#wh-ds-mp-glow)' }));
+        for (const [begin, size, fill] of [['0s', 6.5, '#e4cf96'], ['-6s', 4.8, '#a4d3f2']]) {
+          const starGroup = svgEl('g');
+          starGroup.append(svgEl('path', { d: star4Path(0, 0, size, size * 0.22), fill, opacity: 0.92 }));
+          starGroup.append(svgEl('animateMotion', { dur: '12s', repeatCount: 'indefinite', begin, path: frontPath }));
+          frontGroup.append(starGroup);
+        }
+        haloFront.append(frontGroup);
+        hero.append(haloBack, heroArt, haloFront);
+        el.append(hero);
 
         const frame = svgEl('svg', { class: 'wh-ds-frame-svg', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
         frame.append(
@@ -24975,8 +25031,8 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer,
       .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:none}
       .wh-workspace[data-appearance="standard"] .wh-ds-stage img[hidden]{display:none!important}
-      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern){opacity:0;transition:opacity .28s ease}
-      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern).wh-ds-art-ready{opacity:.9}
+      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern,.wh-ds-hero-art){opacity:0;transition:opacity .28s ease}
+      .wh-workspace[data-appearance="standard"] :is(.wh-ds-ribbon,.wh-ds-pendant,.wh-ds-hourglass,.wh-ds-whale,.wh-ds-lantern,.wh-ds-hero-art).wh-ds-art-ready{opacity:.9}
       .wh-workspace[data-appearance="standard"] .wh-ds-ribbon-wrap{position:absolute;left:1.2cqw;top:1.4cqh;pointer-events:none}
       .wh-workspace[data-appearance="standard"] .wh-ds-ribbon{height:min(19cqh,13.5cqw);width:auto;display:block;filter:drop-shadow(0 0 8px rgba(125,147,220,0.22))}
       .wh-workspace[data-appearance="standard"] .wh-ds-pendant-wrap{position:absolute;right:1.8cqw;top:1.2cqh;display:flex;flex-direction:column;align-items:center;transform-origin:50% 0;pointer-events:none;filter:drop-shadow(0 0 16px rgba(164,211,242,0.16));animation:wh-ds-pendant-sway 6.8s ease-in-out infinite}
@@ -24996,12 +25052,19 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden}
       .wh-workspace[data-appearance="standard"] .wh-ds-bokeh{position:absolute;width:clamp(24px,3.2cqi,52px);height:clamp(24px,3.2cqi,52px);border-radius:50%;background:radial-gradient(circle at 42% 38%,rgba(126,200,255,0.28),rgba(77,107,254,0.08) 55%,transparent 72%);filter:blur(1px);animation:wh-ds-drift 18s ease-in-out infinite}
       .wh-workspace[data-appearance="standard"] .wh-ds-meteor{position:absolute;right:12%;top:10%;width:150px;height:1px;z-index:4;background:linear-gradient(90deg,rgba(126,200,255,0),rgba(232,213,168,0.9));transform:rotate(-32deg);opacity:0;filter:drop-shadow(0 0 6px rgba(126,200,255,0.8));animation:wh-ds-meteor 13s linear infinite;animation-delay:4s}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{position:absolute;right:-0.4cqw;bottom:0;height:min(68cqh,45cqw);aspect-ratio:714 / 828;width:auto;z-index:3;overflow:visible;transform-origin:55% 90%;pointer-events:none;display:none;opacity:0;visibility:hidden;transition:opacity .45s ease,visibility .45s;animation:wh-ds-hero-float 6.8s ease-in-out infinite}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-unit :is(.wh-ds-halo-back,.wh-ds-halo-front){position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-back{z-index:1}
+      .wh-workspace[data-appearance="standard"] .wh-ds-hero-art{position:absolute;inset:0;z-index:2;width:100%;height:100%;object-fit:contain;object-position:bottom center;display:block;pointer-events:none;filter:saturate(0.96) contrast(0.99) drop-shadow(0 0 12px rgba(125,147,220,0.2))}
+      .wh-workspace[data-appearance="standard"] .wh-ds-halo-front{z-index:3}
+      .wh-workspace[data-appearance="standard"] .wh-ds-astro-ring{transform-origin:338px 236px;transform-box:view-box;animation:wh-ds-spin 140s linear infinite}
       .wh-workspace[data-appearance="standard"] .wh-ds-frame-svg{position:absolute;inset:0;width:100%;height:100%;z-index:6;pointer-events:none;overflow:visible}
       @container (min-width:960px){
         .wh-workspace[data-appearance="standard"] .wh-ds-props,
         .wh-workspace[data-appearance="standard"] .wh-ds-bokeh-layer{display:block}
         .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:block}
       }
+      @container (min-width:980px){.wh-workspace[data-appearance="standard"] .wh-ds-hero-unit{display:block;opacity:1;visibility:visible}}
       .wh-workspace[data-appearance="standard"] .wh-top{background:rgba(8,19,38,0.72);border-bottom:1px solid rgba(126,200,255,0.12);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
       .wh-workspace[data-appearance="standard"] .wh-top .wh-brand{color:#eaf2ff}
       .wh-workspace[data-appearance="standard"] .wh-top .wh-page-caption{color:#dbe9ff}
@@ -25048,6 +25111,7 @@ window.__ModuleLoader__.load({
       @keyframes wh-ds-pendant-sway{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(3deg)}}
       @keyframes wh-ds-hg-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
       @keyframes wh-ds-whale-breathe{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-2px) scale(1.015)}}
+      @keyframes wh-ds-hero-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
       @keyframes wh-ds-breathe{0%,100%{opacity:.72;transform:scale(.96)}50%{opacity:1;transform:scale(1.05)}}
       @keyframes wh-ds-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(18px,-22px,0)}}
       @keyframes wh-ds-meteor{0%,82%,100%{opacity:0;transform:translate3d(0,0,0) rotate(-32deg)}84%{opacity:.9}90%{opacity:0;transform:translate3d(-220px,150px,0) rotate(-32deg)}}
