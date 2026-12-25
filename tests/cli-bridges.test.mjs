@@ -14,6 +14,7 @@ import {
   resetCliBridgeCaches,
 } from '../runtime/kernel/cli-bridges.js';
 import { createFeishuAdapter, FEISHU_CODES } from '../channels/feishu/index.js';
+import { defaultLifeConfig, normalizeLifeConfig } from '../services/social/life/config.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -404,6 +405,48 @@ test('app/whale.js: ghCliAuthEnabled is hoisted as function declaration (no cons
   const whaleSrc = fs.readFileSync(path.join(REPO_ROOT, 'app', 'whale.js'), 'utf8');
   assert.match(whaleSrc, /\bfunction\s+ghCliAuthEnabled\s*\(/, 'ghCliAuthEnabled must be a hoisted function declaration');
   assert.doesNotMatch(whaleSrc, /\b(?:const|let)\s+ghCliAuthEnabled\b/, 'ghCliAuthEnabled must not use const/let (TDZ risk)');
+});
+
+test('life/config: githubCliAuth defaults false and is preserved when explicitly enabled', () => {
+  assert.equal(defaultLifeConfig().githubCliAuth, false);
+  assert.equal(normalizeLifeConfig({}).githubCliAuth, false);
+  assert.equal(normalizeLifeConfig({ githubCliAuth: true }).githubCliAuth, true);
+  assert.equal(normalizeLifeConfig({ githubCliAuth: 'true' }).githubCliAuth, false);
+});
+
+test('app/whale.js: loadConfig preserves channels/pkm/mailSend and defaults invalid channels to {}', () => {
+  const whaleSrc = fs.readFileSync(path.join(REPO_ROOT, 'app', 'whale.js'), 'utf8');
+  const loadConfigSrc = extractBalancedBlock(whaleSrc, 'function loadConfig()');
+  const tailLines = loadConfigSrc
+    .split(/\r?\n/)
+    .filter(line => /^\s*(?:cfg\.channels\s*=|if\s*\(file\.(?:pkm|mailSend)\b)/.test(line));
+  assert.equal(tailLines.length, 3, 'loadConfig must contain channels/pkm/mailSend assignments');
+
+  const runTail = file => {
+    const ctx = { file, cfg: {} };
+    vm.createContext(ctx);
+    vm.runInContext(tailLines.join('\n'), ctx);
+    return JSON.parse(JSON.stringify(ctx.cfg));
+  };
+
+  const kept = runTail({
+    channels: { feishu: { enabled: true, transport: 'lark-cli' } },
+    pkm: { enabled: true },
+    mailSend: { enabled: false },
+  });
+  assert.deepEqual(kept.channels, { feishu: { enabled: true, transport: 'lark-cli' } });
+  assert.deepEqual(kept.pkm, { enabled: true });
+  assert.deepEqual(kept.mailSend, { enabled: false });
+
+  const missing = runTail({});
+  assert.deepEqual(missing.channels, {});
+  assert.equal(Object.hasOwn(missing, 'pkm'), false);
+  assert.equal(Object.hasOwn(missing, 'mailSend'), false);
+
+  const nonObject = runTail({ channels: ['bad'], pkm: 'bad', mailSend: null });
+  assert.deepEqual(nonObject.channels, {});
+  assert.equal(Object.hasOwn(nonObject, 'pkm'), false);
+  assert.equal(Object.hasOwn(nonObject, 'mailSend'), false);
 });
 
 test('app/whale.js: calendar-ics.url validation and buildGithubToken fail-closed boundaries', t => {

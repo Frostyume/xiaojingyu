@@ -306,6 +306,7 @@ export function moduleIdForAdapter(adapterId) {
 export function defaultLifeConfig() {
   return {
     enabled: false,
+    githubCliAuth: false,
     digest: {
       enabled: false,
       morning: '08:00',
@@ -347,6 +348,7 @@ export function normalizeLifeConfig(raw) {
   }
   return {
     enabled: src.enabled === true,
+    githubCliAuth: src.githubCliAuth === true,
     digest: {
       enabled: asObject(src.digest).enabled === true,
       morning: hhmm(asObject(src.digest).morning, defaults.digest.morning),

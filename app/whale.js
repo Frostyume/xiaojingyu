@@ -1831,6 +1831,9 @@ function loadConfig() {
 
   // TTS 配置原本只在 MCP 子进程里读；桥接的实时页要显示声线传输方式，所以这里也带上。
   cfg.tts = file.tts && typeof file.tts === 'object' && !Array.isArray(file.tts) ? file.tts : {};
+  cfg.channels = file.channels && typeof file.channels === 'object' && !Array.isArray(file.channels) ? file.channels : {};
+  if (file.pkm && typeof file.pkm === 'object' && !Array.isArray(file.pkm)) cfg.pkm = file.pkm;
+  if (file.mailSend && typeof file.mailSend === 'object' && !Array.isArray(file.mailSend)) cfg.mailSend = file.mailSend;
 
   return cfg;
 }
