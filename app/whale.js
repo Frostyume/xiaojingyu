@@ -20530,7 +20530,7 @@ async function main() {
     return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
   }
 
-  const ghCliAuthEnabled = () => cfg.simulation?.lifeButler?.githubCliAuth === true;
+  function ghCliAuthEnabled() { return cfg.simulation?.lifeButler?.githubCliAuth === true; }
 
   function loadLifeGithubToken() {
     const token = loadLifeSecrets().githubToken;

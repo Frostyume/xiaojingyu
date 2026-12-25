@@ -400,13 +400,18 @@ function extractBalancedBlock(source, marker, openChar = '{', closeChar = '}') {
   throw new Error(`unbalanced block for ${marker}`);
 }
 
+test('app/whale.js: ghCliAuthEnabled is hoisted as function declaration (no const/let TDZ)', () => {
+  const whaleSrc = fs.readFileSync(path.join(REPO_ROOT, 'app', 'whale.js'), 'utf8');
+  assert.match(whaleSrc, /\bfunction\s+ghCliAuthEnabled\s*\(/, 'ghCliAuthEnabled must be a hoisted function declaration');
+  assert.doesNotMatch(whaleSrc, /\b(?:const|let)\s+ghCliAuthEnabled\b/, 'ghCliAuthEnabled must not use const/let (TDZ risk)');
+});
+
 test('app/whale.js: calendar-ics.url validation and buildGithubToken fail-closed boundaries', t => {
   const whaleSrc = fs.readFileSync(path.join(REPO_ROOT, 'app', 'whale.js'), 'utf8');
   const fieldsCode = extractBalancedBlock(whaleSrc, 'const LIFE_PANEL_FIELDS = Object.freeze(') + ');';
   const normalizeCode = extractBalancedBlock(whaleSrc, 'function normalizeLifePanelValues(input)');
   const buildTokenCode = extractBalancedBlock(whaleSrc, 'function buildGithubToken()');
-  const ghEnabledLine = whaleSrc.match(/const ghCliAuthEnabled\s*=[^\r\n;]+;/)?.[0];
-  assert.ok(ghEnabledLine, 'ghCliAuthEnabled declaration must exist');
+  const ghEnabledCode = extractBalancedBlock(whaleSrc, 'function ghCliAuthEnabled()');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-cli-bridge-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -426,7 +431,7 @@ test('app/whale.js: calendar-ics.url validation and buildGithubToken fail-closed
   };
   vm.createContext(ctx);
   vm.runInContext(
-    `${fieldsCode}\n${normalizeCode}\n${ghEnabledLine}\n${buildTokenCode}\nglobalThis.__exports = { normalizeLifePanelValues, buildGithubToken };`,
+    `${fieldsCode}\n${normalizeCode}\n${ghEnabledCode}\n${buildTokenCode}\nglobalThis.__exports = { normalizeLifePanelValues, buildGithubToken };`,
     ctx,
   );
   const { normalizeLifePanelValues, buildGithubToken } = ctx.__exports;
