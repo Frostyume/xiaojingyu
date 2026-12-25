@@ -1,6 +1,7 @@
 {
   "exact": [
     "/",
+    "/api/auth/change-password",
     "/api/authorize/read",
     "/api/blacklist",
     "/api/brief/proactive",
@@ -48,6 +49,8 @@
     "/api/library/images/update",
     "/api/live/snapshot",
     "/api/live/stream",
+    "/api/login",
+    "/api/logout",
     "/api/media/sanitize-image",
     "/api/memory/facts",
     "/api/memory/personal",
@@ -108,6 +111,7 @@
     "/api/services/snowluma/embed",
     "/api/services/snowluma/start",
     "/api/services/snowluma/stop",
+    "/api/services/snowluma/webui-token/clear",
     "/api/services/status",
     "/api/services/ui/appearance",
     "/api/session/reset",
@@ -229,12 +233,14 @@
     "/app/sw.js",
     "/apple-touch-icon.png",
     "/favicon.ico",
+    "/index.html",
     "/live",
     "/mobile",
     "/mobile/manifest.json",
     "/mobile/sw.js"
   ],
   "prefix": [
+    "/api/",
     "/api/images/",
     "/api/library/images/",
     "/api/library/stickers/",
@@ -245,6 +251,7 @@
     "/api/sticker-library/image/",
     "/api/stickers/",
     "/api/tokens/",
+    "/assets/",
     "/live-assets/"
   ]
 }

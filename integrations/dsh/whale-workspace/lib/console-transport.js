@@ -91,7 +91,7 @@ const post = new Set([
   '/api/simulation/initial-prompt', '/api/simulation/tool-log/clear', '/api/simulation/feedback-clear',
   '/api/simulation/memory-update', '/api/simulation/memory-remove', '/api/simulation/memory-clear',
   '/api/governance/memory/inspect-bundle', '/api/governance/audit/emergency-stop', '/api/governance/skills/dry-run',
-  '/api/services/snowluma/start', '/api/services/snowluma/stop', '/api/services/snowluma/config', '/api/services/snowluma/embed', '/api/services/llm/select', '/api/services/llm/save',
+  '/api/services/snowluma/start', '/api/services/snowluma/stop', '/api/services/snowluma/config', '/api/services/snowluma/embed', '/api/services/snowluma/webui-token/clear', '/api/services/llm/select', '/api/services/llm/save',
   '/api/services/ui/appearance',
   '/api/simulation/person-dossier',
 ]);

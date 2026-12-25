@@ -64,3 +64,51 @@ export function deleteProviderSecret(stateDir, id) {
   try { fs.chmodSync(secretsFile(stateDir), 0o600); } catch { /* Windows NTFS best effort */ }
   return true;
 }
+
+// ── SnowLuma WebUI 控制台令牌（独立 0600 文件，与模型 provider-secrets.json 隔离） ──
+const SNOWLUMA_SECRET_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+export function snowlumaWebuiSecretFile(stateDir) {
+  return path.join(stateDir, 'snowluma-webui-secret.json');
+}
+
+export function readSnowlumaWebuiSecret(stateDir) {
+  if (!stateDir || typeof stateDir !== 'string') return '';
+  try {
+    const raw = fs.readFileSync(snowlumaWebuiSecretFile(stateDir), 'utf8');
+    const parsed = JSON.parse(raw);
+    const password = parsed && typeof parsed.password === 'string' ? parsed.password : '';
+    if (!password || password.length > 256 || SNOWLUMA_SECRET_CONTROL_RE.test(password)) return '';
+    return password;
+  } catch {
+    return '';
+  }
+}
+
+export function hasSnowlumaWebuiSecret(stateDir) {
+  return Boolean(readSnowlumaWebuiSecret(stateDir));
+}
+
+export function writeSnowlumaWebuiSecret(stateDir, password) {
+  if (!stateDir || typeof stateDir !== 'string') throw Object.assign(new Error('状态目录无效'), { statusCode: 400 });
+  if (typeof password !== 'string' || !password || password.length > 256 || SNOWLUMA_SECRET_CONTROL_RE.test(password)) {
+    throw Object.assign(new Error('SnowLuma 令牌格式无效（不能为空、不能含控制字符，且不超过 256 字符）'), { statusCode: 400 });
+  }
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const file = snowlumaWebuiSecretFile(stateDir);
+  atomicWriteJson(file, { version: 1, updatedAt: Date.now(), password }, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows NTFS best effort */ }
+  return true;
+}
+
+export function deleteSnowlumaWebuiSecret(stateDir) {
+  if (!stateDir || typeof stateDir !== 'string') return false;
+  const file = snowlumaWebuiSecretFile(stateDir);
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}

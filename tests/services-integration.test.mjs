@@ -12,6 +12,11 @@ import {
   deleteProviderSecret,
   hasProviderSecret,
   secretsFile,
+  readSnowlumaWebuiSecret,
+  hasSnowlumaWebuiSecret,
+  writeSnowlumaWebuiSecret,
+  deleteSnowlumaWebuiSecret,
+  snowlumaWebuiSecretFile,
 } from '../console/standalone-secrets.js';
 import {
   createServicesRouteHandler,
@@ -1613,4 +1618,288 @@ test('routes-services: POST /api/services/snowluma/embed proxies loopback-only, 
   const badGw = await httpGet(deadPort, '/', { headers: { host: `127.0.0.1:${deadPort}` } });
   assert.equal(badGw.status, 502);
   assert.match(badGw.body, /SnowLuma 网关暂不可达/);
+});
+
+test('standalone-secrets: SnowLuma WebUI secret is isolated from provider-secrets and validates control chars', (t) => {
+  const dir = tempDir(t);
+  const phrase = ['snow', 'pass', 'with', 'spaces'].join(' ');
+  assert.equal(hasSnowlumaWebuiSecret(dir), false);
+  assert.equal(readSnowlumaWebuiSecret(dir), '');
+  assert.equal(deleteSnowlumaWebuiSecret(dir), false);
+
+  assert.throws(() => writeSnowlumaWebuiSecret(dir, ''), /格式无效/);
+  assert.throws(() => writeSnowlumaWebuiSecret(dir, 'line1\nline2'), /格式无效/);
+  assert.throws(() => writeSnowlumaWebuiSecret(dir, 'x'.repeat(257)), /格式无效/);
+
+  assert.equal(writeSnowlumaWebuiSecret(dir, phrase), true);
+  assert.equal(hasSnowlumaWebuiSecret(dir), true);
+  assert.equal(readSnowlumaWebuiSecret(dir), phrase);
+  assert.equal(fs.existsSync(snowlumaWebuiSecretFile(dir)), true);
+  assert.deepEqual(readProviderSecrets(dir), {}, '不得污染 provider-secrets.json');
+
+  assert.equal(deleteSnowlumaWebuiSecret(dir), true);
+  assert.equal(hasSnowlumaWebuiSecret(dir), false);
+  assert.equal(deleteSnowlumaWebuiSecret(dir), false);
+});
+
+test('routes-services: SnowLuma embed remembers token once, auto-relogins after restart, clears on 401/logout/manual clear, respects preferred port and triggers fast heal', async (t) => {
+  let activePass = ['fix', 'sl', 'pw', '1'].join('-');
+  const nextPass = ['fix', 'sl', 'pw', '2'].join('-');
+  const sessions = new Map();
+  let loginSeq = 0;
+  let loginCalls = 0;
+  let logoutCalls = 0;
+
+  const mockSnow = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const urlPath = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+      if (req.method === 'POST' && urlPath === '/api/login') {
+        loginCalls += 1;
+        const body = JSON.parse(bodyStr || '{}');
+        if (body.needsTotpFixture === true) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ success: false, needsTotp: true }));
+          return;
+        }
+        if (body.password !== activePass) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ success: false, message: 'bad' }));
+          return;
+        }
+        loginSeq += 1;
+        const sid = ['sess', 'tok', String(loginSeq)].join('_');
+        sessions.set(sid, true);
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'Set-Cookie': `snow_avatar=${sid}; Path=/avatar; HttpOnly; SameSite=Strict`,
+        });
+        res.end(JSON.stringify({ success: true, token: sid, mustChangePassword: false }));
+        return;
+      }
+      if (req.method === 'GET' && urlPath === '/api/status') {
+        const sid = String(req.headers['x-snowluma-token'] || '');
+        if (sessions.has(sid)) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } else {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+        }
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/auth/change-password') {
+        const body = JSON.parse(bodyStr || '{}');
+        if (body.oldPassword === activePass && typeof body.newPassword === 'string' && body.newPassword) {
+          activePass = body.newPassword;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ success: true }));
+        } else {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ success: false }));
+        }
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/logout') {
+        logoutCalls += 1;
+        const sid = String(req.headers['x-snowluma-token'] || '');
+        sessions.delete(sid);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true }));
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'",
+      });
+      res.end('<!doctype html><html><head><title>Snow</title></head><body>ok</body></html>');
+    });
+  });
+  await new Promise((resolve) => mockSnow.listen(0, '127.0.0.1', resolve));
+  const snowPort = mockSnow.address().port;
+  t.after(() => new Promise((resolve) => { mockSnow.closeAllConnections?.(); mockSnow.close(() => resolve()); }));
+
+  // 占住一个首选端口以验证 EADDRINUSE 自动回退到 0。
+  const occupier = net.createServer();
+  await new Promise((resolve) => occupier.listen(0, '127.0.0.1', resolve));
+  const occupiedPort = occupier.address().port;
+  t.after(() => new Promise((resolve) => occupier.close(() => resolve())));
+
+  // 模拟 OneBot HTTP 端口在线以验证 onSnowlumaHttpReachable。
+  const mockHttpApi = net.createServer();
+  await new Promise((resolve) => mockHttpApi.listen(0, '127.0.0.1', resolve));
+  const httpApiPort = mockHttpApi.address().port;
+  t.after(() => new Promise((resolve) => mockHttpApi.close(() => resolve())));
+
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  let connectedFlag = false;
+  let healTriggers = 0;
+  const cfg = {
+    snowluma: {
+      webuiUrl: `http://127.0.0.1:${snowPort}`,
+      httpUrl: `http://127.0.0.1:${httpApiPort}`,
+    },
+  };
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    getConsolePort: () => 43211,
+    embedProxyPreferredPort: occupiedPort,
+    snowlumaHealthSnapshot: () => ({ connected: connectedFlag }),
+    onSnowlumaHttpReachable: () => { healTriggers += 1; },
+    writeConfigFile: () => {},
+  });
+  t.after(() => handle.dispose());
+
+  const httpReq = (port, reqPath, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+
+  // 1) 首选端口被占时自动回退到空闲回环端口；初始 webuiTokenRemembered=false。
+  const embed1 = await callRoute(handle, 'POST', '/api/services/snowluma/embed', {});
+  assert.equal(embed1.status, 200);
+  assert.equal(embed1.body.webuiTokenRemembered, false);
+  const proxyPort = Number(new URL(embed1.body.embedUrl).port);
+  assert.ok(proxyPort > 0 && proxyPort !== occupiedPort);
+
+  // 未记住令牌时 GET / 不注入任何 localStorage 脚本。
+  const anonHtml = await httpReq(proxyPort, '/', { headers: { host: `127.0.0.1:${proxyPort}` } });
+  assert.equal(anonHtml.body.includes('snowluma_token'), false);
+
+  // 2) onSnowlumaHttpReachable 仅在 !connected && webuiReady && httpPort 可达时触发。
+  await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(healTriggers, 1);
+  connectedFlag = true;
+  await callRoute(handle, 'GET', '/api/services/status');
+  assert.equal(healTriggers, 1, '已连接时不得再触发快速自愈');
+  connectedFlag = false;
+
+  // 3) 2FA（totp 或 needsTotp）绝不持久化明文密码。
+  const totpBody = JSON.stringify({ password: activePass, totp: '123456' });
+  await httpReq(proxyPort, '/api/login', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(totpBody) },
+    body: totpBody,
+  });
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), false, '含 TOTP 登录不得保存明文密码');
+
+  const needsTotpBody = JSON.stringify({ password: activePass, needsTotpFixture: true });
+  await httpReq(proxyPort, '/api/login', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(needsTotpBody) },
+    body: needsTotpBody,
+  });
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), false, 'needsTotp 响应不得保存明文密码');
+
+  // 4) 常规登录成功 → 记住令牌，GET / 只注入临时会话 token（绝不注入明文密码）。
+  const loginBody = JSON.stringify({ password: activePass });
+  const loginRes = await httpReq(proxyPort, '/api/login', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(loginBody) },
+    body: loginBody,
+  });
+  assert.equal(loginRes.status, 200);
+  const loginJson = JSON.parse(loginRes.body);
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), true);
+  assert.equal(readSnowlumaWebuiSecret(stateDir), activePass);
+
+  const authedHtml = await httpReq(proxyPort, '/', { headers: { host: `127.0.0.1:${proxyPort}` } });
+  assert.equal(authedHtml.status, 200);
+  assert.ok(authedHtml.body.includes(`localStorage.setItem("snowluma_token",${JSON.stringify(loginJson.token)})`));
+  assert.equal(authedHtml.body.includes(activePass), false, 'HTML 严禁注入明文密码');
+  assert.equal(authedHtml.headers['cache-control'], 'no-store');
+  assert.ok(mergeHeaderList(authedHtml.headers['set-cookie']).some((c) => c.includes(`snow_avatar=${loginJson.token}`)));
+
+  // 5) 模拟 SnowLuma 重启清空内存会话 → 再次打开自动重新换取新会话并注入。
+  sessions.clear();
+  const prevLogins = loginCalls;
+  const reloginHtml = await httpReq(proxyPort, '/', { headers: { host: `127.0.0.1:${proxyPort}` } });
+  assert.equal(loginCalls, prevLogins + 1, '会话失效后应自动用已记住令牌重登一次');
+  assert.ok(reloginHtml.body.includes('sess_tok_'));
+  assert.equal(reloginHtml.body.includes(loginJson.token), false, '应注入新会话令牌而非旧令牌');
+
+  // 6) 在线修改密码 → 自动更新已记住令牌。
+  const chgBody = JSON.stringify({ oldPassword: activePass, newPassword: nextPass });
+  const chgRes = await httpReq(proxyPort, '/api/auth/change-password', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(chgBody) },
+    body: chgBody,
+  });
+  assert.equal(chgRes.status, 200);
+  assert.equal(readSnowlumaWebuiSecret(stateDir), nextPass);
+
+  // 7) 若外部改了密码且会话失效 → 最多尝试 1 次拿到 401 立即清除已记住令牌（不触发 5 次锁定）。
+  sessions.clear();
+  activePass = ['ext', 'changed', 'pw'].join('-');
+  const beforeFailCalls = loginCalls;
+  const failHtml = await httpReq(proxyPort, '/', { headers: { host: `127.0.0.1:${proxyPort}` } });
+  assert.equal(loginCalls, beforeFailCalls + 1, '401 后仅允许尝试 1 次');
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), false, '401 必须立即清除失效令牌');
+  assert.equal(failHtml.body.includes('snowluma_token'), false);
+
+  // 8) 重新登录记住新密码 → 手动调用 clear 端点同步清除文件并通知上游 /api/logout。
+  const reloginBody = JSON.stringify({ password: activePass });
+  await httpReq(proxyPort, '/api/login', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(reloginBody) },
+    body: reloginBody,
+  });
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), true);
+  const beforeLogout = logoutCalls;
+  const cleared = await callRoute(handle, 'POST', '/api/services/snowluma/webui-token/clear', {});
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.cleared, true);
+  assert.equal(cleared.body.webuiTokenRemembered, false);
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), false);
+  assert.equal(logoutCalls, beforeLogout + 1, '手动清除应同时注销上游会话');
+
+  // 9) 再次登录 → 在 SnowLuma 内点击退出（POST /api/logout）→ 同步清除已记住令牌。
+  await httpReq(proxyPort, '/api/login', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(reloginBody) },
+    body: reloginBody,
+  });
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), true);
+  await httpReq(proxyPort, '/api/logout', {
+    method: 'POST',
+    headers: { host: `127.0.0.1:${proxyPort}`, 'content-length': 0 },
+  });
+  assert.equal(hasSnowlumaWebuiSecret(stateDir), false, 'SnowLuma 退出登录应同步清除已记住令牌');
+
+  function mergeHeaderList(val) {
+    if (!val) return [];
+    return Array.isArray(val) ? val : [val];
+  }
+});
+
+test('routes-services: SnowLuma embed proxy binds preferred port when free', async (t) => {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const freePort = probe.address().port;
+  await new Promise((resolve) => probe.close(() => resolve()));
+
+  const root = tempDir(t);
+  const handle = createServicesRouteHandler({
+    getCfg: () => ({ snowluma: { webuiUrl: 'http://127.0.0.1:5099' } }),
+    getRoot: () => root,
+    getStateDir: () => path.join(root, 'state'),
+    embedProxyPreferredPort: freePort,
+    writeConfigFile: () => {},
+  });
+  t.after(() => handle.dispose());
+  const out = await callRoute(handle, 'POST', '/api/services/snowluma/embed', {});
+  assert.equal(out.status, 200);
+  assert.equal(out.body.embedUrl, `http://127.0.0.1:${freePort}/`);
 });

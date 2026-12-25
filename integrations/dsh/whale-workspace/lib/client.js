@@ -837,7 +837,7 @@ window.__ModuleLoader__.load({
           if (appearanceFlight === flight) appearanceFlight = null;
         });
       }
-      let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null, webuiUrl: '', webuiReady: false, hookAutoLoad: null, phase: '' };
+      let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null, webuiUrl: '', webuiReady: false, webuiTokenRemembered: false, hookAutoLoad: null, phase: '' };
       let snowlumaRuntimeFlight = null, snowlumaRuntimeLoaded = false;
       const servicesWatchers = new Set(), snowlumaWatchers = new Set(), standaloneAutoTried = new Set();
       const standaloneAutoCooldown = new Map(), taskRetryTimers = new Set(), memoryRetryTimers = new Set(), preferenceRetryTimers = new Set();
@@ -945,6 +945,7 @@ window.__ModuleLoader__.load({
           lastExitCode: Number.isInteger(value.lastExitCode) ? value.lastExitCode : null,
           webuiUrl: typeof value.webuiUrl === 'string' ? value.webuiUrl : '',
           webuiReady: value.webuiReady === true,
+          webuiTokenRemembered: typeof value.webuiTokenRemembered === 'boolean' ? value.webuiTokenRemembered : snowlumaRuntime.webuiTokenRemembered,
           hookAutoLoad: typeof value.hookAutoLoad === 'boolean' ? value.hookAutoLoad : null,
           phase: typeof value.phase === 'string' ? value.phase : '',
         };
@@ -1066,10 +1067,32 @@ window.__ModuleLoader__.load({
             setNote('当前为浏览器模式，请在本机打开 ' + targetUrl + '。');
           }
         });
+        const clearTokenBtn = button('清除已记住令牌', async () => {
+          if (clearTokenBtn.disabled || stopped || disposed) return;
+          if (!canUseConsole()) return;
+          clearTokenBtn.disabled = true;
+          try {
+            const res = await consoleCall({ method: 'POST', path: '/api/services/snowluma/webui-token/clear', body: {} });
+            if (stopped || disposed) return;
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) {
+              setNote('清除令牌失败：' + snowlumaErrorText(json.error || json.message || ('HTTP ' + (res?.status || 'err'))));
+              return;
+            }
+            rememberSnowlumaStatus({ ...snowlumaSnapshot(), webuiTokenRemembered: false });
+            await loadEmbed();
+            if (!stopped && !disposed) setNote('已清除记住的 SnowLuma 控制台令牌，重新输入一次后将再次记住。');
+          } catch (error) {
+            if (!stopped && !disposed) setNote('清除令牌失败：' + snowlumaErrorText(cxNotices[error?.code] || error?.message || '无法连接本机服务'));
+          } finally {
+            if (!stopped && !disposed) syncToolbar();
+          }
+        });
+        clearTokenBtn.hidden = snowlumaSnapshot().webuiTokenRemembered !== true;
         const backBtn = button('返回对话', () => {
           if (!stopped && !disposed) navigate('chat');
         });
-        actions.append(refreshBtn, powerBtn, popoutBtn, backBtn);
+        actions.append(refreshBtn, powerBtn, popoutBtn, clearTokenBtn, backBtn);
         toolbar.append(pill, actions);
         const toolNote = element('p', '', 'wh-snowluma-toolbar-note');
         toolNote.setAttribute('role', 'status');
@@ -1077,7 +1100,7 @@ window.__ModuleLoader__.load({
         const bodyHost = element('div', '', 'wh-snowluma-stage');
         panel.append(toolbar, toolNote, bodyHost);
 
-        let stopped = false, startedOnce = false, busy = false, seq = 0, flight = null;
+        let stopped = false, startedOnce = false, busy = false, seq = 0, flight = null, pollTimer = null;
         const setNote = text => {
           toolNote.textContent = text || '';
           toolNote.hidden = !text;
@@ -1091,6 +1114,8 @@ window.__ModuleLoader__.load({
           powerBtn.textContent = running ? '重启网关' : '启动网关';
           refreshBtn.disabled = busy;
           powerBtn.disabled = busy;
+          clearTokenBtn.hidden = snow.webuiTokenRemembered !== true;
+          clearTokenBtn.disabled = busy;
         };
         const showPlaceholder = (heading, detail, { error = false, showRetry = false, showStart = false } = {}) => {
           bodyHost.replaceChildren();
@@ -1194,6 +1219,9 @@ window.__ModuleLoader__.load({
             const embedRes = await consoleCall({ method: 'POST', path: '/api/services/snowluma/embed', body: { url: targetUrl } }, controller.signal);
             if (isStale()) return;
             const ejson = isObject(embedRes?.json) ? embedRes.json : {};
+            if (httpOk(embedRes) && ejson.ok !== false && typeof ejson.webuiTokenRemembered === 'boolean') {
+              rememberSnowlumaStatus({ ...snowlumaSnapshot(), webuiTokenRemembered: ejson.webuiTokenRemembered });
+            }
             const embedUrl = safeSnowlumaLoopbackUrl(ejson.embedUrl);
             if (!httpOk(embedRes) || ejson.ok === false || !embedUrl) {
               const reason = (!httpOk(embedRes) || ejson.ok === false)
@@ -1233,11 +1261,24 @@ window.__ModuleLoader__.load({
             if (startedOnce) return;
             startedOnce = true;
             void loadEmbed();
+            if (!pollTimer) {
+              pollTimer = setInterval(() => {
+                if (stopped || disposed || page !== 'snowluma' || busy || document.hidden || !canUseConsole()) return;
+                const snow = snowlumaSnapshot();
+                if (snow.connected === true && snow.webuiTokenRemembered === true) return;
+                consoleCall({ method: 'GET', path: '/api/services/status' }).then(value => {
+                  if (stopped || disposed || page !== 'snowluma' || !httpOk(value) || !isObject(value.json)) return;
+                  if (isServicesStatus(value.json) && isObject(value.json.snowluma)) setServicesStatus(value.json);
+                  else if (isObject(value.json.snowluma)) rememberSnowlumaStatus(value.json.snowluma);
+                }).catch(() => { /* 背景同步状态失败时静默跳过。 */ });
+              }, 5000);
+            }
           },
           stop() {
             if (stopped) return;
             stopped = true;
             seq += 1;
+            if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
             flight?.abort();
             flight = null;
             snowlumaWatchers.delete(watch);

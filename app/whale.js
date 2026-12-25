@@ -8144,6 +8144,7 @@ async function main() {
   let inboundModeReady = false;
   let dshCheckStarted = false;
   let snowlumaWatchStarted = false; // SnowLuma 上游健康探测只启动一次（见 startSnowlumaWatch）
+  let triggerSnowlumaHeal = null;    // 由下方 healTokenIfStale 赋值，供提前声明的 pollSnowlumaStatus / services 路由安全调用
   let currentMode = 'chat'; // chat | closed-agent | reserved（仿真模式，由 DSH settings / state/mode.json 驱动）
   let lastMode = currentMode;
   // closed-agent 模式使用的 DSH agent preset：留空表示「用 DSH 自己声明的默认 preset」。
@@ -9001,9 +9002,15 @@ async function main() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok || body.status !== 'ok') {
         snowlumaHealth.goodError = `HTTP ${res.status}${body?.wording ? ` ${body.wording}` : ''}`;
+        if (!snowlumaHealth.connected && res.status === 401 && typeof triggerSnowlumaHeal === 'function') {
+          void triggerSnowlumaHeal('get_status-401', { force: true });
+        }
       } else {
         noteReceiveHealth(body.data?.good, 'get_status');
         if (typeof body.data?.online === 'boolean') snowlumaHealth.accountOnline = body.data.online;
+        if (!snowlumaHealth.connected && typeof triggerSnowlumaHeal === 'function') {
+          void triggerSnowlumaHeal('get_status-online', { force: true });
+        }
       }
     } catch (error) {
       snowlumaHealth.goodError = error?.message ?? String(error);
@@ -9763,6 +9770,11 @@ async function main() {
           modelSelectionEpoch += 1;
         },
         snowlumaHealthSnapshot,
+        onSnowlumaHttpReachable: () => {
+          if (!snowlumaHealth.connected && typeof triggerSnowlumaHeal === 'function') {
+            void triggerSnowlumaHeal('services-http-reachable', { force: true });
+          }
+        },
         writeConfigFile: (next) => {
           const disk = readConfigObject(path.join(ROOT, 'config.json'));
           const sourceCfg = next && typeof next === 'object' ? next : {};
@@ -26136,10 +26148,15 @@ async function main() {
   }
 
   let tokenHealAt = 0;
-  async function healTokenIfStale(reason) {
+  let healInFlight = false;
+  const FORCE_HEAL_MIN_MS = 5000;
+  async function healTokenIfStale(reason, { force = false } = {}) {
+    if (healInFlight) return;
     const now = Date.now();
-    if (now - tokenHealAt < healCooldownMs) return;   // 节流：close 事件会连续触发；连败时冷却递增
+    const cooldown = force ? FORCE_HEAL_MIN_MS : healCooldownMs;
+    if (now - tokenHealAt < cooldown) return;   // 节流：close 事件会连续触发；连败时冷却递增（强制探测至少间隔 5s）
     tokenHealAt = now;
+    healInFlight = true;
     try {
       const r = await discoverSnowLumaConnection({ cfg, timeoutMs: 4000 });
       if (!r.ok) {
@@ -26156,8 +26173,11 @@ async function main() {
       healFailStreak += 1;
       healCooldownMs = HEAL_COOLDOWN_LADDER_MS[Math.min(healFailStreak - 1, HEAL_COOLDOWN_LADDER_MS.length - 1)];
       if (healFailStreak === 1) log(`⚠️ token 自愈异常：${error?.message ?? error}`);
+    } finally {
+      healInFlight = false;
     }
   }
+  triggerSnowlumaHeal = healTokenIfStale;
 
   bot.on('close', (info) => {
     snowlumaHealth.connected = false;

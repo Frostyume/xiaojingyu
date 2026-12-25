@@ -4,6 +4,7 @@
 // - POST /api/services/snowluma/stop
 // - POST /api/services/snowluma/config
 // - POST /api/services/snowluma/embed
+// - POST /api/services/snowluma/webui-token/clear
 // - POST /api/services/llm/select
 // - POST /api/services/llm/save
 import { spawn as defaultSpawn } from 'node:child_process';
@@ -13,9 +14,13 @@ import net from 'node:net';
 import path from 'node:path';
 import {
   deleteProviderSecret,
+  deleteSnowlumaWebuiSecret,
+  hasSnowlumaWebuiSecret,
   isValidProviderId,
   readProviderSecrets,
+  readSnowlumaWebuiSecret,
   writeProviderSecret,
+  writeSnowlumaWebuiSecret,
 } from './standalone-secrets.js';
 
 const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
@@ -34,8 +39,14 @@ function normalizeAppearanceMode(value) {
   return value === 'minimal' ? 'minimal' : 'standard';
 }
 const DEFAULT_SNOWLUMA_WEBUI_PORT = 5099;
+const DEFAULT_SNOWLUMA_EMBED_PROXY_PORT = 5199;
 const SNOWLUMA_RUNTIME_META_MAX_BYTES = 64 * 1024;
 const SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS = 200;
+const SNOWLUMA_LOGIN_REQ_MAX_BYTES = 16 * 1024;
+const SNOWLUMA_LOGIN_RES_MAX_BYTES = 64 * 1024;
+const SNOWLUMA_HTML_MAX_BYTES = 512 * 1024;
+const SNOWLUMA_AUTH_TIMEOUT_MS = 2500;
+const SNOWLUMA_LOGOUT_TIMEOUT_MS = 1500;
 const FALLBACK_MODEL_NAMES = Object.freeze({
   'deepseek-flash': 'DeepSeek Flash',
   'deepseek-v4-pro': 'DeepSeek V4 Pro',
@@ -319,6 +330,187 @@ function rewriteEmbedCsp(rawValue, consolePort) {
   return Array.isArray(rawValue) ? rawValue.map(rewriteOne) : rewriteOne(rawValue);
 }
 
+function normalizeSetCookies(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value.map(String).filter(Boolean) : [String(value)];
+}
+
+function mergeSetCookies(existing, extra) {
+  const merged = [...normalizeSetCookies(existing)];
+  const seen = new Set(merged.map((c) => c.split(';', 1)[0]));
+  for (const cookie of normalizeSetCookies(extra)) {
+    const nameVal = cookie.split(';', 1)[0];
+    if (!seen.has(nameVal)) {
+      seen.add(nameVal);
+      merged.push(cookie);
+    }
+  }
+  return merged;
+}
+
+function injectSnowlumaSessionScript(html, sessionToken) {
+  const safeJson = JSON.stringify(String(sessionToken))
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const script = `<script>(function(){try{localStorage.setItem("snowluma_token",${safeJson});}catch(e){}})();</script>`;
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (!headMatch) return script + html;
+  const insertAt = headMatch.index + headMatch[0].length;
+  return html.slice(0, insertAt) + script + html.slice(insertAt);
+}
+
+function readStreamLimited(stream, maxBytes) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    stream.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        finish({ overflow: true, chunks, buffer: null });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on('end', () => finish({ overflow: false, chunks, buffer: Buffer.concat(chunks) }));
+    stream.on('error', () => finish({ overflow: false, error: true, chunks, buffer: null }));
+  });
+}
+
+function parseLoopbackHttpPort(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !LOOPBACK_HOSTS.has(u.hostname)) return 0;
+    if (u.port) {
+      const p = Number(u.port);
+      return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 0;
+    }
+    return u.protocol === 'https:' ? 443 : 80;
+  } catch {
+    return 0;
+  }
+}
+
+function listenLoopbackWithPreferred(server, preferredPort) {
+  const tryListen = (port) => new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '127.0.0.1');
+  });
+  if (Number.isInteger(preferredPort) && preferredPort >= 1024 && preferredPort <= 65535) {
+    return tryListen(preferredPort).catch((err) => {
+      if (err?.code === 'EADDRINUSE' || err?.code === 'EACCES') return tryListen(0);
+      throw err;
+    });
+  }
+  return tryListen(0);
+}
+
+function verifySnowlumaSession(snowPort, token) {
+  if (!token) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: snowPort,
+      method: 'GET',
+      path: '/api/status',
+      headers: { 'x-snowluma-token': token, accept: 'application/json', 'accept-encoding': 'identity' },
+    }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.setTimeout(SNOWLUMA_AUTH_TIMEOUT_MS, () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+    req.end();
+  });
+}
+
+function exchangeSnowlumaSession(snowPort, password) {
+  const payload = Buffer.from(JSON.stringify({ password }), 'utf8');
+  return new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: snowPort,
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': payload.length,
+        'accept-encoding': 'identity',
+        host: `127.0.0.1:${snowPort}`,
+        origin: `http://127.0.0.1:${snowPort}`,
+      },
+    }, (res) => {
+      readStreamLimited(res, SNOWLUMA_LOGIN_RES_MAX_BYTES).then((read) => {
+        if (read.overflow || read.error || !read.buffer) {
+          resolve({ ok: false, invalidPassword: false });
+          return;
+        }
+        if (res.statusCode === 401) {
+          resolve({ ok: false, invalidPassword: true });
+          return;
+        }
+        if (res.statusCode !== 200) {
+          resolve({ ok: false, invalidPassword: false });
+          return;
+        }
+        let json = null;
+        try { json = JSON.parse(read.buffer.toString('utf8')); } catch { json = null; }
+        const token = typeof json?.token === 'string' ? json.token : '';
+        if (json?.success === true && json.needsTotp !== true && token && token.length <= 512 && !CONTROL_RE.test(token)) {
+          resolve({ ok: true, token, cookies: normalizeSetCookies(res.headers['set-cookie']) });
+          return;
+        }
+        resolve({ ok: false, invalidPassword: false });
+      });
+    });
+    req.setTimeout(SNOWLUMA_AUTH_TIMEOUT_MS, () => { req.destroy(); resolve({ ok: false, invalidPassword: false }); });
+    req.on('error', () => resolve({ ok: false, invalidPassword: false }));
+    req.end(payload);
+  });
+}
+
+function logoutSnowlumaSession(snowPort, token) {
+  if (!token) return Promise.resolve();
+  return new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: snowPort,
+      method: 'POST',
+      path: '/api/logout',
+      headers: {
+        'x-snowluma-token': token,
+        'content-length': 0,
+        host: `127.0.0.1:${snowPort}`,
+        origin: `http://127.0.0.1:${snowPort}`,
+      },
+    }, (res) => {
+      res.resume();
+      res.on('end', resolve);
+    });
+    req.setTimeout(SNOWLUMA_LOGOUT_TIMEOUT_MS, () => { req.destroy(); resolve(); });
+    req.on('error', () => resolve());
+    req.end();
+  });
+}
+
 export function snowlumaPhase({ connected, configured, webuiReady, managedPid, lastExitCode, lastError }) {
   if (connected === true) return 'connected';
   if (!configured) return 'unconfigured';
@@ -343,6 +535,8 @@ export function createServicesRouteHandler({
   getDshCatalog,
   onSelectDshModel,
   snowlumaHealthSnapshot = () => ({ connected: false }),
+  onSnowlumaHttpReachable,
+  embedProxyPreferredPort,
   writeConfigFile,
   resetStandaloneRouter,
   getProviderList = () => [],
@@ -372,6 +566,88 @@ export function createServicesRouteHandler({
     try { current.server.close(); } catch { /* ignore */ }
   }
 
+  async function ensureSnowlumaSession(snowPort, proxyState) {
+    if (proxyState.sessionPromise) return proxyState.sessionPromise;
+    const promise = (async () => {
+      const saved = readSnowlumaWebuiSecret(stateDir());
+      if (!saved) return null;
+      if (proxyState.sessionToken && await verifySnowlumaSession(snowPort, proxyState.sessionToken)) {
+        return { token: proxyState.sessionToken, cookies: proxyState.sessionCookies };
+      }
+      const result = await exchangeSnowlumaSession(snowPort, saved);
+      if (result.ok) {
+        proxyState.sessionToken = result.token;
+        proxyState.sessionCookies = result.cookies;
+        return { token: result.token, cookies: result.cookies };
+      }
+      if (result.invalidPassword) {
+        try { deleteSnowlumaWebuiSecret(stateDir()); } catch { /* ignore */ }
+        proxyState.sessionToken = null;
+        proxyState.sessionCookies = [];
+        log('[services] 已记住的 SnowLuma 控制台令牌已失效，已自动清除，请重新输入一次');
+      }
+      return null;
+    })();
+    proxyState.sessionPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (proxyState.sessionPromise === promise) proxyState.sessionPromise = null;
+    }
+  }
+
+  function buildEmbedUpstreamHeaders(reqHeaders, snowPort, { forceIdentity = false, dropCacheHeaders = false, contentLength } = {}) {
+    const upHeaders = { ...reqHeaders, host: `127.0.0.1:${snowPort}` };
+    if (upHeaders.origin !== undefined) {
+      upHeaders.origin = `http://127.0.0.1:${snowPort}`;
+    }
+    if (typeof upHeaders.referer === 'string' && upHeaders.referer) {
+      try {
+        const refUrl = new URL(upHeaders.referer);
+        upHeaders.referer = `http://127.0.0.1:${snowPort}${refUrl.pathname}${refUrl.search}${refUrl.hash}`;
+      } catch {
+        delete upHeaders.referer;
+      }
+    }
+    if (forceIdentity) upHeaders['accept-encoding'] = 'identity';
+    if (dropCacheHeaders) {
+      delete upHeaders['if-none-match'];
+      delete upHeaders['if-modified-since'];
+    }
+    if (typeof contentLength === 'number') {
+      delete upHeaders['transfer-encoding'];
+      upHeaders['content-length'] = String(contentLength);
+    }
+    return upHeaders;
+  }
+
+  function buildEmbedResponseHeaders(srcHeaders, consolePort, { extraCookies = null, stripEncoding = false, contentLength, cacheControl } = {}) {
+    const outHeaders = {};
+    let hasCsp = false;
+    for (const [rawKey, rawVal] of Object.entries(srcHeaders)) {
+      const lower = rawKey.toLowerCase();
+      if (lower === 'x-frame-options') continue;
+      if (stripEncoding && lower === 'content-encoding') continue;
+      if (lower === 'content-security-policy') {
+        outHeaders[rawKey] = rewriteEmbedCsp(rawVal, consolePort);
+        hasCsp = true;
+        continue;
+      }
+      if (contentLength !== undefined && (lower === 'content-length' || lower === 'transfer-encoding')) continue;
+      if (cacheControl !== undefined && lower === 'cache-control') continue;
+      outHeaders[rawKey] = rawVal;
+    }
+    if (!hasCsp) {
+      outHeaders['content-security-policy'] = `frame-ancestors http://127.0.0.1:${consolePort}`;
+    }
+    if (extraCookies && extraCookies.length) {
+      outHeaders['set-cookie'] = mergeSetCookies(outHeaders['set-cookie'], extraCookies);
+    }
+    if (contentLength !== undefined) outHeaders['content-length'] = String(contentLength);
+    if (cacheControl !== undefined) outHeaders['cache-control'] = cacheControl;
+    return outHeaders;
+  }
+
   async function ensureEmbedProxy(snowPort) {
     if (embedProxy && embedProxy.targetPort === snowPort && embedProxy.server.listening) {
       return embedProxy;
@@ -385,26 +661,25 @@ export function createServicesRouteHandler({
     if (embedProxy) closeEmbedProxy();
     const pending = { targetPort: snowPort, promise: null };
     pending.promise = (async () => {
-      const proxyState = { server: null, port: 0, targetPort: snowPort, onExit: null };
-      const server = http.createServer((req, res) => {
-        const expectedHost = `127.0.0.1:${proxyState.port}`;
-        if (String(req.headers.host || '') !== expectedHost) {
-          res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-          res.end('Forbidden');
-          return;
+      const proxyState = {
+        server: null,
+        port: 0,
+        targetPort: snowPort,
+        onExit: null,
+        sessionToken: null,
+        sessionCookies: [],
+        sessionPromise: null,
+      };
+      const sendBadGateway = (res) => {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('SnowLuma 网关暂不可达');
+        } else {
+          try { res.destroy(); } catch { /* ignore */ }
         }
-        const upHeaders = { ...req.headers, host: `127.0.0.1:${snowPort}` };
-        if (upHeaders.origin !== undefined) {
-          upHeaders.origin = `http://127.0.0.1:${snowPort}`;
-        }
-        if (typeof upHeaders.referer === 'string' && upHeaders.referer) {
-          try {
-            const refUrl = new URL(upHeaders.referer);
-            upHeaders.referer = `http://127.0.0.1:${snowPort}${refUrl.pathname}${refUrl.search}${refUrl.hash}`;
-          } catch {
-            delete upHeaders.referer;
-          }
-        }
+      };
+      const streamProxy = (req, res, { prefetchedChunks = null, onResponseStatus = null } = {}) => {
+        const upHeaders = buildEmbedUpstreamHeaders(req.headers, snowPort);
         const upReq = http.request({
           host: '127.0.0.1',
           port: snowPort,
@@ -412,37 +687,185 @@ export function createServicesRouteHandler({
           path: req.url || '/',
           headers: upHeaders,
         }, (upRes) => {
-          const consolePort = resolveEmbedConsolePort();
-          const outHeaders = {};
-          let hasCsp = false;
-          for (const [rawKey, rawVal] of Object.entries(upRes.headers)) {
-            const lower = rawKey.toLowerCase();
-            if (lower === 'x-frame-options') continue;
-            if (lower === 'content-security-policy') {
-              outHeaders[rawKey] = rewriteEmbedCsp(rawVal, consolePort);
-              hasCsp = true;
-              continue;
-            }
-            outHeaders[rawKey] = rawVal;
-          }
-          if (!hasCsp) {
-            outHeaders['content-security-policy'] = `frame-ancestors http://127.0.0.1:${consolePort}`;
+          const outHeaders = buildEmbedResponseHeaders(upRes.headers, resolveEmbedConsolePort());
+          if (typeof onResponseStatus === 'function') {
+            try { onResponseStatus(upRes.statusCode || 0); } catch { /* ignore */ }
           }
           res.writeHead(upRes.statusCode || 502, outHeaders);
           upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
           upRes.pipe(res);
         });
-        upReq.on('error', () => {
-          if (!res.headersSent) {
-            res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-            res.end('SnowLuma 网关暂不可达');
-          } else {
-            try { res.destroy(); } catch { /* ignore */ }
-          }
-        });
+        upReq.on('error', () => sendBadGateway(res));
         req.on('error', () => { try { upReq.destroy(); } catch { /* ignore */ } });
         res.on('close', () => { if (!res.writableEnded) try { upReq.destroy(); } catch { /* ignore */ } });
+        if (prefetchedChunks && prefetchedChunks.length) {
+          for (const chunk of prefetchedChunks) upReq.write(chunk);
+        }
         req.pipe(upReq);
+      };
+      const server = http.createServer((req, res) => {
+        const expectedHost = `127.0.0.1:${proxyState.port}`;
+        if (String(req.headers.host || '') !== expectedHost) {
+          res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('Forbidden');
+          return;
+        }
+        const method = String(req.method || 'GET').toUpperCase();
+        let pathname = '/';
+        try {
+          pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+        } catch {
+          pathname = '/';
+        }
+
+        // Case 1 & 2: 登录 / 改密 —— 透明捕获并记住 SnowLuma 控制台令牌（不含 2FA 临时验证）。
+        if (method === 'POST' && (pathname === '/api/login' || pathname === '/api/auth/change-password')) {
+          readStreamLimited(req, SNOWLUMA_LOGIN_REQ_MAX_BYTES).then((reqRead) => {
+            if (reqRead.error) { sendBadGateway(res); return; }
+            if (reqRead.overflow || !reqRead.buffer) {
+              streamProxy(req, res, { prefetchedChunks: reqRead.chunks });
+              return;
+            }
+            const upHeaders = buildEmbedUpstreamHeaders(req.headers, snowPort, {
+              forceIdentity: true,
+              contentLength: reqRead.buffer.length,
+            });
+            const upReq = http.request({
+              host: '127.0.0.1',
+              port: snowPort,
+              method,
+              path: req.url || '/',
+              headers: upHeaders,
+            }, (upRes) => {
+              const consolePort = resolveEmbedConsolePort();
+              const outHeaders = buildEmbedResponseHeaders(upRes.headers, consolePort);
+              readStreamLimited(upRes, SNOWLUMA_LOGIN_RES_MAX_BYTES).then((resRead) => {
+                if (resRead.error) { sendBadGateway(res); return; }
+                if (resRead.overflow || !resRead.buffer) {
+                  res.writeHead(upRes.statusCode || 502, outHeaders);
+                  for (const chunk of resRead.chunks) res.write(chunk);
+                  upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+                  upRes.pipe(res);
+                  return;
+                }
+                if (upRes.statusCode === 200) {
+                  let reqJson = null;
+                  let resJson = null;
+                  try { reqJson = JSON.parse(reqRead.buffer.toString('utf8')); } catch { reqJson = null; }
+                  try { resJson = JSON.parse(resRead.buffer.toString('utf8')); } catch { resJson = null; }
+                  if (pathname === '/api/login') {
+                    const tok = typeof resJson?.token === 'string' ? resJson.token : '';
+                    if (resJson?.success === true && resJson.needsTotp !== true && tok && tok.length <= 512 && !CONTROL_RE.test(tok)) {
+                      proxyState.sessionToken = tok;
+                      proxyState.sessionCookies = normalizeSetCookies(upRes.headers['set-cookie']);
+                      if (!reqJson?.totp && !reqJson?.recoveryCode && typeof reqJson?.password === 'string' && reqJson.password.length > 0) {
+                        try {
+                          writeSnowlumaWebuiSecret(stateDir(), reqJson.password);
+                          log('[services] 已记住 SnowLuma 控制台令牌（后续打开将自动登录）');
+                        } catch { /* ignore */ }
+                      }
+                    }
+                  } else if (pathname === '/api/auth/change-password') {
+                    if (resJson?.success === true && typeof reqJson?.newPassword === 'string' && reqJson.newPassword.length > 0 && hasSnowlumaWebuiSecret(stateDir())) {
+                      try {
+                        writeSnowlumaWebuiSecret(stateDir(), reqJson.newPassword);
+                      } catch { /* ignore */ }
+                    }
+                  }
+                }
+                const finalHeaders = buildEmbedResponseHeaders(upRes.headers, consolePort, {
+                  stripEncoding: true,
+                  contentLength: resRead.buffer.length,
+                });
+                res.writeHead(upRes.statusCode || 502, finalHeaders);
+                res.end(resRead.buffer);
+              });
+            });
+            upReq.on('error', () => sendBadGateway(res));
+            res.on('close', () => { if (!res.writableEnded) try { upReq.destroy(); } catch { /* ignore */ } });
+            upReq.end(reqRead.buffer);
+          });
+          return;
+        }
+
+        // Case 3: 退出登录 —— 同步清除已记住令牌与缓存会话。
+        if (method === 'POST' && pathname === '/api/logout') {
+          streamProxy(req, res, {
+            onResponseStatus: (statusCode) => {
+              if (statusCode >= 200 && statusCode < 300) {
+                proxyState.sessionToken = null;
+                proxyState.sessionCookies = [];
+                try { deleteSnowlumaWebuiSecret(stateDir()); } catch { /* ignore */ }
+              }
+            },
+          });
+          return;
+        }
+
+        // Case 4: HTML 首页 —— 仅当已记住令牌时服务端换取临时会话并注入 localStorage（绝不注入明文密码）。
+        const isHtmlNav = method === 'GET' && (
+          pathname === '/'
+          || pathname === '/index.html'
+          || (!pathname.startsWith('/api/') && !pathname.startsWith('/assets/') && String(req.headers.accept || '').includes('text/html'))
+        );
+        if (isHtmlNav && hasSnowlumaWebuiSecret(stateDir())) {
+          ensureSnowlumaSession(snowPort, proxyState).then((session) => {
+            if (!session) {
+              streamProxy(req, res);
+              return;
+            }
+            const upHeaders = buildEmbedUpstreamHeaders(req.headers, snowPort, {
+              forceIdentity: true,
+              dropCacheHeaders: true,
+            });
+            const upReq = http.request({
+              host: '127.0.0.1',
+              port: snowPort,
+              method,
+              path: req.url || '/',
+              headers: upHeaders,
+            }, (upRes) => {
+              const consolePort = resolveEmbedConsolePort();
+              const contentType = String(upRes.headers['content-type'] || '');
+              if (upRes.statusCode !== 200 || !/text\/html/i.test(contentType)) {
+                const passthroughHeaders = buildEmbedResponseHeaders(upRes.headers, consolePort);
+                res.writeHead(upRes.statusCode || 502, passthroughHeaders);
+                upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+                upRes.pipe(res);
+                return;
+              }
+              readStreamLimited(upRes, SNOWLUMA_HTML_MAX_BYTES).then((htmlRead) => {
+                if (htmlRead.error) { sendBadGateway(res); return; }
+                if (htmlRead.overflow || !htmlRead.buffer) {
+                  const passthroughHeaders = buildEmbedResponseHeaders(upRes.headers, consolePort);
+                  res.writeHead(upRes.statusCode || 502, passthroughHeaders);
+                  for (const chunk of htmlRead.chunks) res.write(chunk);
+                  upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+                  upRes.pipe(res);
+                  return;
+                }
+                const injected = Buffer.from(
+                  injectSnowlumaSessionScript(htmlRead.buffer.toString('utf8'), session.token),
+                  'utf8',
+                );
+                const finalHeaders = buildEmbedResponseHeaders(upRes.headers, consolePort, {
+                  extraCookies: session.cookies,
+                  stripEncoding: true,
+                  contentLength: injected.length,
+                  cacheControl: 'no-store',
+                });
+                res.writeHead(200, finalHeaders);
+                res.end(injected);
+              });
+            });
+            upReq.on('error', () => sendBadGateway(res));
+            res.on('close', () => { if (!res.writableEnded) try { upReq.destroy(); } catch { /* ignore */ } });
+            upReq.end();
+          }).catch(() => streamProxy(req, res));
+          return;
+        }
+
+        streamProxy(req, res);
       });
       server.on('upgrade', (req, socket, head) => {
         const expectedHost = `127.0.0.1:${proxyState.port}`;
@@ -481,10 +904,10 @@ export function createServicesRouteHandler({
           socket.pipe(upstream);
         });
       });
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-      });
+      const preferredPort = Number.isInteger(embedProxyPreferredPort)
+        ? embedProxyPreferredPort
+        : (snowPort === DEFAULT_SNOWLUMA_WEBUI_PORT ? DEFAULT_SNOWLUMA_EMBED_PROXY_PORT : 0);
+      await listenLoopbackWithPreferred(server, preferredPort);
       server.unref?.();
       const addr = server.address();
       proxyState.server = server;
@@ -755,6 +1178,7 @@ export function createServicesRouteHandler({
         httpUrl: String(cfg?.snowluma?.httpUrl || 'http://127.0.0.1:3000'),
         webuiUrl,
         webuiReady: false,
+        webuiTokenRemembered: hasSnowlumaWebuiSecret(stateDir()),
         hookAutoLoad: runtimeMeta.hookAutoLoad,
         autoStart: cfg?.snowluma?.autoStart === true,
         lastError: managedSnowluma.lastError || null,
@@ -810,6 +1234,12 @@ export function createServicesRouteHandler({
       resolveDshCatalog(base.dsh),
       webuiPort > 0 ? probeLoopbackPort(webuiPort, SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS) : Promise.resolve(false),
     ]);
+    if (!base.snowluma.connected && webuiReady && typeof onSnowlumaHttpReachable === 'function') {
+      const httpPort = parseLoopbackHttpPort(base.snowluma.httpUrl);
+      if (httpPort > 0 && await probeLoopbackPort(httpPort, 150)) {
+        try { onSnowlumaHttpReachable(); } catch { /* ignore */ }
+      }
+    }
     return {
       ...base,
       tts: safeDepSnapshot(getTtsStatus),
@@ -1076,6 +1506,25 @@ export function createServicesRouteHandler({
         ok: true,
         embedUrl: `http://127.0.0.1:${proxy.port}/`,
         directUrl: `http://127.0.0.1:${parsed.port}/`,
+        webuiTokenRemembered: hasSnowlumaWebuiSecret(stateDir()),
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/snowluma/webui-token/clear') {
+      const cleared = deleteSnowlumaWebuiSecret(stateDir());
+      if (embedProxy?.sessionToken) {
+        const targetPort = embedProxy.targetPort;
+        const tok = embedProxy.sessionToken;
+        embedProxy.sessionToken = null;
+        embedProxy.sessionCookies = [];
+        await logoutSnowlumaSession(targetPort, tok);
+      }
+      sendJson({
+        ok: true,
+        cleared,
+        webuiTokenRemembered: false,
+        note: '已清除记住的 SnowLuma 控制台令牌，刷新界面后需重新输入一次',
       });
       return true;
     }

@@ -444,7 +444,12 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
           sendJson({ ok: false, error: embedMock.error }, 502);
           return;
         }
-        sendJson({ ok: true, embedUrl: embedMock.url });
+        sendJson({ ok: true, embedUrl: embedMock.url, webuiTokenRemembered: services.snowluma.webuiTokenRemembered === true });
+        return;
+      }
+      if (url.pathname === '/api/services/snowluma/webui-token/clear' && req.method === 'POST') {
+        services.snowluma.webuiTokenRemembered = false;
+        sendJson({ ok: true, cleared: true, webuiTokenRemembered: false });
         return;
       }
       if (url.pathname === '/api/services/ui/appearance' && req.method === 'POST') {
@@ -1331,6 +1336,20 @@ test('11. v233 QQ 网关入口：侧边栏与总览主点击进入内置 .wh-sno
   await frame.waitFor({ state: 'visible' });
   assert.equal(await frame.getAttribute('src'), fixture.embedUrl);
   assert.equal(await page.evaluate(() => (window.__tauriCalls || []).length), 1, '总览主点击不得弹出独立 OS 窗口');
+
+  // 「清除已记住令牌」按钮随 webuiTokenRemembered 显隐并调用 clear 端点。
+  const clearBtn = snowPage.getByRole('button', { name: '清除已记住令牌' });
+  assert.equal(await clearBtn.isVisible(), false, '未记住令牌时应隐藏清除按钮');
+  fixture.services.snowluma.webuiTokenRemembered = true;
+  await snowPage.getByRole('button', { name: '刷新界面' }).click();
+  await clearBtn.waitFor({ state: 'visible' });
+  await clearBtn.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.wh-snowluma-toolbar-note');
+    return !!el && !el.hidden && (el.textContent || '').includes('已清除记住的 SnowLuma 控制台令牌');
+  });
+  assert.ok(fixture.apiCalls.some((call) => call.method === 'POST' && call.path === '/api/services/snowluma/webui-token/clear'));
+  assert.equal(await clearBtn.isVisible(), false, '清除后按钮应重新隐藏');
 
   // 全程零报错、零外部请求、零存储 / Cookie。
   const storage = await page.evaluate(() => ({
