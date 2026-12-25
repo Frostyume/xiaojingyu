@@ -251,6 +251,7 @@ export const auditCases = [
   'workspace-voice-lite.test.mjs',
   'console-routes-modular.test.mjs',
   'feishu-channel.test.mjs',
+  'cli-bridges.test.mjs',
   'providers.test.mjs',
   'mobile-pwa.test.mjs',
   'memory-sovereignty.test.mjs',

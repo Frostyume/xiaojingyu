@@ -345,6 +345,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // 离线桥接默认不唤醒任何代理，专门的路由测试可显式注入记录桩。
     requestWake: () => null,
     wakeControllerViaCli: () => ({ ok: false, skipped: true, reason: 'offline-fixture' }),
+    readGhCliToken: () => '',
     ...consoleAuth, ...consolePolicy, ...consoleLive, ...consoleMobile, ...consoleRoutesPersonal, ...consoleRoutesMemory, ...consoleRoutesGovernance, ...consoleStandaloneSecrets, ...consoleImapReader, ...coreActionEnvelope,
     coreAtomicWriteJson: coreStateFile.atomicWriteJson,
     coreAtomicWriteText: coreStateFile.atomicWriteText,

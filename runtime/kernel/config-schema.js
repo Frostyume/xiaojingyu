@@ -275,6 +275,7 @@ const FIELD_META = {
 
   // ── 生活管家（默认关闭；外部源由用户自配） ──────────────────────────────
   'simulation.lifeButler.enabled': { label: '生活管家总闸', group: '生活管家', restart: 'none', description: '默认开启（温和只读模块）；关闭时不排任务、不读外部源、不写生活表' },
+  'simulation.lifeButler.githubCliAuth': { label: '复用本机 gh CLI 认证', group: '生活管家', restart: 'none', advanced: true, description: '默认关闭；开启且保险库无手填 token 时，仅内存读取 gh auth token（不落盘、不写日志）' },
   'simulation.lifeButler.quietHours.enabled': { label: '生活通知夜间静默', group: '生活管家', restart: 'none', advanced: true, description: '静默时段内生活通知自动顺延至结束时间' },
   'simulation.lifeButler.quietHours.start': { label: '生活通知静默开始', group: '生活管家', restart: 'none', advanced: true },
   'simulation.lifeButler.quietHours.end': { label: '生活通知静默结束', group: '生活管家', restart: 'none', advanced: true },

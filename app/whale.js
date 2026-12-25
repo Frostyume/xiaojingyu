@@ -27,6 +27,7 @@ import { safeFetch, safeFetchBuffer, looksLikeImageBuffer } from '../services/so
 import { readMoodHistory, summarizeMoodHistory } from '../runtime/persona/mood-history.js';
 import { createConfigWriter } from '../runtime/kernel/config-store.js';
 import { atomicWriteJson as coreAtomicWriteJson, atomicWriteText as coreAtomicWriteText, readJsonSafe as coreReadJsonSafe } from '../runtime/kernel/state-file.js';
+import { readGhCliToken } from '../runtime/kernel/cli-bridges.js';
 import { normalizePersonaState } from '../services/persona/persona-state.js';
 import { derivePersonaMode } from '../runtime/persona/persona-mode.js';
 import { DEFAULT_ROLE_NAME, isCustomRoleName, personaStyleContext } from '../runtime/persona/style-context.js';
@@ -20529,14 +20530,23 @@ async function main() {
     return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
   }
 
+  const ghCliAuthEnabled = () => cfg.simulation?.lifeButler?.githubCliAuth === true;
+
   function loadLifeGithubToken() {
     const token = loadLifeSecrets().githubToken;
-    return typeof token === 'string' ? token.trim() : '';
+    const vaultToken = typeof token === 'string' ? token.trim() : '';
+    if (vaultToken) return vaultToken;
+    return ghCliAuthEnabled() ? readGhCliToken() : '';
   }
 
   function lifeGithubTokenInfo() {
-    const token = loadLifeGithubToken();
-    return { configured: token.length > 0, hint: token ? `****${token.slice(-4)}` : '' };
+    const raw = loadLifeSecrets().githubToken;
+    const vaultToken = typeof raw === 'string' ? raw.trim() : '';
+    if (vaultToken) return { configured: true, source: 'vault', hint: `****${vaultToken.slice(-4)}` };
+    if (ghCliAuthEnabled() && readGhCliToken()) {
+      return { configured: true, source: 'gh-cli', hint: 'gh CLI' };
+    }
+    return { configured: false, source: 'none', hint: '' };
   }
 
   function saveLifeGithubToken(raw) {
@@ -20575,13 +20585,16 @@ async function main() {
     let file;
     try { file = fs.lstatSync(LIFE_SECRETS_FILE); }
     catch (error) {
-      if (error?.code === 'ENOENT') return '';
+      if (error?.code === 'ENOENT') return ghCliAuthEnabled() ? readGhCliToken() : '';
       throw error;
     }
     if (!file.isFile() || file.size > 65536) return null;
     const data = JSON.parse(fs.readFileSync(LIFE_SECRETS_FILE, 'utf8'));
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    if (!Object.hasOwn(data, 'githubToken')) return Object.hasOwn(data, 'githubTokenUpdatedAt') ? null : '';
+    if (!Object.hasOwn(data, 'githubToken')) {
+      if (Object.hasOwn(data, 'githubTokenUpdatedAt')) return null;
+      return ghCliAuthEnabled() ? readGhCliToken() : '';
+    }
     const token = data.githubToken;
     return typeof token === 'string' && /^[A-Za-z0-9_.-]{8,255}$/.test(token) ? token : null;
   }
@@ -21032,6 +21045,7 @@ async function main() {
     'simulation.lifeButler.digest.sections.reminders': { type: 'boolean' },
     'simulation.lifeButler.digest.sections.paper': { type: 'boolean' },
     'simulation.lifeButler.digest.sections.github': { type: 'boolean' },
+    'simulation.lifeButler.githubCliAuth': { type: 'boolean' },
     'simulation.life.adapters.calendar-ics.url': { type: 'url' },
     'simulation.life.adapters.rss.url': { type: 'url' }
   });

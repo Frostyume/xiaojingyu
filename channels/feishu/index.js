@@ -7,6 +7,7 @@ import {
   normalizeInboundEvent,
   CHANNEL_ERROR_CODES,
 } from '../contract.js';
+import { probeLarkCliAuth } from '../../runtime/kernel/cli-bridges.js';
 
 export const FEISHU_DEFAULTS = Object.freeze({
   enabled: false,
@@ -229,6 +230,7 @@ export function createFeishuAdapter(config = {}, deps = {}) {
   const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
   const dep = deps && typeof deps === 'object' ? deps : {};
   const enabled = source.enabled === true;
+  const transport = source.transport === 'lark-cli' ? 'lark-cli' : 'http';
   const dryRun = source.dryRun !== false;
   const outboundArmed = source.outboundArmed === true;
   const allowRealEndpoint = source.allowRealEndpoint === true;
@@ -244,6 +246,7 @@ export function createFeishuAdapter(config = {}, deps = {}) {
   const fetchImpl = typeof dep.fetchImpl === 'function' ? dep.fetchImpl
     : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   const now = typeof dep.now === 'function' ? dep.now : () => Date.now();
+  const cliProbe = typeof dep.cliProbe === 'function' ? dep.cliProbe : null;
 
   const tokenCache = { value: '', expiresAt: 0 };
   const dedupeMap = new Map();
@@ -276,6 +279,40 @@ export function createFeishuAdapter(config = {}, deps = {}) {
   }
 
   function status() {
+    if (transport === 'lark-cli') {
+      const cli = (cliProbe || probeLarkCliAuth)();
+      const cliAvailable = cli?.available === true;
+      const botReady = cli?.botReady === true;
+      const userReady = cli?.userReady === true;
+      const configured = Boolean(cliAvailable && (botReady || userReady));
+      const scopeCount = Number.isInteger(cli?.scopeCount) && cli.scopeCount >= 0 ? cli.scopeCount : 0;
+      const note = configured
+        ? (dryRun || !outboundArmed
+          ? '飞书已通过 lark-cli 接入（安全干跑/只读锁开启，不会自动外发）'
+          : '飞书已通过 lark-cli 接入')
+        : '已配置 lark-cli 通道，但本机 lark-cli 尚未就绪或未登录';
+      return {
+        ok: true,
+        id: 'feishu',
+        enabled,
+        transport: 'lark-cli',
+        dryRun,
+        outboundArmed,
+        allowRealEndpoint,
+        configured,
+        cliAvailable,
+        botReady,
+        userReady,
+        brand: cli?.brand === 'lark' ? 'lark' : 'feishu',
+        scopeCount,
+        allowChatsCount: allowChats.size,
+        allowUsersCount: allowUsers.size,
+        dailyUsed: dailyUsed(),
+        dailyLimit,
+        baseUrlKind: 'cli',
+        note,
+      };
+    }
     return {
       ok: true,
       id: 'feishu',
@@ -333,6 +370,10 @@ export function createFeishuAdapter(config = {}, deps = {}) {
   }
 
   async function attemptSend({ type, target, replyToMessageId, msgType, contentText }) {
+    if (transport === 'lark-cli') {
+      // 严禁自动调用 lark-cli im send；无 HTTP 凭据或未武装时一律 fail-closed。
+      return { ok: false, code: appId && appSecret ? FEISHU_CODES.outboundDisarmed : FEISHU_CODES.invalidCredentials };
+    }
     const checked = validateBaseUrl(baseUrl, allowRealEndpoint);
     if (!checked.ok) return { ok: false, code: checked.code };
     if (!appId || !appSecret) return { ok: false, code: FEISHU_CODES.invalidCredentials };
