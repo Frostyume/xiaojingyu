@@ -9387,6 +9387,7 @@ async function main() {
         status.workspaceApps = link.appAccess;
         status.workspaceTasks = link.taskAccess;
         status.workspaceTaskHistory = link.historyAccess;
+        status.workspaceAutoConnect = true;
       }
     } catch { /* keep health available */ }
     return status;

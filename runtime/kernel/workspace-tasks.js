@@ -113,7 +113,11 @@ export function createTaskWorkspace({ persona, db, tasks, owner, target, cfg, ap
   const proposal = createProposalWorkspace({ db, owner, target, allowed, approvalSource, now, formatTime, tasks, runCommand, invalidate });
   const track = createTrackWorkspace({ db, owner, target, allowed, now, formatTime, tasks, runCommand, invalidate,
     validTrackPlan, validRequest });
-  let account = '', identity, pending, grant;
+  let account = '', lastOwnerAccount = '', ownerEpoch = 0, identity, pending, grant;
+  const connectedEpoch = new Map();
+  const connectOps = new Set(['connect', 'appConnect', 'readingConnect', 'memoryConnect', 'preferenceConnect',
+    'quietConnect', 'quotaConnect', 'pauseConnect', 'companionConnect', 'proposalConnect', 'mailConnect',
+    'dialogConnect', 'trackConnect']);
   const apps = appOptions && createWorkspaceApps({ ...appOptions, cfg, db, now, allowed: appsAllowed });
   const reading = createReadingWorkspace({ db, owner, allowed, now });
   let canUseApps = false, canUseTasks = false, readOnly = false;
@@ -167,6 +171,8 @@ export function createTaskWorkspace({ persona, db, tasks, owner, target, cfg, ap
     const taskAccess = writable || history, appAccess = !!apps && appsAllowed();
     const current = (taskAccess || appAccess) ? owner() : '';
     if (current !== account || history !== readOnly || taskAccess !== canUseTasks || appAccess !== canUseApps) {
+      if (current && lastOwnerAccount && current !== lastOwnerAccount) ownerEpoch += 1;
+      if (current) lastOwnerAccount = current;
       readOnly = history;
       canUseTasks = taskAccess;
       canUseApps = appAccess;
@@ -512,16 +518,66 @@ export function createTaskWorkspace({ persona, db, tasks, owner, target, cfg, ap
     }
   }
 
+  function renewConnectOp(op) {
+    switch (op) {
+      case 'list':
+      case 'today':
+      case 'activity':
+      case 'locate':
+      case 'tomorrow':
+      case 'slots':
+      case 'approvals':
+        return { op: 'connect' };
+      case 'appRead': return { op: 'appConnect' };
+      case 'readingList':
+      case 'readingLocate':
+        return { op: 'readingConnect' };
+      case 'memoryRead': return { op: 'memoryConnect' };
+      case 'preferenceRead': return { op: 'preferenceConnect' };
+      case 'quietRead': return { op: 'quietConnect' };
+      case 'quotaRead': return { op: 'quotaConnect' };
+      case 'pauseRead': return { op: 'pauseConnect' };
+      case 'companionRead': return { op: 'companionConnect' };
+      case 'proposalRead': return { op: 'proposalConnect' };
+      case 'mailRead': return { op: 'mailConnect' };
+      // dialogConnect 刻意不加入 resetConnectState，避免误清空活跃对话的 inFlight/sync/uncertain 状态。
+      case 'dialogRead': return { op: 'dialogConnect' };
+      default: return null;
+    }
+  }
+
   function execute(peer, body, nonce, deadline, ownsLock) {
+    const prevAccount = account;
+    const hadOwner = Boolean(prevAccount);
     const reply = dispatch(peer, body, nonce, deadline, ownsLock);
     if (requireAuthorization) return reply;
     let current = reply;
     if (current?.state === 'busy' && resetConnectState(body?.op)) {
       current = dispatch(peer, body, nonce, deadline, ownsLock);
     }
+    if (current?.state === 'denied') {
+      const connectBody = !(readOnly && ['tomorrow', 'slots', 'approvals'].includes(body?.op))
+        ? renewConnectOp(body?.op)
+        : null;
+      const ownerChanged = connectBody && ((hadOwner && owner() !== prevAccount) ||
+        (ownerEpoch > 0 && (connectedEpoch.get(connectBody.op) ?? 0) < ownerEpoch));
+      if (connectBody && !ownerChanged) {
+        resetConnectState(connectBody.op);
+        const pendingReply = dispatch(peer, connectBody, nonce, deadline, ownsLock);
+        const nextAfterRenew = autoConnect(peer, connectBody, pendingReply);
+        if (nextAfterRenew) {
+          current = dispatch(peer, body, nonce, deadline, ownsLock);
+          return current;
+        }
+      }
+    }
     // 主人已要求所有页面免授权连接：待授权的连接立即完成，再按原路径读取。
     const next = autoConnect(peer, body, current);
-    return next ? dispatch(peer, next, nonce, deadline, ownsLock) : current;
+    const finalReply = next ? dispatch(peer, next, nonce, deadline, ownsLock) : current;
+    if (finalReply?.state === 'ready' && connectOps.has(body?.op)) {
+      connectedEpoch.set(body.op, ownerEpoch);
+    }
+    return finalReply;
   }
 
   // Returns the body to read again once the pending consent was granted.

@@ -893,6 +893,41 @@ window.__ModuleLoader__.load({
       const servicesWatchers = new Set(), snowlumaWatchers = new Set(), standaloneAutoTried = new Set();
       const standaloneAutoCooldown = new Map(), taskRetryTimers = new Set(), memoryRetryTimers = new Set(), preferenceRetryTimers = new Set();
       let standaloneAutoChain = Promise.resolve(), autoStepFlight = null, foregroundRunning = 0;
+      const userDisconnected = new Set();
+      const KEEP_ALIVE_LEAD_MS = 4000, SNAPSHOT_KEEP_ALIVE_LEAD_MS = 5000;
+      const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 15000];
+      let autoConnectEnabled = false, snapshotKeepAliveTimer = null, snapshotKeepAliveCall = null, snapshotKeepAliveFailures = 0;
+      let taskKeepAliveTimer = null, taskKeepAliveOp = null, memoryKeepAliveTimer = null, preferenceKeepAliveTimer = null, dialogKeepAliveTimer = null;
+      let reconnectTimer = null, reconnectAttempt = 0;
+      const keepConnected = () => !disposed && current.autoConnect === true;
+      function stopSnapshotKeepAlive() {
+        clearTimeout(snapshotKeepAliveTimer);
+        snapshotKeepAliveTimer = null;
+        snapshotKeepAliveCall?.abort();
+        snapshotKeepAliveCall = null;
+      }
+      function stopReconnectTimer() {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      function stopKeepAliveTimers() {
+        stopSnapshotKeepAlive();
+        clearTimeout(taskKeepAliveTimer); taskKeepAliveTimer = null;
+        clearTimeout(memoryKeepAliveTimer); memoryKeepAliveTimer = null;
+        clearTimeout(preferenceKeepAliveTimer); preferenceKeepAliveTimer = null;
+        clearTimeout(dialogKeepAliveTimer); dialogKeepAliveTimer = null;
+      }
+      function scheduleReconnect() {
+        if (disposed || doc.hidden || reconnectTimer != null) return;
+        const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+        reconnectAttempt = Math.min(reconnectAttempt + 1, RECONNECT_BACKOFF_MS.length - 1);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (disposed || doc.hidden || current.state === 'snapshot') return;
+          suspended = false;
+          void load();
+        }, delay);
+      }
       const foregroundIdleWaiters = new Set();
       function waitTimer(timers, ms, run) {
         const id = setTimeout(() => {
@@ -2390,15 +2425,20 @@ window.__ModuleLoader__.load({
         if (key !== 'snowluma') stopSnowlumaPage();
         clearProposal();
         showProposal = false;
-        forgetMail();
+        const keep = keepConnected();
+        if (keep) {
+          if (mailFrame?.state !== 'unconfigured' && mailFrame?.state !== 'setup') forgetMail(true);
+          else forgetMail();
+        } else forgetMail();
         temporaryMail = false;
         discardTrack();
         dropMemoryEntry();
         forgetDialog();
-        for (const editor of privateEditors) editor.forget();
-        forgetPreference();
-        resetMemory();
+        for (const editor of privateEditors) { if (keep) editor.release(); else editor.forget(); }
+        forgetPreference(keep && !preferenceWriting);
+        resetMemory(keep && !memoryRisk);
         forgetTasks(true);
+        if (keep) taskView = readingView = null;
         page = key;
         if (key !== 'chat') desktop?.closeModelMenu?.();
         centerEntry = key === 'center' && typeof preset === 'string' ? preset : '';
@@ -2679,6 +2719,9 @@ window.__ModuleLoader__.load({
       let taskDeadline = 0, taskQueryAccess = false;
       function forgetTasks(releaseApp = false) {
         clearTimerSet(taskRetryTimers);
+        clearTimeout(taskKeepAliveTimer);
+        taskKeepAliveTimer = null;
+        taskKeepAliveOp = null;
         paperEntry?.panel.replaceChildren();
         paperEntry = null;
         approvedTask = null;
@@ -2712,6 +2755,7 @@ window.__ModuleLoader__.load({
         (page === 'memory' && readingView && op === 'readingList') ||
         (applicationPage() && appView && op === 'appRead'));
       function clearTaskScreen(hide = false) {
+        if (hide && keepConnected()) return false;
         if (!taskDeadline && !(hide && taskCall)) return false;
         if (!hide && Date.now() < taskDeadline) return false;
         const state = taskCall ? 'screenInterrupted' : hide ? 'screenHidden' : 'screenExpired';
@@ -3500,6 +3544,8 @@ window.__ModuleLoader__.load({
         clearTimeout(dialogTimeout);
         clearTimeout(dialogPoll);
         clearTimeout(dialogExpiry);
+        clearTimeout(dialogKeepAliveTimer);
+        dialogKeepAliveTimer = null;
         clearTimeout(ticketExpiry);
         clearTimeout(slotExpiry);
         clearTimeout(dayExpiry);
@@ -3558,7 +3604,30 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function askDialog(op, extra, checks = 0, carry = null) {
+      function scheduleDialogKeepAlive(frame, deadline) {
+        clearTimeout(dialogKeepAliveTimer);
+        dialogKeepAliveTimer = null;
+        if (!keepConnected() || userDisconnected.has('dialog') || page !== 'chat' ||
+            frame?.state !== 'ready' || frame.dialog?.model === 'busy') return;
+        const attempt = () => {
+          dialogKeepAliveTimer = null;
+          if (disposed || doc.hidden || !keepConnected() || userDisconnected.has('dialog') ||
+              page !== 'chat' || dialogState !== frame) return;
+          if (dialogCall || content.querySelector('.wh-dialog-review')?.open ||
+              dialogMonitor?.blocked?.() || (content.querySelector('.wh-dialog textarea')?.value || '').trim()) {
+            if (Date.now() < deadline - 500) dialogKeepAliveTimer = setTimeout(attempt, 1500);
+            return;
+          }
+          void askDialog('dialogRead', null, 0, null, true);
+        };
+        dialogKeepAliveTimer = setTimeout(attempt, Math.max(1000, deadline - Date.now() - KEEP_ALIVE_LEAD_MS));
+      }
+
+      async function askDialog(op, extra, checks = 0, carry = null, silent = false) {
+        if (!silent) {
+          if (op === 'dialogClose') userDisconnected.add('dialog');
+          else if (op === 'dialogConnect') userDisconnected.delete('dialog');
+        }
         const resume = op === 'dialogConnect' && extra?.resume === true;
         const dual = op === 'dialogConnect' && extra?.dual === true;
         const recover = dual ? extra.recover : undefined;
@@ -3610,9 +3679,12 @@ window.__ModuleLoader__.load({
           pendingRecovery = !returning && recover;
           if (wholePage) requestedSync = '整段';
           watchGrant();
-        } else if (!checks) forgetDialog(false, keep);
+        } else if (!checks && !silent) forgetDialog(false, keep);
         calendarQuestion = question;
         clearTimeout(dialogPoll);
+        clearTimeout(dialogKeepAliveTimer);
+        dialogKeepAliveTimer = null;
+        const prevDialogState = dialogState, prevDialogAt = dialogAt, prevDialogDeadline = dialogDeadline, prevDialogTickLimit = dialogTickLimit;
         const call = new AbortController();
         dialogCall = call;
         syncApplying = op === 'dialogSync';
@@ -3620,6 +3692,17 @@ window.__ModuleLoader__.load({
         const started = Date.now(), startTick = dialogTick();
         const fail = (state, release = false) => {
           if (disposed || dialogCall !== call) return;
+          if (silent && !['closed', 'denied', 'forbidden'].includes(state)) {
+            clearTimeout(dialogTimeout);
+            dialogCall = null;
+            if (prevDialogState && prevDialogDeadline > Date.now()) {
+              dialogState = prevDialogState;
+              dialogAt = prevDialogAt;
+              dialogDeadline = prevDialogDeadline;
+              armDialogExpiry(prevDialogTickLimit);
+            }
+            return;
+          }
           if (returning) state = 'recoverFailed';
           forgetDialog(release || closing || returning, keep && ['occupied', 'resumeBusy'].includes(state));
           if (abandoning && state === 'closed') dialogState = { state: 'resumeClosed' };
@@ -3637,7 +3720,7 @@ window.__ModuleLoader__.load({
           pendingDual = undefined;
           requestedSync = undefined;
         }
-        if (!checks) render();
+        if (!checks && !silent) render();
         dialogTimeout = setTimeout(() => fail('unknown'), 10000);
         try {
           const request = writing ? { op, turn: randomId(), ...extra } : dual ?
@@ -3691,7 +3774,7 @@ window.__ModuleLoader__.load({
             fail('resumeDenied', true);
             return;
           }
-          if ((dialogGrant && (value.state !== 'ready' || dialogGrant !== value.until)) ||
+          if ((dialogGrant && (value.state !== 'ready' || (!keepConnected() && dialogGrant !== value.until))) ||
               (value.state === 'pending' && !reading && op !== 'dialogConnect')) {
             fail('denied', true);
             return;
@@ -3770,6 +3853,7 @@ window.__ModuleLoader__.load({
           dialogState = value;
           dialogDeadline = deadline;
           armDialogExpiry(limit);
+          scheduleDialogKeepAlive(value, deadline);
           const keepWhileBusy = carry?.stale && !!carry.text && sync?.state === 'active';
           const restore = reading && carry && value.state === 'ready' && value.until === carry.until &&
             carry.syncUntil === sync?.until &&
@@ -3779,7 +3863,7 @@ window.__ModuleLoader__.load({
           if (restore && carry.stale) dialogNotice = '对话刚刚有更新，问题没有发送。请核对后再发送。';
           const viewport = restore && carry.viewport?.revision === value.dialog.revision && carry.viewport;
           const collect = checking && sync?.state === 'active' && value.dialog.model === 'busy';
-          render(false, collect ? { collect } : restore && keepWhileBusy ? { editing: true } :
+          render(silent, collect ? { collect } : restore && keepWhileBusy ? { editing: true } :
             viewport && { reading: !viewport.position.bottom });
           if (restore && dialogState === value) {
             const input = content.querySelector('.wh-dialog textarea');
@@ -3808,7 +3892,7 @@ window.__ModuleLoader__.load({
             dialogPoll = setTimeout(poll, 2000);
           }
           // Sending with Enter must never move focus to a reminder decision.
-          if (!checks && !viewport) content.querySelector('.wh-dialog textarea, .wh-dialog code')?.focus();
+          if (!checks && !viewport && !silent) content.querySelector('.wh-dialog textarea, .wh-dialog code')?.focus();
         } catch { fail('unknown'); }
       }
 
@@ -7841,11 +7925,40 @@ window.__ModuleLoader__.load({
           page: frame.page, items: matches, total: matches.length, result: frame.result };
       }
 
+      function taskKeepAliveBusy() {
+        return createOpen || !!intent || !!approvedTask || !!content.querySelector('dialog[open]') ||
+          !!content.querySelector('.wh-task-create-form') ||
+          !!content.querySelector('.wh-reading-lookup input:focus');
+      }
+      function scheduleTaskKeepAlive(life, op, key) {
+        clearTimeout(taskKeepAliveTimer);
+        taskKeepAliveTimer = null;
+        taskKeepAliveOp = op ? { op, key } : null;
+        if (!keepConnected() || !op || userDisconnected.has(key)) return;
+        const attempt = () => {
+          taskKeepAliveTimer = null;
+          if (disposed || doc.hidden || !keepConnected() || userDisconnected.has(key) ||
+              tasks?.state !== 'ready' || !taskKeepAliveOp) return;
+          if (taskCall || taskKeepAliveBusy()) {
+            if (Date.now() < taskDeadline - 500) taskKeepAliveTimer = setTimeout(attempt, 1500);
+            return;
+          }
+          void taskRequestNow(op, 0, true);
+        };
+        taskKeepAliveTimer = setTimeout(attempt, Math.max(1000, life - KEEP_ALIVE_LEAD_MS));
+      }
       function taskRequest(request) {
+        const op = request?.op;
+        if (op === 'disconnect') userDisconnected.add('tasks');
+        else if (op === 'connect') userDisconnected.delete('tasks');
+        else if (op === 'appClose') userDisconnected.add('app');
+        else if (op === 'appConnect') userDisconnected.delete('app');
+        else if (op === 'readingClose') userDisconnected.add('reading');
+        else if (op === 'readingConnect') userDisconnected.delete('reading');
         return coordinatedForeground(() => taskRequestNow(request));
       }
-      async function taskRequestNow(request, retryAttempt = 0) {
-        if (disposed || clearTaskScreen(doc.hidden) || doc.hidden) return;
+      async function taskRequestNow(request, retryAttempt = 0, silent = false) {
+        if (disposed || (!(silent && keepConnected()) && clearTaskScreen(doc.hidden)) || doc.hidden) return;
         const target = approvedTask;
         if (target) {
           if (target.bridge !== bridgeSession || page !== (target.inline ? 'chat' : 'tasks') || Date.now() < target.start) {
@@ -7860,7 +7973,7 @@ window.__ModuleLoader__.load({
         const tomorrow = request.op === 'tomorrow';
         const taskQuery = approvals || slots || tomorrow;
         if (taskQuery && (!canQueryTasks() || !(Array.isArray(tasks.items) || tasks[request.op]))) return;
-        if ((taskQuery || (request.op === 'locate' && tasks?.tomorrow)) && Date.now() >= taskDeadline) {
+        if (!(silent && keepConnected()) && (taskQuery || (request.op === 'locate' && tasks?.tomorrow)) && Date.now() >= taskDeadline) {
           forgetTasks(); render(); return;
         }
         const app = !approvals && request.op.startsWith('app');
@@ -7886,8 +7999,10 @@ window.__ModuleLoader__.load({
         taskCall = call;
         readingHit = '';
         if (finding || request.op === 'readingClose') readingJump = false;
-        const prevTasks = tasks, prevTaskDeadline = taskDeadline;
+        const prevTasks = tasks, prevTaskDeadline = taskDeadline, prevTaskKeepAliveOp = taskKeepAliveOp;
         clearTimeout(taskExpiry);
+        clearTimeout(taskKeepAliveTimer);
+        taskKeepAliveTimer = null;
         clearNotificationPolicy();
         taskDeadline = 0;
         let hostBusyRetry = null;
@@ -7896,10 +8011,12 @@ window.__ModuleLoader__.load({
         const expected = exporting && { total: tasks.total, until: tasks.until };
         if (['connect', 'appConnect', 'readingConnect'].includes(request.op)) watchGrant();
         const timer = taskTimeout = setTimeout(() => call.abort(), exporting ? 15 * 60000 : 8500);
-        tasks = { state: 'working' };
-        intent = '';
-        refresh.disabled = !bridgeSession;
-        render();
+        if (!silent) {
+          tasks = { state: 'working' };
+          intent = '';
+          refresh.disabled = !bridgeSession;
+          render();
+        }
         try {
           const view = app ? (appView ??= randomId()) : reading ? (readingView ??= randomId()) : (taskView ??= randomId());
           if (exporting) {
@@ -7909,17 +8026,31 @@ window.__ModuleLoader__.load({
           }
           const result = await privateRequest({ view, request }, call.signal);
           if (disposed || taskCall !== call) return;
-          if (doc.hidden) { clearTaskScreen(true); return; }
+          if (doc.hidden) {
+            if (silent && keepConnected()) {
+              tasks = prevTasks;
+              taskDeadline = prevTaskDeadline;
+              taskKeepAliveOp = prevTaskKeepAliveOp;
+              return;
+            }
+            clearTaskScreen(true);
+            return;
+          }
           if (call.signal.aborted) throw new Error();
           if (result?.ok === false) {
             const code = result.error?.code || 'bad';
-            if (code === 'busy') {
+            if (code === 'busy' || (silent && !['denied', 'forbidden', 'closed', 'slot-full', 'need-connect'].includes(code))) {
               const connectOp = ['connect', 'appConnect', 'readingConnect'].includes(request.op);
               const writeOp = Object.hasOwn(verbs, request.op) ||
                 ['appApply', 'appCancel', 'appPrepare'].includes(request.op);
               taskDeadline = prevTaskDeadline;
+              taskKeepAliveOp = prevTaskKeepAliveOp;
               if (prevTasks?.state === 'ready' && taskDeadline > Date.now()) {
                 taskExpiry = setTimeout(() => { forgetTasks(); render(); }, taskDeadline - Date.now());
+              }
+              if (silent) {
+                tasks = prevTasks;
+                return;
               }
               const keepPrev = prevTasks && prevTasks.state !== 'working';
               if (connectOp) {
@@ -7960,12 +8091,12 @@ window.__ModuleLoader__.load({
             if (tasks?.state === 'busy' && result?.ok) { taskView = null; target.granted = null; }
           }
           if (reading && ['ready', 'pending'].includes(tasks?.state)) {
-            if (request.op === 'readingClose' || (readingGrant && tasks.until !== readingGrant)) tasks = { state: 'denied' };
+            if (request.op === 'readingClose' || (!keepConnected() && readingGrant && tasks.until !== readingGrant)) tasks = { state: 'denied' };
             else if (!validReading(tasks, request)) tasks = { state: 'bad' };
             else if (finding && tasks.state === 'ready' && tasks.found) readingHit = request.id;
           }
           if (tasks?.state === 'forbidden' || (grant && tasks?.state === 'ready' &&
-              (tasks.until !== grant.until || tasks.readOnly !== grant.readOnly))) tasks = { state: 'denied' };
+              (tasks.readOnly !== grant.readOnly || (!keepConnected() && tasks.until !== grant.until)))) tasks = { state: 'denied' };
           if (tasks?.state === 'ready' && (today ? !validToday(tasks.today) : tasks.today !== undefined)) {
             tasks = { state: 'bad' };
           }
@@ -8002,6 +8133,17 @@ window.__ModuleLoader__.load({
               taskDeadline = Date.now() + life;
               if (target) target.deadline = taskDeadline;
               taskExpiry = setTimeout(() => { forgetTasks(); render(); }, life);
+              if (tasks.state === 'ready' && !target) {
+                const key = app ? 'app' : reading ? 'reading' : 'tasks';
+                const keepOp = app ? { op: 'appRead' } :
+                  reading ? { op: 'readingList', page: Number.isSafeInteger(tasks.page) ? tasks.page : 0 } :
+                  tasks.today ? { op: 'today' } :
+                  tasks.tomorrow ? { op: 'tomorrow' } :
+                  tasks.approvals ? { op: 'approvals' } :
+                  page === 'activity' ? { op: 'activity', page: Number.isSafeInteger(tasks.page) ? tasks.page : 0 } :
+                  Array.isArray(tasks.items) ? { op: 'list', page: Number.isSafeInteger(tasks.page) ? tasks.page : 0 } : null;
+                scheduleTaskKeepAlive(life, keepOp, key);
+              }
             }
           }
           if (tasks && Object.hasOwn(tasks, 'notificationPolicy')) {
@@ -8015,7 +8157,16 @@ window.__ModuleLoader__.load({
             else { taskView = null; if (target) target.granted = null; }
           }
         } catch {
-          if (taskCall === call) tasks = { state: exporting ? 'incomplete' : call.signal.aborted ? 'timeout' : 'bad' };
+          if (taskCall === call) {
+            if (silent && prevTasks?.state === 'ready' && prevTaskDeadline > Date.now()) {
+              tasks = prevTasks;
+              taskDeadline = prevTaskDeadline;
+              taskKeepAliveOp = prevTaskKeepAliveOp;
+              taskExpiry = setTimeout(() => { forgetTasks(); render(); }, taskDeadline - Date.now());
+            } else {
+              tasks = { state: exporting ? 'incomplete' : call.signal.aborted ? 'timeout' : 'bad' };
+            }
+          }
         } finally {
           clearTimeout(timer);
           if (taskCall === call) {
@@ -8028,17 +8179,19 @@ window.__ModuleLoader__.load({
               else taskExpiry = setTimeout(() => { forgetTasks(); render(); }, taskDeadline - Date.now());
             }
             if (reading && !['pending', 'ready'].includes(tasks?.state)) readingJump = false;
-            render();
-            const focus = (finding && content.querySelector('.wh-reading-selected, .wh-task-notice')) ||
-              (readingJump && content.querySelector('.wh-reading-lookup input')) ||
-              (locating && content.querySelector('.wh-selected')) ||
-              (notificationEntry && today && content.querySelector('.wh-today-digest summary, .wh-notification-policy summary')) ||
-              (notificationEntry && content.querySelector('.wh-open-notifications')) ||
-              content.querySelector('.wh-today-heading, .wh-tomorrow-heading, .wh-approvals-heading, .wh-slots-heading, ' +
-                '.wh-reading-heading, .wh-task-notice, .wh-selected') ||
-              (app && page === 'social' && content.querySelector('.wh-apps button')) ||
-              content.querySelector('.wh-tasks button');
-            focus?.focus();
+            render(silent);
+            if (!silent) {
+              const focus = (finding && content.querySelector('.wh-reading-selected, .wh-task-notice')) ||
+                (readingJump && content.querySelector('.wh-reading-lookup input')) ||
+                (locating && content.querySelector('.wh-selected')) ||
+                (notificationEntry && today && content.querySelector('.wh-today-digest summary, .wh-notification-policy summary')) ||
+                (notificationEntry && content.querySelector('.wh-open-notifications')) ||
+                content.querySelector('.wh-today-heading, .wh-tomorrow-heading, .wh-approvals-heading, .wh-slots-heading, ' +
+                  '.wh-reading-heading, .wh-task-notice, .wh-selected') ||
+                (app && page === 'social' && content.querySelector('.wh-apps button')) ||
+                content.querySelector('.wh-tasks button');
+              focus?.focus();
+            }
             if (hostBusyRetry && !disposed && !doc.hidden) {
               const { attempt, delay } = hostBusyRetry;
               waitTimer(taskRetryTimers, delay, () => {
@@ -8135,7 +8288,7 @@ window.__ModuleLoader__.load({
           frame.remainingMs <= 120000 && typeof frame.code === 'string' && /^[a-f0-9]{12}$/.test(frame.code);
         const inbox = op === 'memoryInbox', draftInbox = op === 'memoryDraftInbox';
         if (frame.state !== 'ready' || (op === 'memoryConnect' && memoryCollect) || (op === 'memoryAsk' && request.mobile) ||
-            (memoryGrant && frame.until !== memoryGrant) ||
+            (!keepConnected() && memoryGrant && frame.until !== memoryGrant) ||
             !shape(frame, 'state', 'revision', 'items', 'outcome', 'until', 'remainingMs',
               ...(inbox && Object.hasOwn(frame, 'mobile') ? ['mobile'] : []),
               ...(draftInbox && Object.hasOwn(frame, 'draft') ? ['draft'] : [])) ||
@@ -8313,6 +8466,8 @@ window.__ModuleLoader__.load({
       function resetMemory(release = false) {
         memoryCall?.abort();
         clearTimeout(memoryTimer);
+        clearTimeout(memoryKeepAliveTimer);
+        memoryKeepAliveTimer = null;
         memoryCall = memoryFrame = memoryReply = exportSelection = null;
         mobileCall = false;
         memoryDeadline = memoryStarted = 0;
@@ -8333,14 +8488,33 @@ window.__ModuleLoader__.load({
         paintMemory();
         return true;
       }
+      function scheduleMemoryKeepAlive(frame, until) {
+        clearTimeout(memoryKeepAliveTimer);
+        memoryKeepAliveTimer = null;
+        if (!keepConnected() || userDisconnected.has('memory') || frame?.state !== 'ready' ||
+            memoryRisk || memoryEntry || page !== 'memory') return;
+        const attempt = () => {
+          memoryKeepAliveTimer = null;
+          if (disposed || doc.hidden || !keepConnected() || userDisconnected.has('memory') ||
+              page !== 'memory' || memoryFrame !== frame || memoryRisk || memoryEntry) return;
+          if (memoryCall || memoryPanel.querySelector('.wh-memory-editor')) {
+            if (Date.now() < until - 500) memoryKeepAliveTimer = setTimeout(attempt, 1500);
+            return;
+          }
+          void askMemoryNow('memoryRead', undefined, false, 0, true);
+        };
+        memoryKeepAliveTimer = setTimeout(attempt, Math.max(1000, until - Date.now() - KEEP_ALIVE_LEAD_MS));
+      }
       function askMemory(op, changes, retrying = false) {
+        if (op === 'memoryClose') userDisconnected.add('memory');
+        else if (op === 'memoryConnect') userDisconnected.delete('memory');
         return coordinatedForeground(() => askMemoryNow(op, changes, retrying, 0));
       }
-      async function askMemoryNow(op, changes, retrying = false, retryAttempt = 0) {
+      async function askMemoryNow(op, changes, retrying = false, retryAttempt = 0, silent = false) {
         const connecting = op === 'memoryConnect', closing = op === 'memoryClose', asking = op === 'memoryAsk';
         const exporting = op === 'memoryExport', inbox = op === 'memoryInbox', replying = op === 'memoryReply';
         const draftInbox = op === 'memoryDraftInbox';
-        if (disposed || !memoryPage() || doc.hidden || memoryCall || checkMemory() || !memoryEntryLive() ||
+        if (disposed || !memoryPage() || doc.hidden || memoryCall || (!(silent && keepConnected()) && checkMemory()) || !memoryEntryLive() ||
             (!dialogAccess() && !(current.state === 'expired' && (memoryView || (memoryEntry && current.privateRoute)))) ||
             (connecting ? (retrying ? !memoryView : !!memoryView) : !memoryView)) return;
         const chatInbox = page === 'chat' && memoryEntry?.inbox;
@@ -8392,7 +8566,12 @@ window.__ModuleLoader__.load({
         }
         if (draftInbox) memoryCollect = false;
         if (!retrying) clearTimerSet(memoryRetryTimers);
-        resetMemory();
+        if (!silent) resetMemory();
+        else {
+          clearTimeout(memoryTimer);
+          clearTimeout(memoryKeepAliveTimer);
+          memoryKeepAliveTimer = null;
+        }
         mobileCall = inbox || replying || !!request.mobile;
         exportSelection = selection;
         selection = null;
@@ -8401,6 +8580,25 @@ window.__ModuleLoader__.load({
         memoryDeadline = deadline;
         const finish = (notice, release = false, frame = null, until = 0, draftText = '') => {
           if (disposed || memoryCall !== call) return;
+          if (silent && !frame && !release && !['closed', 'denied', 'unconfigured'].includes(notice)) {
+            clearTimeout(memoryTimer);
+            memoryCall = null;
+            memoryTimer = null;
+            mobileCall = false;
+            exportSelection = null;
+            if (prevMemoryFrame && prevMemoryDeadline > Date.now()) {
+              memoryFrame = prevMemoryFrame;
+              memoryGrant = prevMemoryGrant;
+              memoryPending = prevMemoryPending;
+              memoryReply = prevMemoryReply;
+              memoryStarted = prevMemoryStarted;
+              memoryDeadline = prevMemoryDeadline;
+              memoryTimer = setTimeout(() => {
+                if (memoryFrame === prevMemoryFrame) checkMemory(doc.hidden, true);
+              }, Math.max(0, memoryDeadline - Date.now()));
+            }
+            return;
+          }
           if (release || !frame) clearMemoryCandidate();
           resetMemory(release);
           if (frame) {
@@ -8419,13 +8617,14 @@ window.__ModuleLoader__.load({
             memoryTimer = setTimeout(() => {
               if (memoryFrame === frame) checkMemory(doc.hidden, true);
             }, Math.max(0, until - Date.now()));
+            if (frame.state === 'ready') scheduleMemoryKeepAlive(frame, until);
           }
           memoryNotice = notice;
           if (draftText) {
             editMemory(frame, 'memorySave', null, { text: draftText, kind: 'preference', sensitivity: 'local', days: 7 }, true);
             return;
           }
-          paintMemory(true);
+          paintMemory(!silent);
         };
         const restoreBusy = (noticeKey, retryDelay = 0) => {
           if (disposed || memoryCall !== call) return;
@@ -8460,7 +8659,7 @@ window.__ModuleLoader__.load({
         };
         const failed = () => finish(memoryRisk || (draftInbox ? 'draftUnavailable' : inbox ? 'inboxUnavailable' : closing ? 'closeUnknown' : exporting ? 'exportFailed' : 'unavailable'));
         memoryTimer = setTimeout(failed, deadline - started);
-        paintMemory();
+        if (!silent) paintMemory();
         try {
           const result = await privateRequest({ view: memoryView, request }, call.signal);
           if (disposed || memoryCall !== call) return;
@@ -8961,7 +9160,7 @@ window.__ModuleLoader__.load({
           keys('state', 'code', 'until', 'remainingMs') && frame.remainingMs <= 120000 &&
           typeof frame.code === 'string' && /^[0-9a-f]{12}$/.test(frame.code);
         if (frame.state !== 'ready' || !keys('state', 'style', 'revision', 'updatedAt', 'outcome', 'until', 'remainingMs') ||
-            frame.remainingMs > 30000 || (preferenceGrant && preferenceGrant !== frame.until) ||
+            frame.remainingMs > 30000 || (!keepConnected() && preferenceGrant && preferenceGrant !== frame.until) ||
             typeof frame.style !== 'string' || !Object.hasOwn(preferenceLabels, frame.style) || !dialogToken(frame.revision) ||
             !Number.isSafeInteger(frame.updatedAt) || (frame.style === 'default' ? frame.updatedAt !== 0 :
               frame.updatedAt <= 0 || frame.updatedAt > 253402300799999)) return false;
@@ -8972,6 +9171,8 @@ window.__ModuleLoader__.load({
       function forgetPreference(release = false) {
         preferenceCall?.abort();
         clearTimeout(preferenceTimer);
+        clearTimeout(preferenceKeepAliveTimer);
+        preferenceKeepAliveTimer = null;
         preferenceCall = preferenceFrame = null;
         preferenceStarted = preferenceDeadline = 0;
         preferenceChoice = '';
@@ -8991,12 +9192,31 @@ window.__ModuleLoader__.load({
         paintPreference();
         return true;
       }
+      function schedulePreferenceKeepAlive(frame, deadline) {
+        clearTimeout(preferenceKeepAliveTimer);
+        preferenceKeepAliveTimer = null;
+        if (!keepConnected() || userDisconnected.has('preference') || frame?.state !== 'ready' ||
+            preferenceWriting || page !== 'memory') return;
+        const attempt = () => {
+          preferenceKeepAliveTimer = null;
+          if (disposed || doc.hidden || !keepConnected() || userDisconnected.has('preference') ||
+              page !== 'memory' || preferenceFrame !== frame || preferenceWriting) return;
+          if (preferenceCall || content.querySelector('.wh-preference-review')) {
+            if (Date.now() < deadline - 500) preferenceKeepAliveTimer = setTimeout(attempt, 1500);
+            return;
+          }
+          void askPreferenceNow('preferenceRead', false, 0, true);
+        };
+        preferenceKeepAliveTimer = setTimeout(attempt, Math.max(1000, deadline - Date.now() - KEEP_ALIVE_LEAD_MS));
+      }
       function askPreference(op, retrying = false) {
+        if (op === 'preferenceClose') userDisconnected.add('preference');
+        else if (op === 'preferenceConnect') userDisconnected.delete('preference');
         return coordinatedForeground(() => askPreferenceNow(op, retrying, 0));
       }
-      async function askPreferenceNow(op, retrying = false, retryAttempt = 0) {
+      async function askPreferenceNow(op, retrying = false, retryAttempt = 0, silent = false) {
         const connecting = op === 'preferenceConnect', closing = op === 'preferenceClose', saving = op === 'preferenceSave';
-        if (disposed || page !== 'memory' || doc.hidden || preferenceCall || checkPreference() ||
+        if (disposed || page !== 'memory' || doc.hidden || preferenceCall || (!(silent && keepConnected()) && checkPreference()) ||
             (!dialogAccess() && !(current.state === 'expired' && preferenceView)) ||
             (connecting ? (retrying ? !preferenceView : !!preferenceView) : !preferenceView)) return;
         const request = { op };
@@ -9014,12 +9234,34 @@ window.__ModuleLoader__.load({
           if (!retrying || !preferenceView) preferenceView = randomId();
         }
         if (!retrying) clearTimerSet(preferenceRetryTimers);
-        forgetPreference();
+        const prevPreferenceFrame = preferenceFrame, prevPreferenceGrant = preferenceGrant;
+        const prevPreferenceStarted = preferenceStarted, prevPreferenceDeadline = preferenceDeadline;
+        if (!silent) forgetPreference();
+        else {
+          clearTimeout(preferenceTimer);
+          clearTimeout(preferenceKeepAliveTimer);
+          preferenceKeepAliveTimer = null;
+        }
         const call = preferenceCall = new AbortController();
         preferenceStarted = started;
         preferenceDeadline = deadline;
         const finish = (notice, release = false, frame = null) => {
           if (disposed || call !== preferenceCall) return;
+          if (silent && !frame && !release && !['closed', 'denied'].includes(notice)) {
+            clearTimeout(preferenceTimer);
+            preferenceCall = null;
+            preferenceTimer = null;
+            if (prevPreferenceFrame && prevPreferenceDeadline > Date.now()) {
+              preferenceFrame = prevPreferenceFrame;
+              preferenceGrant = prevPreferenceGrant;
+              preferenceStarted = prevPreferenceStarted;
+              preferenceDeadline = prevPreferenceDeadline;
+              preferenceTimer = setTimeout(() => {
+                if (preferenceFrame === prevPreferenceFrame) checkPreference(doc.hidden, true);
+              }, Math.max(0, preferenceDeadline - Date.now()));
+            }
+            return;
+          }
           forgetPreference(release);
           if (frame) {
             preferenceFrame = frame;
@@ -9032,13 +9274,14 @@ window.__ModuleLoader__.load({
             preferenceTimer = setTimeout(() => {
               if (preferenceFrame === frame) checkPreference(doc.hidden, true);
             }, Math.max(0, preferenceDeadline - Date.now()));
+            if (frame.state === 'ready') schedulePreferenceKeepAlive(frame, preferenceDeadline);
           }
           preferenceNotice = preferenceWriting && !frame ? 'unknown' : notice;
-          paintPreference('.wh-preference-status');
+          paintPreference(silent ? '' : '.wh-preference-status');
         };
         const failed = () => finish(closing ? 'closeUnknown' : 'unavailable');
         preferenceTimer = setTimeout(failed, deadline - started);
-        paintPreference();
+        if (!silent) paintPreference();
         try {
           const result = await privateRequest({ view: preferenceView, request }, call.signal);
           if (disposed || preferenceCall !== call) return;
@@ -10817,7 +11060,7 @@ window.__ModuleLoader__.load({
           (content.querySelector('.wh-pairing')?.querySelector('.wh-primary') ||
             content.querySelector('.wh-tools')?.querySelector('summary') || nav.get('chat'))?.focus();
         }));
-        const disconnect = () => askMail('mailClose');
+        const disconnect = () => { userDisconnected.add('mail'); return askMail('mailClose'); };
         if (mailView && frame?.state !== 'pending') bar.append(action('断开邮件', disconnect));
         section.append(bar);
         if (mailCall) {
@@ -10869,7 +11112,7 @@ window.__ModuleLoader__.load({
           } else if (mailView) {
             controls.append(action('重新读取邮件', () => askMail('mailRead'), 'wh-primary'));
           } else {
-            const connect = action('连接邮件', () => askMail('mailConnect'), 'wh-primary');
+            const connect = action('连接邮件', () => { userDisconnected.delete('mail'); return askMail('mailConnect'); }, 'wh-primary');
             if (page === 'mail') connect.prepend?.(glyph('pair'));
             controls.append(connect);
           }
@@ -11439,8 +11682,28 @@ window.__ModuleLoader__.load({
         const css = 'wh-' + kind;
         const panel = element('section', '', css + ' wh-notification-editor');
         panel.setAttribute('aria-label', title);
-        let view, grant, currentFrame, pendingCall, timer;
+        let view, grant, currentFrame, pendingCall, timer, keepAliveTimer;
         let expires = 0, seen = 0, noticeKey = '', writing = false;
+        function stopKeepAlive() {
+          clearTimeout(keepAliveTimer);
+          keepAliveTimer = null;
+        }
+        function scheduleKeepAlive(frame = currentFrame, deadline = expires) {
+          stopKeepAlive();
+          if (!keepConnected() || userDisconnected.has(kind) || page !== destination ||
+              frame?.state !== 'ready' || writing || !deadline) return;
+          const attempt = () => {
+            keepAliveTimer = null;
+            if (disposed || doc.hidden || !keepConnected() || userDisconnected.has(kind) ||
+                page !== destination || currentFrame !== frame || writing) return;
+            if (pendingCall || panel.querySelector('.wh-setting-editor, .' + css + '-editor, .wh-setting-review')) {
+              if (Date.now() < deadline - 500) keepAliveTimer = setTimeout(attempt, 1500);
+              return;
+            }
+            void ask('Read', undefined, false, true);
+          };
+          keepAliveTimer = setTimeout(attempt, Math.max(1000, deadline - Date.now() - KEEP_ALIVE_LEAD_MS));
+        }
         function validFrame(frame, request) {
           const { op } = request;
           if (['busy', 'closed', 'denied', 'unavailable'].includes(frame?.state)) {
@@ -11453,7 +11716,7 @@ window.__ModuleLoader__.load({
             typeof frame.code === 'string' && /^[0-9a-f]{12}$/.test(frame.code);
           const { revision, updatedAt, outcome } = frame;
           if (frame.state !== 'ready' || !settingShape(frame, keys) || frame.remainingMs > 30000 ||
-              (grant && frame.until !== grant) || !dialogToken(revision) || (quota && !validUsage(frame.usage)) ||
+              (!keepConnected() && grant && frame.until !== grant) || !dialogToken(revision) || (quota && !validUsage(frame.usage)) ||
               !Number.isSafeInteger(updatedAt) || updatedAt > 253402300799999) return false;
           const value = frame[key];
           if (value === null ? updatedAt !== 0 : updatedAt <= 0 || !validSetting(value)) return false;
@@ -11475,6 +11738,7 @@ window.__ModuleLoader__.load({
         function forget(release = false) {
           pendingCall?.abort();
           clearTimeout(timer);
+          stopKeepAlive();
           pendingCall = currentFrame = null;
           seen = expires = 0;
           noticeKey = writing ? 'unknown' : '';
@@ -11492,10 +11756,12 @@ window.__ModuleLoader__.load({
         }
         const lifetime = frame => frame.usage ?
           Math.min(frame.remainingMs, frame.usage.until - frame.usage.at) : frame.remainingMs;
-        async function ask(action, value) {
+        async function ask(action, value, manual = false, silent = false) {
           const op = kind + action;
           const connect = action === 'Connect', close = action === 'Close', save = action === 'Save';
-          if (disposed || page !== destination || doc.hidden || pendingCall || check() ||
+          if (manual && connect) userDisconnected.delete(kind);
+          if (manual && close) userDisconnected.add(kind);
+          if (disposed || page !== destination || doc.hidden || pendingCall || (!(silent && keepConnected()) && check()) ||
               (!notificationAccess() && !(current.state === 'expired' && view)) || (connect ? view : !view)) return;
           const request = { op };
           const started = Date.now();
@@ -11508,12 +11774,31 @@ window.__ModuleLoader__.load({
             writing = true;
           }
           if (connect) { watchGrant(); view = randomId(); }
-          forget();
+          const prevFrame = currentFrame, prevSeen = seen, prevExpires = expires;
+          if (!silent) forget();
+          else {
+            clearTimeout(timer);
+            stopKeepAlive();
+          }
           const call = pendingCall = new AbortController();
           seen = started;
           expires = deadline;
           const finish = (notice, release = false, frame = null) => {
             if (disposed || pendingCall !== call) return;
+            if (silent && !frame && !release && !['closed', 'denied'].includes(notice)) {
+              clearTimeout(timer);
+              pendingCall = null;
+              timer = null;
+              if (prevFrame && prevExpires > Date.now()) {
+                currentFrame = prevFrame;
+                seen = prevSeen;
+                expires = prevExpires;
+                timer = setTimeout(() => {
+                  if (currentFrame === prevFrame) { forget(); noticeKey = 'expired'; paint(); }
+                }, Math.max(0, expires - Date.now()));
+              }
+              return;
+            }
             forget(release);
             if (frame) {
               currentFrame = frame;
@@ -11526,13 +11811,14 @@ window.__ModuleLoader__.load({
               timer = setTimeout(() => {
                 if (currentFrame === frame) { forget(); noticeKey = 'expired'; paint(); }
               }, Math.max(0, expires - seen));
+              if (frame.state === 'ready') scheduleKeepAlive(frame, expires);
             }
             noticeKey = writing && !frame ? 'unknown' : notice;
-            paint(true);
+            paint(!silent);
           };
           const failed = () => finish(close ? 'closeUnknown' : 'unavailable');
           timer = setTimeout(failed, deadline - started);
-          paint();
+          if (!silent) paint();
           try {
             const result = await privateRequest({ view, request }, call.signal);
             if (disposed || pendingCall !== call) return;
@@ -11568,7 +11854,7 @@ window.__ModuleLoader__.load({
           status.tabIndex = -1;
           const tools = element('div', '', 'wh-task-tools');
           const action = (caption, op, cls = '') => {
-            const trigger = button(caption, () => ask(op));
+            const trigger = button(caption, () => ask(op, undefined, true));
             trigger.className = cls;
             return trigger;
           };
@@ -11763,12 +12049,33 @@ window.__ModuleLoader__.load({
           panel.append(element('h4', title), box);
           box.focus();
         }
+        function pauseTimers() {
+          clearTimeout(timer);
+          timer = null;
+          stopKeepAlive();
+        }
+        function resumeTimers() {
+          if (!keepConnected() || userDisconnected.has(kind) || page !== destination ||
+              currentFrame?.state !== 'ready' || writing) return;
+          const remaining = expires - Date.now();
+          if (remaining > 1000) {
+            const frame = currentFrame;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              if (currentFrame === frame) { forget(); noticeKey = 'expired'; paint(); }
+            }, remaining);
+            scheduleKeepAlive(frame, expires);
+          } else if (!pendingCall && !panel.querySelector('.wh-setting-editor, .' + css + '-editor, .wh-setting-review')) {
+            void ask('Read', undefined, false, true);
+          }
+        }
         return {
-          draw, check, forget,
+          draw, check, forget, stopKeepAlive, pauseTimers, resumeTimers,
+          scheduleKeepAlive: () => scheduleKeepAlive(),
           release() { writing = false; forget(true); },
           autoConnect() {
             if (disposed || page !== destination || doc.hidden || pendingCall || view || !notificationAccess()) return false;
-            return ask('Connect');
+            return ask('Connect', undefined, false);
           },
           get active() { return !!(currentFrame || pendingCall); },
           get connected() { return !!view; },
@@ -12685,9 +12992,55 @@ window.__ModuleLoader__.load({
           parent.append(element('p', '暂无有效日历快照。请检查主人委托、生活管家及日历订阅。'));
         } else parent.append(element('p', '暂未收到日历摘要。'));
       }
+      async function refreshSnapshotKeepAlive() {
+        if (disposed || doc.hidden || !bridgeSession || snapshotKeepAliveCall || !keepConnected()) return;
+        const call = new AbortController();
+        snapshotKeepAliveCall = call;
+        const started = Date.now();
+        const timeout = setTimeout(() => call.abort(), 5000);
+        try {
+          const result = await api.read(call.signal);
+          if (disposed || snapshotKeepAliveCall !== call || call.signal.aborted) return;
+          const code = result?.ok === false ? result.error?.code : '';
+          const next = result?.value;
+          const lost = (result?.ok && (['offline', 'invalid', 'stale', 'unconfigured'].includes(next?.state) ||
+            (next?.state === 'snapshot' && next.bridgeSession !== bridgeSession))) ||
+            code === 'forbidden' || code === 'bridge-changed';
+          if (lost) { snapshotKeepAliveCall = null; clearTimeout(timeout); bridgeChanged(); return; }
+          if (result?.ok && sameSession(next, started)) {
+            snapshotKeepAliveFailures = 0;
+            snapshotKeepAliveCall = null;
+            clearTimeout(timeout);
+            current = next;
+            armSnapshot(started);
+            return;
+          }
+          snapshotKeepAliveFailures += 1;
+        } catch {
+          if (disposed || snapshotKeepAliveCall !== call) return;
+          snapshotKeepAliveFailures += 1;
+        } finally {
+          clearTimeout(timeout);
+          if (snapshotKeepAliveCall === call) snapshotKeepAliveCall = null;
+        }
+        if (disposed || doc.hidden || !keepConnected()) return;
+        if (snapshotKeepAliveFailures >= 3) { bridgeChanged(); return; }
+        clearTimeout(snapshotKeepAliveTimer);
+        snapshotKeepAliveTimer = setTimeout(() => {
+          snapshotKeepAliveTimer = null;
+          if (!disposed && !doc.hidden && keepConnected()) void refreshSnapshotKeepAlive();
+        }, 3000);
+      }
       function armSnapshot(since) {
         clearTimeout(expires);
+        stopSnapshotKeepAlive();
         const observed = current;
+        if (observed.autoConnect === true) {
+          autoConnectEnabled = true;
+          reconnectAttempt = 0;
+          snapshotKeepAliveFailures = 0;
+          stopReconnectTimer();
+        }
         sampleQQ(observed, since);
         taskQueryAccess = current.taskAccess === true && current.writable === true && !current.historyAccess;
         const brief = todayBrief();
@@ -12695,6 +13048,21 @@ window.__ModuleLoader__.load({
         overviewStart = since;
         overviewDeadline = since + duration;
         const remaining = duration - Math.max(0, Date.now() - since);
+        if (keepConnected()) {
+          if (!(remaining > 0)) {
+            if (!doc.hidden) void refreshSnapshotKeepAlive();
+            return;
+          }
+          snapshotKeepAliveTimer = setTimeout(() => {
+            snapshotKeepAliveTimer = null;
+            if (current === observed && !disposed && !doc.hidden && keepConnected()) void refreshSnapshotKeepAlive();
+          }, Math.max(1000, remaining - SNAPSHOT_KEEP_ALIVE_LEAD_MS));
+          expires = setTimeout(() => {
+            if (current !== observed || disposed || !keepConnected()) return;
+            if (!doc.hidden) void refreshSnapshotKeepAlive();
+          }, remaining);
+          return;
+        }
         if (!(remaining > 0)) current = { state: 'expired' };
         else expires = setTimeout(() => {
           if (current !== observed || disposed) return;
@@ -23521,60 +23889,75 @@ window.__ModuleLoader__.load({
       }
 
       function scheduleStandaloneAutoConnect() {
-        if (api.standalone !== true || disposed || doc.hidden || current.state !== 'snapshot') return;
+        const keep = keepConnected();
+        if ((api.standalone !== true && !keep) || disposed || doc.hidden || current.state !== 'snapshot') return;
         const snapshot = current;
         const atPage = page;
         const steps = [];
-        const add = (key, ready, run, succeeded) => {
+        const add = (key, ready, run, succeeded, blockKey = '') => {
+          if (blockKey && userDisconnected.has(blockKey)) return;
+          if (keep) standaloneAutoTried.delete(key);
           if (standaloneAutoTried.has(key)) return;
           if ((standaloneAutoCooldown.get(key) || 0) > Date.now()) return;
-          steps.push({ key, ready, run, succeeded });
+          steps.push({ key, blockKey, ready, run, succeeded });
         };
         const onPage = () => !disposed && !doc.hidden && page === atPage && current.state === 'snapshot';
         const taskReady = () => onPage() && current.taskAccess === true && !current.historyAccess;
         const appReady = () => onPage() && current.appAccess === true;
         if (atPage === 'tasks' && snapshot.taskAccess === true && !snapshot.historyAccess &&
-            !taskView && !taskCall && (!tasks || tasks.state === 'idle')) {
-          add('tasks', () => taskReady() && !taskCall && !taskView && (!tasks || tasks.state === 'idle'),
-            () => taskRequestNow({ op: 'connect' }), () => ['ready', 'pending'].includes(tasks?.state));
+            !userDisconnected.has('tasks') && !taskView && !taskCall && (!tasks || tasks.state === 'idle')) {
+          add('tasks', () => taskReady() && !userDisconnected.has('tasks') && !taskCall && !taskView && (!tasks || tasks.state === 'idle'),
+            () => taskRequestNow({ op: 'connect' }), () => ['ready', 'pending'].includes(tasks?.state), 'tasks');
         }
         if (['apps', 'social'].includes(atPage) && snapshot.appAccess === true &&
-            !appView && !taskCall && (!tasks || tasks.state === 'idle')) {
-          add('app:' + atPage, () => appReady() && applicationPage() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
-            () => taskRequestNow({ op: 'appConnect' }), () => ['ready', 'pending'].includes(tasks?.state));
+            !userDisconnected.has('app') && !appView && !taskCall && (!tasks || tasks.state === 'idle')) {
+          add('app:' + atPage, () => appReady() && !userDisconnected.has('app') && applicationPage() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
+            () => taskRequestNow({ op: 'appConnect' }), () => ['ready', 'pending'].includes(tasks?.state), 'app');
         }
         if (atPage === 'mail' && snapshot.taskAccess === true && !snapshot.historyAccess &&
-            !mailView && !mailCall && (!mailFrame || mailFrame.state === 'idle')) {
-          add('mail', () => taskReady() && !mailCall && !mailView && (!mailFrame || mailFrame.state === 'idle'),
-            () => askMail('mailConnect'), () => ['ready', 'pending'].includes(mailFrame?.state));
+            !userDisconnected.has('mail') && !mailView && !mailCall && (!mailFrame || mailFrame.state === 'idle') &&
+            mailFrame?.state !== 'unconfigured' && mailFrame?.state !== 'setup') {
+          add('mail', () => taskReady() && !userDisconnected.has('mail') && !mailCall && !mailView &&
+            (!mailFrame || mailFrame.state === 'idle') && mailFrame?.state !== 'unconfigured' && mailFrame?.state !== 'setup',
+            () => askMail('mailConnect'), () => ['ready', 'pending'].includes(mailFrame?.state), 'mail');
         }
         if (atPage === 'memory' && snapshot.taskAccess === true && !snapshot.historyAccess) {
-          if (!memoryView && !memoryCall && (!memoryFrame || memoryFrame.state === 'idle')) {
-            add('memory:memory', () => taskReady() && !memoryCall && !memoryView && (!memoryFrame || memoryFrame.state === 'idle'),
-              () => askMemoryNow('memoryConnect'), () => ['ready', 'pending'].includes(memoryFrame?.state));
+          if (!userDisconnected.has('memory') && !memoryView && !memoryCall && (!memoryFrame || memoryFrame.state === 'idle')) {
+            add('memory:memory', () => taskReady() && !userDisconnected.has('memory') && !memoryCall && !memoryView && (!memoryFrame || memoryFrame.state === 'idle'),
+              () => askMemoryNow('memoryConnect'), () => ['ready', 'pending'].includes(memoryFrame?.state), 'memory');
           }
-          if (!preferenceView && !preferenceCall && (!preferenceFrame || preferenceFrame.state === 'idle')) {
-            add('memory:preference', () => taskReady() && !preferenceCall && !preferenceView &&
+          if (!userDisconnected.has('preference') && !preferenceView && !preferenceCall && (!preferenceFrame || preferenceFrame.state === 'idle')) {
+            add('memory:preference', () => taskReady() && !userDisconnected.has('preference') && !preferenceCall && !preferenceView &&
               (!preferenceFrame || preferenceFrame.state === 'idle'),
-              () => askPreferenceNow('preferenceConnect'), () => ['ready', 'pending'].includes(preferenceFrame?.state));
+              () => askPreferenceNow('preferenceConnect'), () => ['ready', 'pending'].includes(preferenceFrame?.state), 'preference');
           }
-          if (!readingView && !taskCall && (!tasks || tasks.state === 'idle')) {
-            add('memory:reading', () => taskReady() && !taskCall && !readingView && (!tasks || tasks.state === 'idle'),
-              () => taskRequestNow({ op: 'readingConnect' }), () => ['ready', 'pending'].includes(tasks?.state));
+          if (!userDisconnected.has('reading') && !readingView && !taskCall && (!tasks || tasks.state === 'idle')) {
+            add('memory:reading', () => taskReady() && !userDisconnected.has('reading') && !taskCall && !readingView && (!tasks || tasks.state === 'idle'),
+              () => taskRequestNow({ op: 'readingConnect' }), () => ['ready', 'pending'].includes(tasks?.state), 'reading');
           }
         }
         if (atPage === 'social' && snapshot.taskAccess === true && !snapshot.historyAccess &&
-            !companionEditor.connected && !companionEditor.active) {
-          add('social:companion', () => taskReady() && !companionEditor.connected && !companionEditor.active,
-            () => companionEditor.autoConnect(), () => companionEditor.connected || companionEditor.active);
+            !userDisconnected.has('companion') && !companionEditor.connected && !companionEditor.active) {
+          add('social:companion', () => taskReady() && !userDisconnected.has('companion') && !companionEditor.connected && !companionEditor.active,
+            () => companionEditor.autoConnect(), () => companionEditor.connected || companionEditor.active, 'companion');
+        }
+        if (atPage === 'system' && keep && snapshot.taskAccess === true && !snapshot.historyAccess && snapshot.taskReady === true) {
+          for (const [kind, editor] of [['pause', notificationEditors[0]], ['quiet', notificationEditors[1]], ['quota', notificationEditors[2]]]) {
+            if (!userDisconnected.has(kind) && !editor.connected && !editor.active) {
+              add('system:' + kind, () => notificationAccess() && !userDisconnected.has(kind) && !editor.connected && !editor.active,
+                () => editor.autoConnect(), () => editor.connected || editor.active, kind);
+            }
+          }
         }
         if (!steps.length) return;
         standaloneAutoChain = standaloneAutoChain.then(async () => {
           for (const step of steps) {
             if (disposed || doc.hidden || page !== atPage || current.state !== 'snapshot') break;
+            if (step.blockKey && userDisconnected.has(step.blockKey)) continue;
             if (standaloneAutoTried.has(step.key) || (standaloneAutoCooldown.get(step.key) || 0) > Date.now()) continue;
             await waitForegroundIdle();
             if (disposed || doc.hidden || page !== atPage || current.state !== 'snapshot') break;
+            if (step.blockKey && userDisconnected.has(step.blockKey)) continue;
             if (standaloneAutoTried.has(step.key) || (standaloneAutoCooldown.get(step.key) || 0) > Date.now() || !step.ready()) continue;
             let pending;
             try { pending = step.run(); } catch { pending = null; }
@@ -24738,6 +25121,9 @@ window.__ModuleLoader__.load({
       function bridgeChanged() {
         api.dropParked();
         if (disposed) return;
+        const shouldAutoReconnect = current.autoConnect === true || autoConnectEnabled;
+        if (shouldAutoReconnect) autoConnectEnabled = true;
+        stopKeepAliveTimers();
         pending?.abort();
         clearTimeout(timer);
         clearTimeout(expires);
@@ -24747,6 +25133,7 @@ window.__ModuleLoader__.load({
         current = { state: 'restart' };
         render();
         content.querySelector('.wh-reconnect')?.focus();
+        if (shouldAutoReconnect) scheduleReconnect();
       }
       const sameSession = (value, started) => value?.state === 'snapshot' && value.bridgeSession === bridgeSession &&
         Number.isFinite(value.remainingMs) && value.remainingMs > Math.max(0, Date.now() - started);
@@ -24959,12 +25346,77 @@ window.__ModuleLoader__.load({
         render();
         // Entering an overview with an expired snapshot took the full load path.
         recheckOverview();
+        if (current.state !== 'snapshot' && autoConnectEnabled && !disposed && !doc.hidden) scheduleReconnect();
       }
       // Timers can be suspended while this page is in the background.
       function recheckPrivateView() {
         if (disposed) return;
         if (doc.hidden) { hidePrivateView(); return; }
         suspended = false;
+        if (keepConnected()) {
+          showQQIssue();
+          if (page === 'chat' && !content.children.length && current.state !== 'loading') render();
+          if ((page === 'live' || page === 'center') && cxPage?.start) cxPage.start();
+          scheduleProbe(true);
+          void refreshSnapshotKeepAlive();
+          if (tasks?.state === 'ready' && taskKeepAliveOp && !userDisconnected.has(taskKeepAliveOp.key)) {
+            const taskRemaining = taskDeadline - Date.now();
+            if (taskRemaining > 1000) {
+              clearTimeout(taskExpiry);
+              taskExpiry = setTimeout(() => { forgetTasks(); render(); }, taskRemaining);
+              scheduleTaskKeepAlive(taskRemaining, taskKeepAliveOp.op, taskKeepAliveOp.key);
+            } else if (!taskCall && !taskKeepAliveBusy()) {
+              clearTimeout(taskExpiry);
+              taskExpiry = null;
+              void taskRequestNow(taskKeepAliveOp.op, 0, true);
+            }
+          }
+          if (memoryFrame?.state === 'ready' && !userDisconnected.has('memory') && !memoryRisk && !memoryEntry) {
+            const memoryRemaining = memoryDeadline - Date.now();
+            if (memoryRemaining > 1000) {
+              const frame = memoryFrame;
+              clearTimeout(memoryTimer);
+              memoryTimer = setTimeout(() => {
+                if (memoryFrame === frame) checkMemory(doc.hidden, true);
+              }, memoryRemaining);
+              scheduleMemoryKeepAlive(frame, memoryDeadline);
+            } else if (!memoryCall && !memoryPanel.querySelector('.wh-memory-editor')) {
+              clearTimeout(memoryTimer);
+              memoryTimer = null;
+              void askMemoryNow('memoryRead', undefined, false, 0, true);
+            }
+          }
+          if (preferenceFrame?.state === 'ready' && !userDisconnected.has('preference') && !preferenceWriting) {
+            const prefRemaining = preferenceDeadline - Date.now();
+            if (prefRemaining > 1000) {
+              const frame = preferenceFrame;
+              clearTimeout(preferenceTimer);
+              preferenceTimer = setTimeout(() => {
+                if (preferenceFrame === frame) checkPreference(doc.hidden, true);
+              }, prefRemaining);
+              schedulePreferenceKeepAlive(frame, preferenceDeadline);
+            } else if (!preferenceCall && !content.querySelector('.wh-preference-review')) {
+              clearTimeout(preferenceTimer);
+              preferenceTimer = null;
+              void askPreferenceNow('preferenceRead', false, 0, true);
+            }
+          }
+          for (const editor of privateEditors) editor.resumeTimers?.();
+          if (dialogState?.state === 'ready' && !userDisconnected.has('dialog') && page === 'chat') {
+            const dialogRemaining = dialogDeadline - Date.now();
+            if (dialogRemaining > 1000) {
+              armDialogExpiry();
+              scheduleDialogKeepAlive(dialogState, dialogDeadline);
+            } else if (!dialogCall && !content.querySelector('.wh-dialog-review')?.open &&
+                !(content.querySelector('.wh-dialog textarea')?.value || '').trim()) {
+              clearTimeout(dialogExpiry);
+              dialogExpiry = null;
+              void askDialog('dialogRead', null, 0, null, true);
+            }
+          }
+          scheduleStandaloneAutoConnect();
+          return;
+        }
         showQQIssue();
         if (page === 'chat' && !content.children.length && current.state !== 'loading') render();
         if ((page === 'live' || page === 'center') && cxPage?.start) cxPage.start();
@@ -24986,6 +25438,17 @@ window.__ModuleLoader__.load({
         dismissOnboarding?.();
         stopOverview();
         pauseProbe();
+        if (keepConnected()) {
+          stopKeepAliveTimers();
+          clearTimeout(expires);
+          clearTimeout(taskExpiry); taskExpiry = null;
+          clearTimeout(memoryTimer); memoryTimer = null;
+          clearTimeout(preferenceTimer); preferenceTimer = null;
+          clearTimeout(dialogExpiry); dialogExpiry = null;
+          for (const editor of privateEditors) editor.pauseTimers?.();
+          shutMenus();
+          return;
+        }
         checkMemory(true);
         for (const editor of privateEditors) editor.check(true);
         checkPreference(true);
@@ -25046,6 +25509,8 @@ window.__ModuleLoader__.load({
         dsStage?.dispose?.();
         dsStage = null;
         releasePrivateViews();
+        stopKeepAliveTimers();
+        stopReconnectTimer();
         stopConsolePage();
         stopSnowlumaPage();
         pending?.abort();

@@ -817,6 +817,7 @@ function readStatus(config, now, onPrivate) {
       ...(typeof row.policyReady === 'boolean' ? { policyReady: row.policyReady } : {}),
       // taskAccess retains compatibility with bridges that predate workspaceTasks.
       ...(channelReady && delegations?.enabled === true && row.workspaceTasks === true ? { taskReady: true } : {}),
+      ...(row.workspaceAutoConnect === true ? { autoConnect: true } : {}),
       backupError: bool(row.backupError), volatileResult: bool(row.volatileJobResult),
       privateUnverified: bool(row.privateStateUnverified),
       ...(Object.keys(promptQueue).length ? { promptQueue } : {}),

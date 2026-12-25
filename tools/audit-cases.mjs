@@ -157,6 +157,7 @@ export const auditCases = [
   'task-management-panel.test.mjs',
   'dialog-markdown.test.mjs',
   'paper-continuation.test.mjs',
+  'workspace-keep-connected.test.mjs',
   'dialog-panel.test.mjs',
   'mail-panel.test.mjs',
   'mail-brief-panel.test.mjs',

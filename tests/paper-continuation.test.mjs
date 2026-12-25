@@ -15,7 +15,7 @@ const last = result => result.dialog.messages.at(-1).text;
 
 const read = { op: 'dialogRead' };
 
-function fixture(t) {
+function fixture(t, { requireAuthorization = false } = {}) {
   const db = openDatabase({ file: ':memory:' });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-paper-continuation-'));
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -41,7 +41,7 @@ function fixture(t) {
     f.outbox = f.worker();
     f.jobs = new JobQueue({ db, now });
     f.service = bindOwnerCommitments({ cfg, db, jobs: f.jobs, outbox: f.outbox, now,
-      papers: () => f.feed, available: () => f.allowed, workspaceWritable: () => true });
+      papers: () => f.feed, available: () => f.allowed, workspaceWritable: () => true, requireAuthorization });
     f.workspace = f.service.workspace;
   };
   f.restart();
@@ -253,7 +253,11 @@ test('paper continuation: clear, grant timeout, owner change and expired receipt
   f.time += 2000;
   await f.run(share);
   f.time += 900000;
-  assert.equal(f.call(0).state, 'denied');
+  // 默认免授权（requireAuthorization: false）下透明续期且零论文内容泄漏。
+  const renewed = f.call(0);
+  assert.equal(renewed.state, 'ready');
+  assert.doesNotMatch(JSON.stringify(renewed), /Chosen|First|Outside|HIDDEN_ABSTRACT|HIDDEN_AUTHOR/);
+  assert.match(last(f.ask(detail)), /没有可核对/);
   await f.open();
   assert.match(last(f.ask(detail)), /没有可核对/);
   await f.run(share);
@@ -265,4 +269,12 @@ test('paper continuation: clear, grant timeout, owner change and expired receipt
   await f.run('项目论文');
   f.time += 1800000;
   assert.match(await f.run(detail), /无法核对/);
+});
+
+test('paper continuation: requireAuthorization=true strictly returns denied after 900s grant timeout', async t => {
+  const f = fixture(t, { requireAuthorization: true });
+  await f.setup();
+  assert.match(last(f.ask(detail)), /Chosen/);
+  f.time += 900000;
+  assert.equal(f.call(0).state, 'denied');
 });
