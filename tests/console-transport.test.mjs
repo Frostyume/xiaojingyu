@@ -45,6 +45,12 @@ test('allowlist and payload shape decide every request before a socket is opened
     { method: 'POST', path: '/api/mode', body: { mode: 'reserved2' } },
     { method: 'POST', path: '/api/services/snowluma/embed', body: {} },
     { method: 'POST', path: '/api/services/snowluma/webui-token/clear', body: {} },
+    { method: 'GET', path: '/api/services/mail/status' },
+    { method: 'POST', path: '/api/services/mail/save', body: {} },
+    { method: 'POST', path: '/api/services/mail/delete', body: {} },
+    { method: 'POST', path: '/api/services/mail/unread', body: {} },
+    { method: 'POST', path: '/api/services/mail/drafts/save', body: {} },
+    { method: 'POST', path: '/api/services/mail/drafts/delete', body: {} },
     { method: 'PATCH', path: '/api/slang/abc', body: { status: 'candidate' } },
     { method: 'DELETE', path: '/api/slang/abc', body: {} },
     { method: 'POST', path: '/api/slang/abc/confirm', body: {} },
@@ -246,6 +252,8 @@ test('route-specific timeouts are wired into setTimeout for presets, doc extract
     [() => client.image({ path: '/api/library/stickers/s1/image' }), '/api/library/stickers/s1/image', 15000],
     [() => client({ method: 'GET', path: '/api/status' }), '/api/status', 8000],
     [() => client({ method: 'POST', path: '/api/stickers/sync', body: {} }), '/api/stickers/sync', 45000],
+    [() => client({ method: 'POST', path: '/api/services/mail/save', body: {} }), '/api/services/mail/save', 18000],
+    [() => client({ method: 'POST', path: '/api/services/mail/unread', body: {} }), '/api/services/mail/unread', 18000],
   ];
   for (const [start, pathname, expectedMs] of cases) {
     const pending = start();

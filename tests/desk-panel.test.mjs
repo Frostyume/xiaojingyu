@@ -130,7 +130,7 @@ test('desktop panel: no QQ or running bridge required, manual drafts, 8192 bound
   send(ui, '  ' + original + '  ');
   const { view, turn } = ui.requests.at(-1).body;
   assert.match(turn, /^[0-9a-f]{32}$/);
-  assert.deepEqual(ui.requests.at(-1).body, { op: 'send', view, turn, text: original, epoch: ownerEpoch });
+  assert.deepEqual(ui.requests.at(-1).body, { op: 'send', view, turn, text: original, epoch: ownerEpoch, network: 'public-v2' });
   const question = user(original);
   await ui.answer(frame('streaming', [question], turn));
   assert.equal(field.value, '');

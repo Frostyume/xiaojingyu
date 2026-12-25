@@ -17,7 +17,24 @@ import {
   writeSnowlumaWebuiSecret,
   deleteSnowlumaWebuiSecret,
   snowlumaWebuiSecretFile,
+  mailImapAccountsFile,
+  readMailImapAccounts,
+  saveMailImapAccount,
+  deleteMailImapAccount,
+  mailLocalDraftsFile,
+  readMailLocalDrafts,
+  saveMailLocalDraft,
+  deleteMailLocalDraft,
 } from '../console/standalone-secrets.js';
+import {
+  MAIL_IMAP_PRESETS,
+  decodeMimeWords,
+  isPublicIp,
+  assertPublicImapHost,
+  testImapConnection,
+  fetchImapUnread,
+} from '../console/imap-reader.js';
+import { EventEmitter } from 'node:events';
 import {
   createServicesRouteHandler,
   readSnowlumaRuntimeMeta,
@@ -1902,4 +1919,492 @@ test('routes-services: SnowLuma embed proxy binds preferred port when free', asy
   const out = await callRoute(handle, 'POST', '/api/services/snowluma/embed', {});
   assert.equal(out.status, 200);
   assert.equal(out.body.embedUrl, `http://127.0.0.1:${freePort}/`);
+});
+
+test('standalone-secrets: mail IMAP accounts and local drafts are isolated, validated, and capped', (t) => {
+  const dir = tempDir(t);
+  const authA = ['fix', 'imap', 'code', 'a'].join('-');
+  const authB = ['fix', 'imap', 'code', 'b'].join('-');
+  const authUpdated = ['fix', 'imap', 'code', 'upd'].join('-');
+
+  assert.deepEqual(readMailImapAccounts(dir), []);
+  assert.deepEqual(readMailLocalDrafts(dir), []);
+
+  // Validation failures
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'BadAlias', provider: 'qq', host: 'imap.qq.com', port: 993, address: 'u@example.com', authCode: authA }), /别名/);
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'work', provider: 'yahoo', host: 'imap.qq.com', port: 993, address: 'u@example.com', authCode: authA }), /服务商/);
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'work', provider: 'qq', host: 'bad host', port: 993, address: 'u@example.com', authCode: authA }), /服务器/);
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'work', provider: 'qq', host: 'imap.qq.com', port: 70000, address: 'u@example.com', authCode: authA }), /端口/);
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'work', provider: 'qq', host: 'imap.qq.com', port: 993, address: 'not-an-email', authCode: authA }), /邮箱地址/);
+  assert.throws(() => saveMailImapAccount(dir, { alias: 'work', provider: 'qq', host: 'imap.qq.com', port: 993, address: 'u@example.com', authCode: 'bad\r\ncode' }), /授权码/);
+
+  // Save & isolation from provider-secrets.json
+  const saved = saveMailImapAccount(dir, {
+    alias: 'work',
+    provider: 'qq',
+    host: 'imap.qq.com',
+    port: 993,
+    address: 'owner@example.com',
+    authCode: authA,
+  });
+  assert.equal('authCode' in saved, false, 'saveMailImapAccount 不得返回 authCode');
+  assert.equal(saved.alias, 'work');
+  assert.equal(fs.existsSync(mailImapAccountsFile(dir)), true);
+  assert.equal(fs.existsSync(secretsFile(dir)), false, '邮箱账号文件应与模型密钥库隔离');
+  assert.equal(readMailImapAccounts(dir).length, 1);
+  assert.equal(readMailImapAccounts(dir)[0].authCode, authA);
+
+  // Max 8 accounts; updating an existing alias stays allowed
+  for (let i = 2; i <= 8; i += 1) {
+    saveMailImapAccount(dir, {
+      alias: `acct_${i}`,
+      provider: '163',
+      host: 'imap.163.com',
+      port: 993,
+      address: `u${i}@example.com`,
+      authCode: authB,
+    });
+  }
+  assert.equal(readMailImapAccounts(dir).length, 8);
+  assert.throws(() => saveMailImapAccount(dir, {
+    alias: 'acct_9',
+    provider: '163',
+    host: 'imap.163.com',
+    port: 993,
+    address: 'u9@example.com',
+    authCode: authB,
+  }), /8/);
+
+  const updated = saveMailImapAccount(dir, {
+    alias: 'work',
+    provider: 'qq',
+    host: 'imap.qq.com',
+    port: 993,
+    address: 'owner@example.com',
+    authCode: authUpdated,
+  });
+  assert.equal(updated.alias, 'work');
+  assert.equal(readMailImapAccounts(dir).find((a) => a.alias === 'work').authCode, authUpdated);
+
+  assert.equal(deleteMailImapAccount(dir, 'work'), true);
+  assert.equal(deleteMailImapAccount(dir, 'work'), false);
+  assert.equal(readMailImapAccounts(dir).length, 7);
+
+  // Draft validation
+  assert.throws(() => saveMailLocalDraft(dir, { subject: '', body: 'hi' }), /主题/);
+  assert.throws(() => saveMailLocalDraft(dir, { subject: 'hi\u202ebad', body: 'ok' }), /主题/);
+  assert.throws(() => saveMailLocalDraft(dir, { subject: 'ok', body: 'bad\u0000body' }), /正文/);
+  assert.throws(() => saveMailLocalDraft(dir, { subject: 'ok', body: 'hi', to: 'bad-addr' }), /收件人/);
+  assert.throws(() => saveMailLocalDraft(dir, { subject: 'ok', body: 'hi', alias: 'BAD!' }), /别名/);
+
+  // Draft save/update/delete & max 50 eviction
+  const d1 = saveMailLocalDraft(dir, { alias: 'acct_2', to: 'to@example.com', subject: 'Hello', body: 'Line 1\n\tLine 2' });
+  assert.match(d1.id, /^d_[0-9a-f]{12}$/);
+  assert.equal(fs.existsSync(mailLocalDraftsFile(dir)), true);
+
+  for (let i = 0; i < 55; i += 1) {
+    saveMailLocalDraft(dir, {
+      id: `draft_${String(i).padStart(2, '0')}`,
+      alias: '',
+      to: '',
+      subject: `Subj ${i}`,
+      body: `Body ${i}`,
+    });
+  }
+  const drafts = readMailLocalDrafts(dir);
+  assert.equal(drafts.length, 50, '草稿上限应为 50');
+  assert.equal(deleteMailLocalDraft(dir, drafts[0].id), true);
+  assert.equal(deleteMailLocalDraft(dir, 'nonexistent'), false);
+  assert.equal(readMailLocalDrafts(dir).length, 49);
+});
+
+test('imap-reader: decodeMimeWords handles UTF-8 B/Q, GBK Chinese, folding, and malformed input', () => {
+  const utf8B = `=?UTF-8?B?${Buffer.from('你好世界', 'utf8').toString('base64')}?=`;
+  assert.equal(decodeMimeWords(utf8B), '你好世界');
+
+  assert.equal(decodeMimeWords('=?UTF-8?Q?Hello_World_=E4=B8=AD=E6=96=87?='), 'Hello World 中文');
+
+  // GBK bytes for "测试邮件"
+  const gbkBytes = Buffer.from([0xb2, 0xe2, 0xca, 0xd4, 0xd3, 0xca, 0xbc, 0xfe]);
+  const gbkB = `=?GBK?B?${gbkBytes.toString('base64')}?=`;
+  assert.equal(decodeMimeWords(gbkB), '测试邮件');
+
+  // Adjacent encoded words collapse linear whitespace
+  const part1 = `=?UTF-8?B?${Buffer.from('第一', 'utf8').toString('base64')}?=`;
+  const part2 = `=?UTF-8?B?${Buffer.from('第二', 'utf8').toString('base64')}?=`;
+  assert.equal(decodeMimeWords(`${part1} \r\n\t ${part2}`), '第一第二');
+
+  // Latin-1
+  assert.equal(decodeMimeWords('=?ISO-8859-1?Q?caf=E9?='), 'café');
+
+  // Malformed inputs never throw
+  assert.equal(decodeMimeWords('=?UTF-8?Z?bad?='), '=?UTF-8?Z?bad?=');
+  assert.equal(decodeMimeWords('plain text'), 'plain text');
+  assert.equal(decodeMimeWords(null), '');
+});
+
+test('imap-reader: isPublicIp and assertPublicImapHost block loopback, private, link-local, local domains, and IP literals', async () => {
+  const blocked = [
+    '127.0.0.1',
+    '10.0.0.1',
+    '172.16.0.1',
+    '192.168.1.5',
+    '100.64.0.1',
+    '169.254.169.254',
+    '0.0.0.0',
+    '224.0.0.1',
+    '::1',
+    '::',
+    'fe80::1',
+    'fc00::1',
+    'ff02::1',
+    '::ffff:127.0.0.1',
+    '::ffff:192.168.1.5',
+  ];
+  for (const ip of blocked) {
+    assert.equal(isPublicIp(ip), false, `should block ${ip}`);
+  }
+  assert.equal(isPublicIp('93.184.216.34'), true);
+  assert.equal(isPublicIp('2606:2800:220:1:248:1893:25c8:1946'), true);
+
+  for (const host of ['127.0.0.1', '192.168.1.5', 'localhost', 'printer.local', 'mail.internal']) {
+    await assert.rejects(
+      () => assertPublicImapHost(host, async () => [{ address: '93.184.216.34', family: 4 }]),
+    );
+  }
+  await assert.rejects(
+    () => assertPublicImapHost('evil.example', async () => [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }]),
+  );
+  await assert.rejects(
+    () => assertPublicImapHost('empty.example', async () => []),
+  );
+  const ok = await assertPublicImapHost('imap.qq.com', async () => [{ address: '93.184.216.34', family: 4 }]);
+  assert.equal(ok.host, 'imap.qq.com');
+  assert.equal(ok.address, '93.184.216.34');
+});
+
+function createMockImapConnect({ authOk = true, unreadUids = [105, 102], exists = 120, headerMap = {} } = {}) {
+  const transcript = [];
+  const commands = [];
+  const tlsConnectImpl = (_opts, onConnect) => {
+    const sock = new EventEmitter();
+    sock.authorized = true;
+    sock.readyState = 'open';
+    sock.destroyed = false;
+    sock.destroy = () => {
+      if (sock.destroyed) return;
+      sock.destroyed = true;
+      queueMicrotask(() => sock.emit('close'));
+    };
+
+    let state = 'idle';
+    let loginTag = '';
+    let inBuf = Buffer.alloc(0);
+
+    const send = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      queueMicrotask(() => {
+        if (!sock.destroyed) sock.emit('data', buf);
+      });
+    };
+
+    const readLine = () => {
+      const idx = inBuf.indexOf(0x0a);
+      if (idx === -1) return null;
+      const line = inBuf.subarray(0, idx).toString('utf8').replace(/\r$/, '');
+      inBuf = inBuf.subarray(idx + 1);
+      return line;
+    };
+
+    let expectedBytes = 0;
+    let literalResolve = null;
+
+    const processInput = () => {
+      while (true) {
+        if (expectedBytes > 0) {
+          if (inBuf.length < expectedBytes) return;
+          const bytes = inBuf.subarray(0, expectedBytes);
+          inBuf = inBuf.subarray(expectedBytes);
+          expectedBytes = 0;
+          const cb = literalResolve;
+          literalResolve = null;
+          cb(bytes);
+          continue;
+        }
+        const line = readLine();
+        if (line === null) return;
+        transcript.push(line);
+
+        if (state === 'login-addr-rest') {
+          const m = /^ \{(\d+)\}$/.exec(line);
+          if (!m) {
+            send(`${loginTag} BAD unexpected\r\n`);
+            state = 'idle';
+            continue;
+          }
+          expectedBytes = Number(m[1]);
+          state = 'login-pass';
+          send('+ Ready for pass\r\n');
+          literalResolve = (passBuf) => {
+            transcript.push(`<PASS_LITERAL:${passBuf.length}>`);
+            state = 'login-end';
+          };
+          continue;
+        }
+        if (state === 'login-end') {
+          if (authOk) send(`${loginTag} OK LOGIN completed\r\n`);
+          else send(`${loginTag} NO Invalid credential echoed\r\n`);
+          state = 'idle';
+          continue;
+        }
+
+        const sp = line.indexOf(' ');
+        if (sp <= 0) continue;
+        const tag = line.slice(0, sp);
+        const rest = line.slice(sp + 1);
+        commands.push(rest);
+
+        if (/^CAPABILITY$/i.test(rest)) {
+          send('* CAPABILITY IMAP4rev1 ID\r\n');
+          send(`${tag} OK CAPABILITY completed\r\n`);
+        } else if (/^LOGIN \{(\d+)\}$/i.test(rest)) {
+          const size = Number(/^LOGIN \{(\d+)\}$/i.exec(rest)[1]);
+          loginTag = tag;
+          expectedBytes = size;
+          send('+ Ready for user\r\n');
+          literalResolve = (addrBuf) => {
+            transcript.push(`<ADDR_LITERAL:${addrBuf.length}>`);
+            state = 'login-addr-rest';
+          };
+        } else if (/^ID \(/i.test(rest)) {
+          send('* ID ("name" "mock-imap")\r\n');
+          send(`${tag} OK ID completed\r\n`);
+        } else if (/^EXAMINE INBOX$/i.test(rest)) {
+          send(`* ${exists} EXISTS\r\n`);
+          send(`${tag} OK [READ-ONLY] EXAMINE completed\r\n`);
+        } else if (/^UID SEARCH /i.test(rest)) {
+          send(`* SEARCH ${unreadUids.join(' ')}\r\n`);
+          send(`${tag} OK UID SEARCH completed\r\n`);
+        } else if (/^UID FETCH /i.test(rest)) {
+          const parts = [];
+          for (const uid of unreadUids.slice(0, 10)) {
+            const rawHeader = headerMap[uid] || 'From: "Test" <a@example.com>\r\nSubject: Hi\r\n\r\n';
+            const headerBuf = Buffer.from(rawHeader, 'utf8');
+            parts.push(Buffer.from(`* ${uid} FETCH (UID ${uid} INTERNALDATE "25-Dec-2026 07:00:00 +0000" BODY[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE)] {${headerBuf.length}}\r\n`, 'utf8'));
+            parts.push(headerBuf);
+            parts.push(Buffer.from(')\r\n', 'utf8'));
+          }
+          parts.push(Buffer.from(`${tag} OK UID FETCH completed\r\n`, 'utf8'));
+          send(Buffer.concat(parts));
+        } else if (/^LOGOUT$/i.test(rest)) {
+          send('* BYE Logging out\r\n');
+          send(`${tag} OK LOGOUT completed\r\n`);
+        } else {
+          send(`${tag} BAD unsupported\r\n`);
+        }
+      }
+    };
+
+    sock.write = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      inBuf = Buffer.concat([inBuf, buf]);
+      processInput();
+      return true;
+    };
+
+    queueMicrotask(() => {
+      onConnect?.();
+      send('* OK [CAPABILITY IMAP4rev1] Mock IMAP ready\r\n');
+    });
+    return sock;
+  };
+
+  return { tlsConnectImpl, commands, transcript };
+}
+
+test('imap-reader: mock TLS IMAP literal LOGIN, NetEase ID, read-only EXAMINE, Chinese MIME header & Reply-To, and safe auth failure', async () => {
+  const specialAuth = ['pw', 'with "quote"', 'and space'].join(' ');
+  const subjectMime = `=?UTF-8?B?${Buffer.from('账单提醒（重要）', 'utf8').toString('base64')}?=`;
+  const mock = createMockImapConnect({
+    authOk: true,
+    exists: 120,
+    unreadUids: [105, 102],
+    headerMap: {
+      105: `From: "Sender" <sender@example.com>\r\nReply-To: "Other)" <reply@other.example>\r\nSubject: ${subjectMime}\r\nDate: Fri, 25 Dec 2026 07:00:00 +0000\r\n\r\n`,
+      102: `From: boss@example.com\r\nSubject: =?GBK?B?${Buffer.from([0xb2, 0xe2, 0xca, 0xd4]).toString('base64')}?=\r\n\r\n`,
+    },
+  });
+
+  const res = await fetchImapUnread(
+    { alias: 'netease', provider: '163', host: 'imap.163.com', port: 993, address: 'user@163.com', authCode: specialAuth },
+    { tlsConnectImpl: mock.tlsConnectImpl, allowLoopbackForTest: true, timeoutMs: 3000 },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.exists, 120);
+  assert.equal(res.totalUnread, 2);
+  assert.equal(res.more, false);
+  assert.equal(res.items.length, 2);
+  assert.equal(res.items[0].uid, 105);
+  assert.equal(res.items[0].subject, '账单提醒（重要）');
+  assert.equal(res.items[0].from, '"Sender" <sender@example.com>');
+  assert.equal(res.items[0].replyTo, '"Other)" <reply@other.example>');
+  assert.equal(res.items[1].uid, 102);
+  assert.equal(res.items[1].subject, '测试');
+
+  const idIdx = mock.commands.findIndex((c) => c.startsWith('ID ('));
+  const exIdx = mock.commands.findIndex((c) => c === 'EXAMINE INBOX');
+  assert.ok(idIdx >= 0 && exIdx > idIdx, '163 预设必须在 EXAMINE INBOX 之前发送 ID');
+  assert.ok(mock.commands.some((c) => c === 'UID SEARCH 21:120 UNSEEN NOT DELETED'));
+  assert.equal(mock.commands.some((c) => /^(SELECT|STORE|EXPUNGE|DELETE)\b/i.test(c)), false, '必须严格只读');
+
+  // Verify literal byte lengths used for LOGIN
+  assert.ok(mock.transcript.includes(`<ADDR_LITERAL:${Buffer.byteLength('user@163.com')}>`));
+  assert.ok(mock.transcript.includes(`<PASS_LITERAL:${Buffer.byteLength(specialAuth)}>`));
+
+  // Auth failure returns safe Chinese message without echoing authCode
+  const failMock = createMockImapConnect({ authOk: false });
+  const failRes = await testImapConnection(
+    { alias: 'qq', provider: 'qq', host: 'imap.qq.com', port: 993, address: 'user@qq.com', authCode: specialAuth },
+    { tlsConnectImpl: failMock.tlsConnectImpl, allowLoopbackForTest: true, timeoutMs: 3000 },
+  );
+  assert.equal(failRes.ok, false);
+  assert.match(failRes.error, /认证失败/);
+  assert.equal(failRes.error.includes(specialAuth), false, '错误信息绝不能回显授权码');
+});
+
+test('routes-services: all 6 /api/services/mail/* routes enforce probe-before-save, reuse secret on update, never leak authCode, and block agents with 403', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const firstCode = ['fix', 'mail', 'auth', '1'].join('-');
+  let probeResult = { ok: false, error: '邮箱认证失败：请检查授权码' };
+  let lastProbed = null;
+  let unreadResult = {
+    ok: true,
+    exists: 5,
+    totalUnread: 1,
+    more: false,
+    items: [{ uid: 42, subject: '测试', from: 'a@example.com', replyTo: '', at: 1700000000000 }],
+  };
+
+  const handle = createServicesRouteHandler({
+    getCfg: () => ({}),
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    writeConfigFile: () => {},
+    imapTestImpl: async (acct) => {
+      lastProbed = acct;
+      return probeResult;
+    },
+    imapUnreadImpl: async () => unreadResult,
+  });
+
+  // 1. Agent access blocked with 403 on all 6 routes
+  const mailRoutes = [
+    ['GET', '/api/services/mail/status'],
+    ['POST', '/api/services/mail/save'],
+    ['POST', '/api/services/mail/delete'],
+    ['POST', '/api/services/mail/unread'],
+    ['POST', '/api/services/mail/drafts/save'],
+    ['POST', '/api/services/mail/drafts/delete'],
+  ];
+  for (const [method, pathname] of mailRoutes) {
+    const decision = evaluateAgentAccess({
+      method,
+      headers: { 'x-agent-token': 'agent-tok-1' },
+      pathname,
+      simulationPaused: false,
+      simulationEnabled: true,
+      mode: 'simulation',
+      slangStoreWritable: true,
+      stickerStoreWritable: true,
+    });
+    assert.equal(decision.action, 'respond', `${method} ${pathname} should block agent`);
+    assert.equal(decision.status, 403, `${method} ${pathname} should return 403`);
+  }
+
+  // 2. Initial status lists all presets
+  const status0 = await callRoute(handle, 'GET', '/api/services/mail/status');
+  assert.equal(status0.status, 200);
+  assert.equal(status0.body.ok, true);
+  assert.equal(status0.body.presets.length, Object.keys(MAIL_IMAP_PRESETS).length);
+  assert.deepEqual(status0.body.accounts, []);
+  assert.deepEqual(status0.body.drafts, []);
+
+  // 3. Probe failure rejects save without persisting
+  const failedSave = await callRoute(handle, 'POST', '/api/services/mail/save', {
+    alias: 'work',
+    provider: '163',
+    address: 'me@163.com',
+    authCode: firstCode,
+  });
+  assert.equal(failedSave.status, 400);
+  assert.equal(failedSave.body.ok, false);
+  assert.equal(readMailImapAccounts(stateDir).length, 0);
+  assert.equal(lastProbed.host, 'imap.163.com');
+  assert.equal(lastProbed.port, 993);
+
+  // 4. Probe success persists without leaking authCode
+  probeResult = { ok: true, exists: 12 };
+  const okSave = await callRoute(handle, 'POST', '/api/services/mail/save', {
+    alias: 'work',
+    provider: '163',
+    address: 'me@163.com',
+    authCode: firstCode,
+  });
+  assert.equal(okSave.status, 200);
+  assert.equal(okSave.body.ok, true);
+  assert.equal(okSave.body.exists, 12);
+  assert.equal(JSON.stringify(okSave.body).includes(firstCode), false);
+
+  // 5. Updating existing alias with blank authCode reuses stored authCode
+  lastProbed = null;
+  const updSave = await callRoute(handle, 'POST', '/api/services/mail/save', {
+    alias: 'work',
+    provider: '163',
+    address: 'me2@163.com',
+    authCode: '',
+  });
+  assert.equal(updSave.status, 200);
+  assert.equal(lastProbed.authCode, firstCode);
+  assert.equal(updSave.body.account.address, 'me2@163.com');
+  assert.equal(JSON.stringify(updSave.body).includes(firstCode), false);
+
+  // 6. Status still does not leak authCode
+  const status1 = await callRoute(handle, 'GET', '/api/services/mail/status');
+  assert.equal(status1.status, 200);
+  assert.equal(status1.body.accounts.length, 1);
+  assert.equal(JSON.stringify(status1.body).includes(firstCode), false);
+
+  // 7. Unread: 404 missing, 200 ok, 502 upstream error
+  const unreadMissing = await callRoute(handle, 'POST', '/api/services/mail/unread', { alias: 'ghost' });
+  assert.equal(unreadMissing.status, 404);
+  const unreadOk = await callRoute(handle, 'POST', '/api/services/mail/unread', { alias: 'work' });
+  assert.equal(unreadOk.status, 200);
+  assert.equal(unreadOk.body.totalUnread, 1);
+  assert.equal(unreadOk.body.items[0].uid, 42);
+  unreadResult = { ok: false, error: '连接超时' };
+  const unreadFail = await callRoute(handle, 'POST', '/api/services/mail/unread', { alias: 'work' });
+  assert.equal(unreadFail.status, 502);
+
+  // 8. Drafts save/delete
+  const badDraft = await callRoute(handle, 'POST', '/api/services/mail/drafts/save', { subject: '', body: 'x' });
+  assert.equal(badDraft.status, 400);
+  const okDraft = await callRoute(handle, 'POST', '/api/services/mail/drafts/save', {
+    alias: 'work',
+    to: 'friend@example.com',
+    subject: 'Hi',
+    body: 'Hello locally',
+  });
+  assert.equal(okDraft.status, 200);
+  assert.equal(okDraft.body.drafts.length, 1);
+  const delDraft = await callRoute(handle, 'POST', '/api/services/mail/drafts/delete', { id: okDraft.body.draft.id });
+  assert.equal(delDraft.status, 200);
+  assert.equal(delDraft.body.deleted, true);
+  assert.equal(delDraft.body.drafts.length, 0);
+
+  // 9. Delete account
+  const delAcct = await callRoute(handle, 'POST', '/api/services/mail/delete', { alias: 'work' });
+  assert.equal(delAcct.status, 200);
+  assert.equal(delAcct.body.deleted, true);
+  assert.equal(delAcct.body.accounts.length, 0);
 });

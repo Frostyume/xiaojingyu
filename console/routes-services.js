@@ -13,15 +13,26 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import {
+  deleteMailImapAccount,
+  deleteMailLocalDraft,
   deleteProviderSecret,
   deleteSnowlumaWebuiSecret,
   hasSnowlumaWebuiSecret,
   isValidProviderId,
+  readMailImapAccounts,
+  readMailLocalDrafts,
   readProviderSecrets,
   readSnowlumaWebuiSecret,
+  saveMailImapAccount,
+  saveMailLocalDraft,
   writeProviderSecret,
   writeSnowlumaWebuiSecret,
 } from './standalone-secrets.js';
+import {
+  MAIL_IMAP_PRESETS,
+  fetchImapUnread,
+  testImapConnection,
+} from './imap-reader.js';
 
 const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
@@ -544,6 +555,8 @@ export function createServicesRouteHandler({
   log = () => {},
   getTtsStatus = () => null,
   getSearchStatus = () => null,
+  imapTestImpl = testImapConnection,
+  imapUnreadImpl = fetchImapUnread,
 } = {}) {
   const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null, lastExitAt: 0 };
   let embedProxy = null;
@@ -1433,6 +1446,18 @@ export function createServicesRouteHandler({
     return result.body;
   }
 
+  function sanitizeMailAccount(account) {
+    return {
+      alias: account.alias,
+      provider: account.provider,
+      host: account.host,
+      port: account.port,
+      address: account.address,
+      createdAt: account.createdAt,
+      updatedAt: account.updatedAt,
+    };
+  }
+
   async function handle({ req, url, readBody, sendJson }) {
     const method = req?.method;
     const pathname = url?.pathname || '';
@@ -1789,6 +1814,174 @@ export function createServicesRouteHandler({
         active: next.active,
         providers: next.providers,
         note: '对话模型已保存并即时生效',
+      });
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/api/services/mail/status') {
+      sendJson({
+        ok: true,
+        presets: Object.values(MAIL_IMAP_PRESETS),
+        accounts: readMailImapAccounts(stateDir()).map(sanitizeMailAccount),
+        drafts: readMailLocalDrafts(stateDir()),
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/mail/save') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const alias = typeof body.alias === 'string' ? body.alias.trim() : '';
+      const provider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+      const preset = Object.prototype.hasOwnProperty.call(MAIL_IMAP_PRESETS, provider)
+        ? MAIL_IMAP_PRESETS[provider]
+        : null;
+      if (!preset) {
+        sendJson({ ok: false, error: '不支持的邮箱服务商预设' }, 400);
+        return true;
+      }
+      const host = typeof body.host === 'string' && body.host.trim()
+        ? body.host.trim().toLowerCase().replace(/\.$/, '')
+        : preset.host;
+      let port = preset.port || 993;
+      if (body.port !== undefined && body.port !== null && String(body.port).trim() !== '') {
+        const parsedPort = typeof body.port === 'number'
+          ? body.port
+          : (typeof body.port === 'string' && /^\d{1,5}$/.test(body.port.trim()) ? Number(body.port.trim()) : NaN);
+        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          sendJson({ ok: false, error: 'IMAP 端口必须是 1–65535 的整数' }, 400);
+          return true;
+        }
+        port = parsedPort;
+      }
+      const address = typeof body.address === 'string' ? body.address.trim() : '';
+      const existingList = readMailImapAccounts(stateDir());
+      const existing = existingList.find((item) => item.alias === alias) || null;
+      const rawAuthCode = typeof body.authCode === 'string' ? body.authCode : '';
+      const authCode = rawAuthCode.trim() ? rawAuthCode : (existing ? existing.authCode : '');
+      if (!alias || !/^[a-z][a-z0-9_-]{0,23}$/.test(alias)) {
+        sendJson({ ok: false, error: '账号别名无效（需以小写字母开头，仅含小写字母、数字、短横线或下划线，长度 1–24）' }, 400);
+        return true;
+      }
+      if (!host) {
+        sendJson({ ok: false, error: '请填写 IMAP 服务器地址' }, 400);
+        return true;
+      }
+      if (!address) {
+        sendJson({ ok: false, error: '请填写邮箱地址' }, 400);
+        return true;
+      }
+      if (!authCode) {
+        sendJson({ ok: false, error: '请填写邮箱授权码或应用专用密码' }, 400);
+        return true;
+      }
+      if (!existing && existingList.length >= 8) {
+        sendJson({ ok: false, error: '最多只能保存 8 个邮箱账号' }, 400);
+        return true;
+      }
+      const probe = await imapTestImpl({ alias, provider, host, port, address, authCode });
+      if (!probe || probe.ok !== true) {
+        sendJson({ ok: false, error: probe?.error || '邮箱连接测试失败' }, 400);
+        return true;
+      }
+      let saved;
+      try {
+        saved = saveMailImapAccount(stateDir(), { alias, provider, host, port, address, authCode });
+      } catch (error) {
+        const status = Number(error?.statusCode) === 400 ? 400 : 500;
+        sendJson({ ok: false, error: String(error?.message || '邮箱账号保存失败') }, status);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        account: saved,
+        accounts: readMailImapAccounts(stateDir()).map(sanitizeMailAccount),
+        exists: probe.exists ?? 0,
+        note: '邮箱连接测试通过，已加密保存至本机保险库',
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/mail/delete') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const deleted = deleteMailImapAccount(stateDir(), body.alias);
+      sendJson({
+        ok: true,
+        deleted,
+        accounts: readMailImapAccounts(stateDir()).map(sanitizeMailAccount),
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/mail/unread') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const alias = typeof body.alias === 'string' ? body.alias.trim() : '';
+      const account = readMailImapAccounts(stateDir()).find((item) => item.alias === alias);
+      if (!account) {
+        sendJson({ ok: false, error: '未找到该邮箱账号' }, 404);
+        return true;
+      }
+      const result = await imapUnreadImpl(account);
+      if (!result || result.ok !== true) {
+        sendJson({ ok: false, error: result?.error || '读取未读邮件失败' }, 502);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        alias: account.alias,
+        exists: result.exists ?? 0,
+        totalUnread: result.totalUnread ?? 0,
+        more: Boolean(result.more),
+        items: Array.isArray(result.items) ? result.items : [],
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/mail/drafts/save') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      let draft;
+      try {
+        draft = saveMailLocalDraft(stateDir(), body);
+      } catch (error) {
+        const status = Number(error?.statusCode) === 400 ? 400 : 500;
+        sendJson({ ok: false, error: String(error?.message || '草稿保存失败') }, status);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        draft,
+        drafts: readMailLocalDrafts(stateDir()),
+        note: '已保存为本机草稿（不会自动发送）',
+      });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/services/mail/drafts/delete') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const deleted = deleteMailLocalDraft(stateDir(), body.id);
+      sendJson({
+        ok: true,
+        deleted,
+        drafts: readMailLocalDrafts(stateDir()),
       });
       return true;
     }

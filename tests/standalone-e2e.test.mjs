@@ -21,8 +21,8 @@ const DEFAULT_REPLY = '离线合成回复：已通过 mock OpenAI Provider 收�
 const CHAT_MESSAGE = '你好，这是一条离线端到端合成消息。';
 
 const SIDEBAR_LABELS = [
-  '与我对话', '今日概览', '任务中心', '实时状态', '运行中心', '我的日程',
-  '邮件中心', '记忆管理', '应用中心', '社交陪伴', '系统设置',
+  '与我对话', '今日概览', '任务中心', '我的日程', '记忆管理',
+  '邮件中心', '应用中心', '社交陪伴', '实时状态', '运行中心', '系统设置',
 ];
 const CENTER_VIEWS = [
   '运行总览', '功能控制', '会话与审批', '人格与角色', '群聊剧场', '群聊洞察', '资源库',
@@ -267,6 +267,33 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
   const embedMock = { url: embedUrl, error: null };
   const taskRpc = { inFlight: 0, maxInFlight: 0, events: [] };
   const apiCalls = [];
+  const mailPresets = [
+    { id: 'qq', label: 'QQ 邮箱', host: 'imap.qq.com', port: 993, sendId: 'qq', hint: '在 QQ 邮箱开启 IMAP 并填入 16 位授权码。' },
+    { id: '163', label: '网易 163', host: 'imap.163.com', port: 993, sendId: '163', hint: '在网易 163 邮箱开启 IMAP 并填入授权密码。' },
+    { id: '126', label: '网易 126', host: 'imap.126.com', port: 993, sendId: '126', hint: '在网易 126 邮箱开启 IMAP 并填入授权密码。' },
+    { id: 'gmail', label: 'Gmail', host: 'imap.gmail.com', port: 993, sendId: 'gmail', hint: '使用 Google 应用专用密码。' },
+    { id: 'outlook', label: 'Outlook', host: 'outlook.office365.com', port: 993, sendId: 'outlook', hint: '使用 Outlook 应用密码。' },
+    { id: 'custom', label: '自定义 IMAP', host: '', port: 993, sendId: 'custom', hint: '填写 IMAP 主机和端口（通常为 993）。' },
+  ];
+  const mailMock = { accounts: [], drafts: [], nextDraft: 1 };
+  const featureDefs = [
+    { id: 'lifeButler', label: '生活管家总闸', enabled: false },
+    { id: 'paper', label: '论文推送', enabled: false },
+    { id: 'github', label: 'GitHub 监控', enabled: false },
+    { id: 'calendar', label: '日历晨报', enabled: false },
+    { id: 'rss', label: 'RSS 摘要', enabled: false },
+    { id: 'weekly', label: '每周回顾', enabled: false },
+    { id: 'digest', label: '生活日报', enabled: false },
+  ];
+  const lifePanelMock = {
+    paper: { topics: ['cs.AI'], keywords: ['agent'], source: 'openalex', frequency: 'daily', time: '09:00', count: 5, windowDays: 7 },
+    github: { repos: ['example/demo'], frequency: 'daily', time: '09:00', metrics: { stars: true, forks: true, issues: true, pulls: true, releases: true } },
+    calendarMorning: { time: '07:30', lookaheadDays: 1, weekdaysOnly: false, showConflicts: true, tomorrowPreview: true },
+    rssDigest: { feeds: [{ name: '测试源', url: 'https://example.com/feed.xml' }], frequency: 'daily', time: '08:00', count: 8, perFeedLimit: 3, showSummary: true },
+    weeklyReview: { weekday: 7, time: '20:00', sections: { paper: true, github: true, reminders: true, digest: true } },
+    digest: { morning: '08:00', evening: '22:30', sections: { calendar: true, reminders: true, paper: true, github: true } },
+    status: {},
+  };
   const mock = mockRouter(reply);
   let port = 0;
   let server;
@@ -465,6 +492,98 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
           ui: { appearanceMode: mode },
           note: mode === 'standard' ? '已切换为标准模式（DeepSeek 深海星图）' : '已切换为简约模式',
         });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/status' && req.method === 'GET') {
+        sendJson({ ok: true, presets: mailPresets, accounts: mailMock.accounts, drafts: mailMock.drafts });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/save' && req.method === 'POST') {
+        const alias = String(body?.alias || 'personal').trim();
+        const provider = String(body?.provider || 'qq').trim();
+        const host = String(body?.host || 'imap.qq.com').trim();
+        const portNum = Number(body?.port || 993);
+        const address = String(body?.address || '').trim();
+        const authCode = String(body?.authCode || '').trim();
+        if (!address || !authCode) { sendJson({ ok: false, error: '请填写邮箱地址和授权码' }, 400); return; }
+        const now = Date.now();
+        const existingIdx = mailMock.accounts.findIndex((item) => item.alias === alias);
+        const account = { alias, provider, host, port: portNum, address, createdAt: now, updatedAt: now };
+        if (existingIdx >= 0) mailMock.accounts[existingIdx] = account;
+        else mailMock.accounts.push(account);
+        sendJson({ ok: true, account, accounts: mailMock.accounts, exists: existingIdx >= 0, note: '邮箱已绑定并验证通过' });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/delete' && req.method === 'POST') {
+        const alias = String(body?.alias || '').trim();
+        const before = mailMock.accounts.length;
+        mailMock.accounts = mailMock.accounts.filter((item) => item.alias !== alias);
+        sendJson({ ok: true, deleted: mailMock.accounts.length < before, accounts: mailMock.accounts });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/unread' && req.method === 'POST') {
+        const alias = String(body?.alias || '').trim();
+        const exists = mailMock.accounts.some((item) => item.alias === alias);
+        if (!exists) { sendJson({ ok: false, error: '账户不存在' }, 502); return; }
+        const now = Date.now();
+        sendJson({
+          ok: true, alias, exists: true, totalUnread: 2, more: false,
+          items: [
+            { uid: '101', subject: '请今天确认周报截止时间', from: 'boss@example.com', replyTo: 'boss@example.com', at: now - 30 * 60 * 1000 },
+            { uid: '102', subject: '账户通知测试', from: 'notice@example.com', replyTo: 'other@example.net', at: now - 60 * 60 * 1000 },
+          ],
+        });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/drafts/save' && req.method === 'POST') {
+        const now = Date.now();
+        const draft = {
+          id: 'draft-' + (mailMock.nextDraft++),
+          alias: String(body?.alias || ''),
+          to: String(body?.to || ''),
+          subject: String(body?.subject || ''),
+          body: String(body?.body || ''),
+          createdAt: now, updatedAt: now,
+        };
+        mailMock.drafts.unshift(draft);
+        sendJson({ ok: true, draft, drafts: mailMock.drafts, note: '草稿已保存在本机，不会发送。' });
+        return;
+      }
+      if (url.pathname === '/api/services/mail/drafts/delete' && req.method === 'POST') {
+        const id = String(body?.id || '');
+        const before = mailMock.drafts.length;
+        mailMock.drafts = mailMock.drafts.filter((item) => item.id !== id);
+        sendJson({ ok: true, deleted: mailMock.drafts.length < before, drafts: mailMock.drafts });
+        return;
+      }
+      if (url.pathname === '/api/features/control' && req.method === 'GET') {
+        const masterOn = featureDefs[0].enabled;
+        const modules = featureDefs.map((def) => ({
+          id: def.id, label: def.label, enabled: def.enabled,
+          state: !def.enabled ? 'off' : (def.id !== 'lifeButler' && !masterOn ? 'blocked' : 'on'),
+          statusLine: def.enabled ? '已开启' : '已关闭',
+        }));
+        sendJson({ ok: true, modules, total: modules.length, enabled: modules.filter((m) => m.enabled).length });
+        return;
+      }
+      if (url.pathname === '/api/features/control' && req.method === 'POST') {
+        const id = String(body?.id || '');
+        const target = featureDefs.find((def) => def.id === id);
+        if (!target) { sendJson({ ok: false, error: '未知功能：' + id }, 400); return; }
+        target.enabled = body?.enabled === true;
+        sendJson({ ok: true, id: target.id, enabled: target.enabled });
+        return;
+      }
+      if (url.pathname === '/api/features/life-panel' && req.method === 'GET') {
+        sendJson({ ok: true, ...lifePanelMock });
+        return;
+      }
+      if (url.pathname === '/api/features/life-panel' && req.method === 'POST') {
+        if (body?.action === 'preview') {
+          sendJson({ ok: true, count: 1, items: [{ title: '示例预览条目', summary: '离线测试预览内容', url: 'https://example.com/item' }] });
+          return;
+        }
+        sendJson({ ok: true, requiresRestart: [] });
         return;
       }
       sendJson({ ok: true });
@@ -935,8 +1054,12 @@ test('7. 独立工作台「与我对话」：DSH 同款 .wh-model-trigger 与双
   const effortCell = (await cells.nth(1).innerText()).replace(/\s+/g, ' ');
   assert.ok(effortCell.includes('思考强度') && effortCell.includes('低'), '思考强度行: ' + effortCell);
   assert.equal(await cells.nth(2).getAttribute('role'), 'switch');
-  assert.equal(await cells.nth(2).getAttribute('aria-checked'), 'false');
+  assert.equal(await cells.nth(2).getAttribute('aria-checked'), 'true', '本轮联网默认应为开启');
   assert.ok((await cells.nth(2).innerText()).includes('本轮联网'));
+  await cells.nth(2).click();
+  assert.equal(await cells.nth(2).getAttribute('aria-checked'), 'false', '点击后应切换为关闭');
+  await cells.nth(2).click();
+  assert.equal(await cells.nth(2).getAttribute('aria-checked'), 'true', '再次点击应恢复开启');
   assert.ok((await menu.locator('.wh-model-manage').innerText()).includes('管理模型服务'));
 
   // 钻取「模型」面板：分组、唯一选中项与搜索过滤；返回根面板。
@@ -1556,4 +1679,64 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   }));
   assert.deepEqual(storage, { local: 0, session: 0, cookie: '' }, 'localStorage/sessionStorage/document.cookie 必须全空');
   assertClean(handle, '双外观模式与主题切图');
+});
+
+test('14. 对话历史弹窗升级（320px 零横向溢出）与直连邮件中心 / 应用中心完整流程', async (t) => {
+  const handle = await openStandalone(t);
+  if (!handle) return;
+  const { page, fixture } = handle;
+  await unlockAndWait(page, fixture.token);
+
+  // 1) 对话历史弹窗升级 + 320px 零横向溢出
+  await page.locator('.wh-personal-side .wh-personal-actions button[aria-label="个人对话历史"]').click();
+  const histDialog = page.locator('.wh-history-dialog[open]');
+  await histDialog.waitFor({ state: 'visible' });
+  await histDialog.locator('.wh-history-count').waitFor({ state: 'visible' });
+  await histDialog.locator('.wh-history-intro').waitFor({ state: 'visible' });
+  await histDialog.locator('.wh-history-copies').waitFor({ state: 'visible' });
+  await page.setViewportSize({ width: 320, height: 700 });
+  const histFit = await histDialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  assert.equal(histFit, true, '320px 下对话历史弹窗不得横向溢出');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await histDialog.locator('.wh-history-close').click();
+  await histDialog.waitFor({ state: 'detached' });
+
+  // 2) 直连邮件中心：预设选择 → 绑定保存 → 查未读 → 起草并保存本地草稿 → 删除草稿
+  await openSection(page, '邮件中心');
+  const mailPanel = page.locator('.wh-direct-mail');
+  await mailPanel.waitFor({ state: 'visible' });
+  await mailPanel.locator('.wh-direct-presets .wh-direct-chip').first().waitFor({ state: 'visible' });
+  assert.equal(await mailPanel.locator('.wh-direct-presets .wh-direct-chip').count(), 6, '应渲染 6 个邮箱服务商预设');
+  await mailPanel.locator('input[type="email"]').fill('demo@qq.com');
+  await mailPanel.locator('input[type="password"]').fill('mock-auth-code-16');
+  await mailPanel.getByRole('button', { name: '测试连接并保存' }).click();
+  await mailPanel.locator('.wh-direct-account-card').waitFor({ state: 'visible' });
+  await mailPanel.locator('.wh-direct-account-card').getByRole('button', { name: '查未读' }).click();
+  await mailPanel.locator('.wh-direct-unread').waitFor({ state: 'visible' });
+  assert.ok((await mailPanel.locator('.wh-direct-unread').innerText()).includes('请今天确认周报截止时间'));
+  await mailPanel.locator('.wh-direct-unread').getByRole('button', { name: '起草本地回复' }).first().click();
+  const drawer = mailPanel.locator('.wh-direct-draft-drawer');
+  await drawer.waitFor({ state: 'visible' });
+  await drawer.locator('textarea').fill('收到，今天下午五点前发你。');
+  await drawer.getByRole('button', { name: '保存本地草稿' }).click();
+  await mailPanel.locator('.wh-direct-drafts').getByText('收到，今天下午五点前发你。').waitFor({ state: 'visible' });
+  await mailPanel.locator('.wh-direct-drafts').getByRole('button', { name: '删除' }).first().click();
+  await mailPanel.locator('.wh-direct-drafts').getByText('暂无草稿').waitFor({ state: 'visible' });
+
+  // 3) 直连应用中心：总闸 + 6 张应用卡 + 懒加载配置与预览 + 开关切换
+  await openSection(page, '应用中心');
+  const appsPanel = page.locator('.wh-direct-apps');
+  await appsPanel.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => document.querySelectorAll('.wh-direct-apps .wh-direct-app-card').length === 6);
+  const appCards = appsPanel.locator('.wh-direct-app-card');
+  assert.equal(await appCards.count(), 6, '应用中心应渲染 6 张生活管家卡片');
+  assert.equal(await appsPanel.locator('.wh-direct-integration-card').count(), 2, '应渲染 2 张快捷集成卡片');
+  await appsPanel.getByRole('button', { name: '开启总闸' }).click();
+  await appsPanel.locator('.wh-direct-toolbar .wh-direct-badge', { hasText: '总闸已开' }).waitFor({ state: 'visible' });
+  const firstFold = appCards.first().locator('.wh-direct-app-config');
+  assert.equal(await firstFold.locator('.wh-config').count(), 0, '未展开时不应提前挂载配置表单');
+  await firstFold.locator('summary').click();
+  await firstFold.locator('.wh-config').waitFor({ state: 'visible' });
+
+  assertClean(handle, '历史弹窗与直连邮件/应用中心');
 });

@@ -35,7 +35,6 @@ native('agent panel: model and network confirmation is per ordinary turn, indepe
   const popup = page.locator('.wh-agent-review[open]');
   assert.equal(await popup.evaluate(e => e.scrollWidth <= e.clientWidth), true);
   await button('DeepSeek Pro').click();
-  await button('本轮联网').click();
   assert.equal(await button('本轮联网').getAttribute('aria-pressed'), 'true');
   await button('应用到本轮').click();
   await button('添加附件').click();
@@ -61,7 +60,8 @@ native('agent panel: model and network confirmation is per ordinary turn, indepe
   await ask('概括成一句话。');
   await page.waitForFunction(() => document.querySelector('.wh-desktop-form textarea:enabled')?.value === '');
   assert.equal(sent.length, 2);
-  assert.ok(!('model' in sent[1]) && !('network' in sent[1]));
+  assert.ok(!('model' in sent[1]));
+  assert.equal(sent[1].network, 'public-v2');
   assert.deepEqual(calls, []);
   assert.deepEqual(errors, []);
 });
@@ -97,14 +97,12 @@ native('agent panel: weather is scoped to one city in the current question and u
   };
   const consent = async () => {
     await tap('模型与联网');
-    await tap('本轮联网');
     await tap('应用到本轮');
     await field.evaluate((node, value) => {
       node.value = value;
       node.dispatchEvent(new Event('input'));
       node.form.requestSubmit();
     }, text);
-    await popup.waitFor();
   };
   await page.setViewportSize({ width: 320, height: 610 });
   await tap('模型与联网');
@@ -113,15 +111,6 @@ native('agent panel: weather is scoped to one city in the current question and u
     new Set(nodes.map(node => node.offsetTop)).size), 1);
   await tap('取消');
   await consent();
-  await inspect();
-  await page.setViewportSize({ width: 320, height: 390 });
-  await page.evaluate(() => document.body.toggleAttribute('data-ds-dark-theme', true));
-  await inspect();
-  await tap('取消');
-  assert.equal(await field.inputValue(), text);
-  assert.equal(sent.length, 0);
-  await field.evaluate(node => node.form.requestSubmit());
-  await tap('确认本轮发送');
   await log.getByText('查询天气 · 进行中', { exact: true }).waitFor();
   assert.equal(sent[0].network, 'public-v2');
   assert.equal(sent[0].text, text);
@@ -133,11 +122,9 @@ native('agent panel: weather is scoped to one city in the current question and u
   assert.doesNotMatch(await log.innerText(), /杭州|联网搜索|读取网页/);
   phase = 'error';
   await consent();
-  await tap('确认本轮发送');
   await log.getByText('查询天气 · 未成功', { exact: true }).waitFor();
   phase = 'invalid';
   await consent();
-  await tap('确认本轮发送');
   await page.locator('.wh-desk-notice').getByText(/无法确认操作结果/).waitFor();
   assert.equal(await log.isVisible(), false);
   assert.equal(sent.length, 3);
@@ -169,12 +156,7 @@ native('agent panel: an older desktop cannot silently downgrade or repeat a conf
   }, text);
   await tap('打开个人空间');
   await field.waitFor();
-  await tap('模型与联网');
-  await tap('本轮联网');
-  await tap('应用到本轮');
   await ask(prompt);
-  assert.equal(sent.length, 0);
-  await button('确认本轮发送').evaluate(node => { node.click(); node.click(); });
   await page.locator('.wh-desk-notice').getByText(/请核对 DSH 插件版本/).waitFor();
   assert.equal(await field.inputValue(), prompt);
   assert.equal(await button('模型与联网').innerText(), '自动');
@@ -182,6 +164,9 @@ native('agent panel: an older desktop cannot silently downgrade or repeat a conf
   assert.deepEqual(Object.keys(sent[0]).sort(), ['epoch', 'network', 'op', 'text', 'turn', 'view']);
   assert.equal(sent[0].network, 'public-v2');
   assert.equal(sent[0].text, prompt);
+  await tap('模型与联网');
+  await tap('本轮联网');
+  await tap('应用到本轮');
   await ask('写一句春日问候。');
   await page.getByText('普通对话已返回。', { exact: true }).waitFor();
   assert.equal(sent.length, 2);
@@ -210,6 +195,7 @@ native('agent panel: only verified tool status appears and the next ordinary que
   assert.equal(await log.isVisible(), false);
   await button('模型与联网').click();
   await button('DeepSeek Flash').click();
+  await button('本轮联网').click();
   await button('应用到本轮').click();
   await ask(prompt);
   await log.getByText('本机时间 · 已完成').waitFor();
@@ -289,10 +275,10 @@ native('agent panel: broken thinking art falls back to face and stop clears acti
   await page.setViewportSize({ width: 320, height: 650 });
   await page.evaluate(() => document.body.toggleAttribute('data-ds-dark-theme', true));
   await button('模型与联网').click();
-  await button('本轮联网').click();
+  await assert.doesNotReject(() => page.locator('.wh-agent-review[open]').waitFor());
+  assert.equal(await button('本轮联网').getAttribute('aria-pressed'), 'true');
   await button('应用到本轮').click();
   await ask('查一下今天的科技要闻。');
-  await button('确认本轮发送').click();
   await log.getByText('读取第 2 条结果 · 进行中').waitFor();
   await page.waitForFunction(src => document.querySelector('.wh-turn-state img')?.src === src, face);
   assert.equal(await page.locator('.wh-turn-lane').evaluate(el => el.scrollWidth <= el.clientWidth), true);
@@ -308,10 +294,10 @@ native('agent panel: broken thinking art falls back to face and stop clears acti
 native('agent panel: leaving while confirming a billed turn invalidates the old control and resets options', async t => {
   const { page, ask, label, button, sent, errors } = await setup(t, () => ({}));
   await label.click();
-  await button('本轮联网').click();
+  await button('DeepSeek Pro').click();
   await button('应用到本轮').click();
   await ask('今天的科技新闻。');
-  assert.match(await page.locator('.wh-agent-review[open]').innerText(), /本轮最多 5 次模型请求/);
+  assert.match(await page.locator('.wh-agent-review[open]').innerText(), /本轮最多 4 次模型请求/);
   await button('确认本轮发送').evaluate(node => {
     window.dispatchEvent(new Event('pagehide'));
     node.click();

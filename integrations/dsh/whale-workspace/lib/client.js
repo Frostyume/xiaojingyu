@@ -344,7 +344,7 @@ window.__ModuleLoader__.load({
       }
     }
     const panelId = 'whale-workspace';
-    function desktopHistoryDialog({ element, button, entries, current, onPick, onNew, onDelete, onExport, onImport, onCopies, onClose }) {
+    function desktopHistoryDialog({ element, button, glyph, entries, current, onPick, onNew, onDelete, onExport, onImport, onCopies, onClose }) {
       const dialog = element('dialog', '', 'wh-dialog-review wh-history-dialog');
       dialog.setAttribute('aria-label', '对话历史');
       const action = (label, run, cls) => {
@@ -352,26 +352,47 @@ window.__ModuleLoader__.load({
         el.className = cls;
         return el;
       };
-      const head = element('div', '', 'wh-review-head');
+      const iconBadge = (name, cls) => {
+        if (!glyph) return null;
+        const badge = element('span', '', 'wh-history-icon-badge' + (cls ? ' ' + cls : ''));
+        badge.setAttribute('aria-hidden', 'true');
+        badge.append(glyph(name));
+        return badge;
+      };
+      const head = element('div', '', 'wh-review-head wh-history-head');
+      const headMain = element('div', '', 'wh-history-head-main');
+      const headBadge = iconBadge('history', 'wh-history-head-badge');
+      if (headBadge) headMain.append(headBadge);
       const heading = element('h3', '对话历史');
       heading.tabIndex = -1;
       heading.autofocus = true;
-      const close = action('关闭', onClose, 'wh-review-close');
+      const countPill = element('span', entries.length ? '共 ' + entries.length + ' 段' : '暂无记录', 'wh-history-count');
+      headMain.append(heading, countPill);
+      const close = action('关闭', onClose, 'wh-review-close wh-history-close');
       close.setAttribute('aria-label', '关闭对话历史');
-      head.append(heading, close);
+      if (glyph) close.replaceChildren(glyph('close'));
+      head.append(headMain, close);
       const intro = element('div', '', 'wh-history-intro');
       const create = action('新对话', onNew, 'wh-history-new');
       create.setAttribute('aria-label', '新对话');
       const temporary = element('div', '', 'wh-history-scope');
       temporary.append(element('strong', '仅本次连接'), element('span', '最多 12 段，断开连接后不会自动保留。'));
       intro.append(temporary, create);
+      let searchWrap = null;
       const list = element('ul', '', 'wh-history-list');
       list.setAttribute('aria-label', '桌面对话列表');
       const copies = element('div', '', 'wh-history-copies');
-      copies.append(element('strong', '找回已保存的对话'),
+      const copiesHead = element('div', '', 'wh-history-copies-head');
+      const copiesBadge = iconBadge('lock', 'wh-history-copies-badge');
+      if (copiesBadge) copiesHead.append(copiesBadge);
+      copiesHead.append(element('strong', '找回已保存的对话'));
+      const copiesActions = element('div', '', 'wh-history-copies-actions');
+      copiesActions.append(action('本机加密副本', onCopies, 'wh-history-local'), action('打开文件或粘贴密文', onImport, 'wh-history-import'));
+      copies.append(copiesHead,
         element('span', '输入副本口令后预览。仅含完整问答和草稿，QQ 对话需另行连接和授权。'),
-        action('本机加密副本', onCopies, 'wh-history-local'), action('打开文件或粘贴密文', onImport, 'wh-history-import'));
+        copiesActions);
 
+      const mainParts = () => searchWrap ? [head, intro, searchWrap, list, copies] : [head, intro, list, copies];
       let cancelDelete;
       dialog.oncancel = event => {
         event.preventDefault();
@@ -392,7 +413,7 @@ window.__ModuleLoader__.load({
         cancelDelete = () => {
           cancelDelete = null;
           dialog.setAttribute('aria-label', '对话历史');
-          dialog.replaceChildren(head, intro, list, copies);
+          dialog.replaceChildren(...mainParts());
           list.scrollTop = top;
           source.focus();
         };
@@ -402,17 +423,18 @@ window.__ModuleLoader__.load({
       const date = new Intl.DateTimeFormat('zh-CN', {
         month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
       });
+      const rowRecords = [];
       for (const entry of entries) {
         const title = entry.title?.trim() || (entry.draft ? '未发送的草稿' : '空白对话');
-        const row = element('li', '', 'wh-history-row');
+        const row = element('li', '', 'wh-history-row' + (entry.id === current ? ' wh-history-row-current' : ''));
         const pick = action('', () => onPick(entry.id), 'wh-history-pick');
         const meta = element('span', '', 'wh-history-meta');
         if (entry.id === current) {
           pick.setAttribute('aria-current', 'true');
-          meta.append(element('strong', '当前'));
+          meta.append(element('strong', '当前', 'wh-history-badge-pill wh-history-badge-current'));
         }
-        if (entry.draft && entry.count) meta.append(element('strong', '有草稿'));
-        meta.append(element('span', entry.count + ' 条消息'));
+        if (entry.draft && entry.count) meta.append(element('strong', '有草稿', 'wh-history-badge-pill wh-history-badge-draft'));
+        meta.append(element('span', entry.count + ' 条消息', 'wh-history-badge-count'));
         const stamp = new Date(entry.at);
         if (Number.isFinite(stamp.getTime())) {
           const time = element('time', date.format(stamp));
@@ -426,10 +448,39 @@ window.__ModuleLoader__.load({
         remove.setAttribute('aria-label', '删除对话 “' + title + '”');
         controls.append(remove);
         row.append(pick, controls);
+        rowRecords.push({ row, titleLower: title.toLowerCase() });
         list.append(row);
       }
-      if (!entries.length) list.append(element('li', '还没有对话。发一条消息或写下草稿，就会出现在这里。', 'wh-history-empty'));
-      dialog.append(head, intro, list, copies);
+      if (entries.length >= 2) {
+        searchWrap = element('div', '', 'wh-history-search-wrap');
+        const search = element('input', '', 'wh-history-search');
+        search.type = 'search';
+        search.placeholder = '按标题筛选对话…';
+        search.setAttribute('aria-label', '筛选对话历史');
+        search.autocomplete = 'off';
+        const noMatch = element('li', '没有匹配的对话标题。', 'wh-history-no-match');
+        noMatch.hidden = true;
+        list.append(noMatch);
+        search.oninput = () => {
+          const q = search.value.trim().toLowerCase();
+          let shown = 0;
+          for (const rec of rowRecords) {
+            const match = !q || rec.titleLower.includes(q);
+            rec.row.hidden = !match;
+            if (match) shown += 1;
+          }
+          noMatch.hidden = shown > 0;
+        };
+        searchWrap.append(search);
+      }
+      if (!entries.length) {
+        const empty = element('li', '', 'wh-history-empty');
+        const emptyBadge = iconBadge('chat', 'wh-history-empty-badge');
+        if (emptyBadge) empty.append(emptyBadge);
+        empty.append(element('strong', '还没有对话记录'), element('span', '发一条消息或写下草稿，就会出现在这里。'));
+        list.append(empty);
+      }
+      dialog.append(...mainParts());
       return dialog;
     }
 
@@ -437,13 +488,13 @@ window.__ModuleLoader__.load({
       chat: ['与我对话', '用于生活和工作，独立于开发会话。'],
       home: ['今日概览', '查看今天的委托、日程和连接状态。'],
       tasks: ['任务中心', '在这里查看进展，调整或结束委托。时间以运行小鲸鱼的电脑为准。'],
+      calendar: ['我的日程', '时间线按先后列出忙段与提醒，日程提供摘要。选择后到对话中确认发送。'],
+      memory: ['记忆管理', '在 QQ 主人私聊中分别授权，只连接你要用的那一项。'],
+      mail: ['邮件中心', '绑定本机邮箱查看未读邮件头与本地草稿，不会读取来信正文或发送邮件。'],
+      apps: ['应用中心', '一站式开关与配置生活管家模块、外部源与常用集成。'],
+      social: ['社交陪伴', '管理主人私聊陪伴，核对群聊和社交开关。这里不会展示对话内容。'],
       live: ['实时状态', '她的心情、关系图谱、会话与最近活动。数据来自本机控制台。'],
       center: ['运行中心', '功能控制、人格、资源库、用量与运维，与本机控制台同一套数据。'],
-      calendar: ['我的日程', '时间线按先后列出忙段与提醒，日程提供摘要。选择后到对话中确认发送。'],
-      mail: ['邮件中心', '点“查未读”才会连接邮箱，不会读取来信正文或发送邮件。'],
-      memory: ['记忆管理', '在 QQ 主人私聊中分别授权，只连接你要用的那一项。'],
-      apps: ['应用中心', '查看连接、同步与排程，按需调整开关。'],
-      social: ['社交陪伴', '管理主人私聊陪伴，核对群聊和社交开关。这里不会展示对话内容。'],
       system: ['系统设置', '检查运行状态、访问权限和本机设置。'],
       activity: ['活动记录', '检查最近的委托活动和交付记录。'],
     };
@@ -1559,6 +1610,7 @@ window.__ModuleLoader__.load({
         bulb: 'M8 17v-1c0-2-3-3-3-7a7 7 0 0 1 14 0c0 4-3 5-3 7v1z M10 21h4',
         leaf: 'M5 17C1 6 14 8 20 3c1 10-2 19-12 15 M3 21l12-10',
         close: 'M6 6l12 12 M18 6L6 18',
+        lock: 'M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v10H5z M12 15v2',
         live: 'M3 12h4l2-6 4 12 3-8 2 2h3',
         center: 'M4 7h9 M17 7h3 M4 17h3 M11 17h9 M13 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M7 15a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
       };
@@ -2452,6 +2504,7 @@ window.__ModuleLoader__.load({
             if (host.isConnected && side.isConnected && !doc.hidden && !items.hidden) navigate(key);
           });
           choice.title = label;
+          choice.dataset.route = key;
           choice.setAttribute('aria-label', label);
           choice.append(glyph(key), element('span', label));
           buttons.set(key, choice);
@@ -4016,8 +4069,11 @@ window.__ModuleLoader__.load({
         const modeName = element('span', '', 'wh-model-trigger-name');
         const modeModel = element('span', '自动', 'wh-model-trigger-model');
         const modeEffort = element('span', '', 'wh-model-trigger-effort');
+        const modeNet = element('span', '', 'wh-model-trigger-net');
+        modeNet.setAttribute('aria-hidden', 'true');
+        modeNet.hidden = true;
         modeName.append(modeModel, modeEffort);
-        mode.append(glyph('system'), modeName, glyph('down'));
+        mode.append(glyph('system'), modeName, modeNet, glyph('down'));
         modelBox.append(mode);
         function modelStatus() {
           return isServicesStatus(servicesStatus) ? servicesStatus : null;
@@ -4039,8 +4095,9 @@ window.__ModuleLoader__.load({
             const effort = effortDisplayName(status, active, effortId);
             modeModel.textContent = name;
             modeEffort.textContent = effort ? ' · ' + effort : '';
+            modeNet.hidden = !network;
             mode.title = '模型与思考强度 · ' + name + (effort ? ' · ' + effort : '') + (network ? ' · 本轮联网' : '');
-            mode.setAttribute('aria-description', name + (effort ? ' · ' + effort : ''));
+            mode.setAttribute('aria-description', name + (effort ? ' · ' + effort : '') + (network ? ' · 本轮联网' : ''));
             mode.className = 'wh-agent-toggle wh-model-trigger' + (network || active.source === 'provider' ? ' wh-agent-on' : '');
             mode.setAttribute('aria-haspopup', 'menu');
             mode.setAttribute('aria-expanded', String(!!modelMenuNode));
@@ -4049,6 +4106,7 @@ window.__ModuleLoader__.load({
           const label = modelNames[model] || '自动';
           modeModel.textContent = label;
           modeEffort.textContent = network ? ' · 联网' : '';
+          modeNet.hidden = !network;
           mode.title = '模型与联网 · ' + label + (network ? ' · 联网' : '');
           mode.setAttribute('aria-description', label + (network ? ' · 联网' : ''));
           mode.className = 'wh-agent-toggle wh-model-trigger' + (network || model !== 'auto' ? ' wh-agent-on' : '');
@@ -4359,7 +4417,7 @@ window.__ModuleLoader__.load({
           network = online;
           paintTrigger();
         }
-        useModel('auto', false);
+        useModel('auto', true);
         const activity = element('div', '', 'wh-turn-lane');
         const turnState = element('div', '', 'wh-turn-state');
         turnState.setAttribute('role', 'status');
@@ -4488,8 +4546,8 @@ window.__ModuleLoader__.load({
           if (checking) cancel.focus();
         }
         function fileConflict() {
-          if (network || model === 'deepseek-pro') {
-            say('使用附件前，请在“模型与联网”中关闭联网并切换到自动或 Flash。');
+          if (model === 'deepseek-pro') {
+            say('使用附件前，请在“模型与联网”中切换到自动或 Flash。');
             return true;
           }
           return false;
@@ -5599,7 +5657,7 @@ window.__ModuleLoader__.load({
             const entries = api.entries(epoch, field.value.trim()).filter(row => row.count || row.draft);
             const has = key => entries.some(entry => entry.id === key);
             display(desktopHistoryDialog({
-              element, button, entries, current: id, onClose: close,
+              element, button, glyph, entries, current: id, onClose: close,
               onPick: key => { if (current() && has(key)) key === id ? close() : switchTo(key); },
               onDelete: key => { if (has(key)) void erase(key); },
               onNew: () => {
@@ -5885,7 +5943,7 @@ window.__ModuleLoader__.load({
         function changedOwner(denied) {
           resetRecovery();
           dismissAgent();
-          useModel('auto', false);
+          useModel('auto', true);
           turnStatus();
           forgetFile();
           session.closeLibrary?.();
@@ -5935,7 +5993,7 @@ window.__ModuleLoader__.load({
               // Boolean consent did not cover weather queries. Never retry with the old scope.
               if (opts.online) data.network = 'public-v2';
             }
-            useModel('auto', false);
+            useModel('auto', network);
             turnStatus();
             session.submitted = text;
             say('正在发送…');
@@ -6150,8 +6208,8 @@ window.__ModuleLoader__.load({
           }
           if (picked) reviewFile(text);
           else if (!reading && !agentPrompt) {
-            if (network || model === 'deepseek-pro') agentOptions(text);
-            else void request('send', text, undefined, { choice: model, online: false });
+            if (model === 'deepseek-pro') agentOptions(text);
+            else void request('send', text, undefined, { choice: model, online: network });
           }
         };
         field.oninput = update;
@@ -23100,7 +23158,7 @@ window.__ModuleLoader__.load({
           add('tasks', () => taskReady() && !taskCall && !taskView && (!tasks || tasks.state === 'idle'),
             () => taskRequestNow({ op: 'connect' }), () => ['ready', 'pending'].includes(tasks?.state));
         }
-        if (['apps', 'mail', 'social'].includes(atPage) && snapshot.appAccess === true &&
+        if (['apps', 'social'].includes(atPage) && snapshot.appAccess === true &&
             !appView && !taskCall && (!tasks || tasks.state === 'idle')) {
           add('app:' + atPage, () => appReady() && applicationPage() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
             () => taskRequestNow({ op: 'appConnect' }), () => ['ready', 'pending'].includes(tasks?.state));
@@ -23155,6 +23213,723 @@ window.__ModuleLoader__.load({
             else standaloneAutoCooldown.set(step.key, Date.now() + 15000);
           }
         }).catch(() => {});
+      }
+
+      const DIRECT_MAIL_FALLBACK_PRESETS = [
+        { id: 'qq', label: 'QQ 邮箱', host: 'imap.qq.com', port: 993, sendId: 'qq', hint: '在 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启 IMAP 并生成 16 位授权码。' },
+        { id: '163', label: '网易 163', host: 'imap.163.com', port: 993, sendId: '163', hint: '在网易邮箱「设置 → POP3/SMTP/IMAP」开启 IMAP 并新增客户端授权密码。' },
+        { id: '126', label: '网易 126', host: 'imap.126.com', port: 993, sendId: '126', hint: '在 126 邮箱「设置 → POP3/SMTP/IMAP」开启 IMAP 并新增客户端授权密码。' },
+        { id: 'gmail', label: 'Gmail', host: 'imap.gmail.com', port: 993, sendId: 'gmail', hint: '在 Google 账号开启两步验证后生成「应用专用密码」。' },
+        { id: 'outlook', label: 'Outlook', host: 'outlook.office365.com', port: 993, sendId: 'outlook', hint: '填写 Outlook IMAP 凭据或应用专用密码。' },
+        { id: 'custom', label: '自定义 IMAP', host: '', port: 993, sendId: 'custom', hint: '填写邮箱服务商提供的 IMAP SSL 主机与端口（通常为 993）。' },
+      ];
+      const directMailState = {
+        loaded: false, loading: false, saving: false, error: '', notice: '',
+        presets: DIRECT_MAIL_FALLBACK_PRESETS, accounts: [], drafts: [],
+        formOpen: null, selectedPreset: 'qq', alias: 'personal', address: '', authCode: '', host: 'imap.qq.com', port: '993',
+        unreadAlias: '', unread: null, unreadLoading: false, unreadError: '', briefMode: false,
+        composeTarget: null, composeTo: '', composeSubject: '', composeBody: '', draftSaving: false, draftError: '',
+      };
+      let directMailHost = null;
+      let directMailFlight = null;
+
+      function directMailPreset(id) {
+        const list = directMailState.presets.length ? directMailState.presets : DIRECT_MAIL_FALLBACK_PRESETS;
+        return list.find(item => item.id === id) || list[0];
+      }
+      function directMailFmtTime(value) {
+        const ms = Number(value);
+        if (!Number.isFinite(ms) || ms <= 0) return '';
+        try {
+          return new Date(ms).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+        } catch { return ''; }
+      }
+      function directMailPaint() {
+        const box = directMailHost;
+        if (!box || box.isConnected === false) return;
+        const st = directMailState;
+        const presets = st.presets.length ? st.presets : DIRECT_MAIL_FALLBACK_PRESETS;
+        const preset = directMailPreset(st.selectedPreset);
+        const showForm = st.formOpen === null ? st.accounts.length === 0 : st.formOpen;
+        box.replaceChildren();
+
+        const toolbar = element('div', '', 'wh-direct-toolbar');
+        const titleWrap = element('div', '', 'wh-direct-title-wrap');
+        const titleRow = element('div', '', 'wh-direct-title-row');
+        titleRow.append(glyph('mail'), element('h3', '我的邮箱'));
+        const badge = element('span', st.accounts.length ? '已绑定 ' + st.accounts.length + ' 个邮箱' : '未绑定邮箱',
+          'wh-direct-badge' + (st.accounts.length ? ' wh-ok' : ''));
+        titleRow.append(badge);
+        titleWrap.append(titleRow, element('small', '仅读取未读邮件头与保存本地草稿，不会读取来信正文或自动发送邮件。'));
+        const toolBtns = element('div', '', 'wh-direct-toolbar-actions');
+        const toggleForm = button(showForm ? '收起表单' : '添加邮箱', () => {
+          st.formOpen = !showForm;
+          st.error = '';
+          directMailPaint();
+        });
+        toggleForm.className = showForm ? '' : 'wh-primary';
+        const refreshBtn = button(st.loading ? '刷新中…' : '刷新', () => { void directMailLoad(true); });
+        refreshBtn.disabled = st.loading;
+        toolBtns.append(toggleForm, refreshBtn);
+        toolbar.append(titleWrap, toolBtns);
+        box.append(toolbar);
+
+        if (st.error) {
+          const errNode = element('p', st.error, 'wh-direct-alert wh-err');
+          errNode.setAttribute('role', 'alert');
+          box.append(errNode);
+        }
+        if (st.notice) {
+          const okNode = element('p', st.notice, 'wh-direct-alert wh-ok');
+          okNode.setAttribute('role', 'status');
+          box.append(okNode);
+        }
+
+        if (showForm) {
+          const formCard = element('section', '', 'wh-direct-card wh-direct-mail-form');
+          formCard.setAttribute('aria-label', '绑定邮箱');
+          const formHead = element('div', '', 'wh-direct-card-head');
+          formHead.append(element('strong', '绑定 IMAP 邮箱'), element('small', '授权码仅保存在本机保险库，不回显'));
+          formCard.append(formHead);
+
+          const chipRow = element('div', '', 'wh-direct-presets');
+          chipRow.setAttribute('role', 'group');
+          chipRow.setAttribute('aria-label', '选择邮箱服务商');
+          for (const item of presets) {
+            const chip = button(item.label, () => {
+              st.selectedPreset = item.id;
+              st.host = item.host || (item.id === 'custom' ? st.host : '');
+              st.port = String(item.port || 993);
+              st.error = '';
+              directMailPaint();
+            });
+            chip.className = 'wh-direct-chip' + (item.id === st.selectedPreset ? ' wh-active' : '');
+            chip.setAttribute('aria-pressed', String(item.id === st.selectedPreset));
+            chipRow.append(chip);
+          }
+          formCard.append(chipRow);
+          if (preset?.hint) formCard.append(element('p', preset.hint, 'wh-direct-hint'));
+
+          const grid = element('div', '', 'wh-direct-form-grid');
+          const aliasLabel = element('label', '别名');
+          const aliasInput = element('input');
+          aliasInput.type = 'text';
+          aliasInput.placeholder = 'personal';
+          aliasInput.value = st.alias;
+          aliasInput.autocomplete = 'off';
+          aliasInput.oninput = () => { st.alias = aliasInput.value; };
+          aliasLabel.append(aliasInput);
+
+          const addrLabel = element('label', '邮箱地址');
+          const addrInput = element('input');
+          addrInput.type = 'email';
+          addrInput.placeholder = 'name@example.com';
+          addrInput.value = st.address;
+          addrInput.autocomplete = 'off';
+          addrInput.oninput = () => { st.address = addrInput.value; };
+          addrLabel.append(addrInput);
+
+          const codeLabel = element('label', 'IMAP 授权码');
+          const codeInput = element('input');
+          codeInput.type = 'password';
+          codeInput.placeholder = '输入授权码或应用专用密码';
+          codeInput.value = st.authCode;
+          codeInput.autocomplete = 'new-password';
+          codeInput.oninput = () => { st.authCode = codeInput.value; };
+          codeLabel.append(codeInput);
+
+          grid.append(aliasLabel, addrLabel, codeLabel);
+          if (st.selectedPreset === 'custom') {
+            const hostLabel = element('label', 'IMAP 主机');
+            const hostInput = element('input');
+            hostInput.type = 'text';
+            hostInput.placeholder = 'imap.example.com';
+            hostInput.value = st.host;
+            hostInput.autocomplete = 'off';
+            hostInput.oninput = () => { st.host = hostInput.value; };
+            hostLabel.append(hostInput);
+
+            const portLabel = element('label', 'SSL 端口');
+            const portInput = element('input');
+            portInput.type = 'number';
+            portInput.min = '1';
+            portInput.max = '65535';
+            portInput.value = st.port || '993';
+            portInput.oninput = () => { st.port = portInput.value; };
+            portLabel.append(portInput);
+            grid.append(hostLabel, portLabel);
+          }
+          formCard.append(grid);
+
+          const actions = element('div', '', 'wh-direct-form-actions');
+          const saveBtn = button(st.saving ? '正在测试连接…' : '测试连接并保存', () => { void directMailSave(); });
+          saveBtn.className = 'wh-primary';
+          saveBtn.disabled = st.saving;
+          actions.append(saveBtn);
+          if (st.accounts.length > 0) {
+            actions.append(button('取消', () => { st.formOpen = false; st.error = ''; directMailPaint(); }));
+          }
+          formCard.append(actions);
+          box.append(formCard);
+        }
+
+        const accWrap = element('section', '', 'wh-direct-section');
+        accWrap.setAttribute('aria-label', '已绑定邮箱');
+        if (st.accounts.length) {
+          const list = element('div', '', 'wh-direct-grid');
+          for (const acc of st.accounts) {
+            const card = element('article', '', 'wh-direct-card wh-direct-account-card');
+            const head = element('div', '', 'wh-direct-card-head');
+            const left = element('div', '', 'wh-direct-account-meta');
+            left.append(element('strong', acc.alias || 'personal'),
+              element('span', (directMailPreset(acc.provider)?.label || acc.provider || 'IMAP') + ' · ' + (acc.host || '') + ':' + (acc.port || 993)));
+            head.append(left, element('span', st.unreadAlias === acc.alias && st.unread ? '未读 ' + (st.unread.totalUnread ?? st.unread.items?.length ?? 0) : '已绑定', 'wh-direct-badge wh-ok'));
+            const addr = element('p', acc.address || '', 'wh-direct-account-addr');
+            const btns = element('div', '', 'wh-direct-card-actions');
+            const readBtn = button(st.unreadLoading && st.unreadAlias === acc.alias ? '查未读中…' : '查未读', () => { void directMailUnread(acc.alias); });
+            readBtn.className = 'wh-primary';
+            readBtn.disabled = st.unreadLoading;
+            const unbindBtn = cxConfirm('解绑', '确认解绑邮箱「' + acc.alias + '」？本地已保存的草稿不会删除。', () => directMailDelete(acc.alias), 'wh-danger');
+            btns.append(readBtn, unbindBtn);
+            card.append(head, addr, btns);
+            list.append(card);
+          }
+          accWrap.append(list);
+        } else if (!st.loading && st.loaded) {
+          accWrap.append(element('p', '尚未绑定邮箱。在上方选择服务商并填入 IMAP 授权码即可开始查未读。', 'wh-note'));
+        } else if (st.loading) {
+          accWrap.append(element('p', '正在读取邮箱状态…', 'wh-note'));
+        }
+        box.append(accWrap);
+
+        if (st.unreadError || st.unread) {
+          const unreadSec = element('section', '', 'wh-direct-card wh-direct-unread');
+          unreadSec.setAttribute('aria-label', '未读邮件头');
+          const uHead = element('div', '', 'wh-direct-card-head');
+          uHead.append(element('strong', '未读邮件头 · ' + (st.unreadAlias || '')));
+          const uBtns = element('div', '', 'wh-direct-card-actions');
+          if (st.unread && Array.isArray(st.unread.items)) {
+            const briefBtn = button(st.briefMode ? '查看全部邮件头' : '整理今日重要邮件', () => {
+              st.briefMode = !st.briefMode;
+              directMailPaint();
+            });
+            briefBtn.className = st.briefMode ? '' : 'wh-direct-accent-btn';
+            uBtns.append(briefBtn);
+          }
+          uHead.append(uBtns);
+          unreadSec.append(uHead);
+          if (st.unreadError) unreadSec.append(element('p', st.unreadError, 'wh-direct-alert wh-err'));
+          const items = Array.isArray(st.unread?.items) ? st.unread.items : [];
+          if (st.unread && st.briefMode) {
+            const brief = mailBrief(items, st.unread.more === true, Date.now());
+            drawMailBrief({
+              section: unreadSec, brief,
+              action: (label, fn, cls) => { const el = button(label, fn); if (cls) el.className = cls; return el; },
+              showAll: () => { st.briefMode = false; directMailPaint(); },
+              compose: (_src, entry) => {
+                const row = entry?.row || {};
+                st.composeTarget = row;
+                st.composeTo = row.replyTo || row.from || '';
+                st.composeSubject = row.subject ? ('Re: ' + row.subject.replace(/^Re:\s*/i, '')) : '回复草稿';
+                st.composeBody = entry?.template || '';
+                st.draftError = '';
+                directMailPaint();
+              },
+            });
+          } else if (st.unread) {
+            const summaryText = '共 ' + (st.unread.totalUnread ?? items.length) + ' 封未读' + (st.unread.more ? '（仅展示前 ' + items.length + ' 封邮件头）' : '');
+            unreadSec.append(element('p', summaryText, 'wh-direct-hint'));
+            if (!items.length) {
+              unreadSec.append(element('p', '收件箱目前没有未读邮件。', 'wh-note'));
+            } else {
+              const ul = element('ul', '', 'wh-direct-mail-list');
+              for (const item of items) {
+                const li = element('li', '', 'wh-direct-mail-item');
+                const meta = element('div', '', 'wh-direct-mail-meta');
+                meta.append(element('span', item.from || '未知发件人', 'wh-direct-mail-from'));
+                const timeText = directMailFmtTime(item.at);
+                if (timeText) meta.append(element('time', timeText));
+                const subj = element('strong', item.subject || '（无主题）', 'wh-direct-mail-subject');
+                subj.setAttribute('dir', 'auto');
+                li.append(meta, subj);
+                if (item.from && item.replyTo && item.from !== item.replyTo) {
+                  li.append(element('p', '回复地址与发件人不同：' + item.replyTo + '，请核对后再保存草稿。', 'wh-mail-mismatch'));
+                }
+                const rowBtns = element('div', '', 'wh-direct-card-actions');
+                rowBtns.append(button('起草本地回复', () => {
+                  st.composeTarget = item;
+                  st.composeTo = item.replyTo || item.from || '';
+                  st.composeSubject = item.subject ? ('Re: ' + item.subject.replace(/^Re:\s*/i, '')) : '回复草稿';
+                  st.composeBody = '';
+                  st.draftError = '';
+                  directMailPaint();
+                }));
+                li.append(rowBtns);
+                ul.append(li);
+              }
+              unreadSec.append(ul);
+            }
+          }
+          if (st.composeTarget) {
+            const drawer = element('div', '', 'wh-direct-draft-drawer');
+            drawer.setAttribute('aria-label', '起草本地回复');
+            const dHead = element('div', '', 'wh-direct-card-head');
+            dHead.append(element('strong', '起草本地回复'), element('span', '仅保存在本机，不会发送', 'wh-direct-badge'));
+            const toLabel = element('label', '收件人');
+            const toInput = element('input');
+            toInput.type = 'text';
+            toInput.value = st.composeTo;
+            toInput.oninput = () => { st.composeTo = toInput.value; };
+            toLabel.append(toInput);
+            const subLabel = element('label', '主题');
+            const subInput = element('input');
+            subInput.type = 'text';
+            subInput.value = st.composeSubject;
+            subInput.oninput = () => { st.composeSubject = subInput.value; };
+            subLabel.append(subInput);
+            const bodyLabel = element('label', '草稿内容');
+            const bodyInput = element('textarea');
+            bodyInput.rows = 4;
+            bodyInput.placeholder = '输入回复内容（仅保存在本机，不会发送）…';
+            bodyInput.value = st.composeBody;
+            bodyInput.oninput = () => { st.composeBody = bodyInput.value; };
+            bodyLabel.append(bodyInput);
+            const dBtns = element('div', '', 'wh-direct-form-actions');
+            const saveDraft = button(st.draftSaving ? '保存中…' : '保存本地草稿', () => { void directMailSaveDraft(); });
+            saveDraft.className = 'wh-primary';
+            saveDraft.disabled = st.draftSaving;
+            dBtns.append(saveDraft, button('取消', () => { st.composeTarget = null; st.draftError = ''; directMailPaint(); }));
+            drawer.append(dHead);
+            if (st.draftError) drawer.append(element('p', st.draftError, 'wh-direct-alert wh-err'));
+            drawer.append(toLabel, subLabel, bodyLabel, dBtns);
+            unreadSec.append(drawer);
+          }
+          box.append(unreadSec);
+        }
+
+        const draftsSec = element('section', '', 'wh-direct-card wh-direct-drafts');
+        draftsSec.setAttribute('aria-label', '本地草稿');
+        const dh = element('div', '', 'wh-direct-card-head');
+        dh.append(element('strong', '本地草稿'), element('span', st.drafts.length ? st.drafts.length + ' 份 · 不会发送' : '暂无草稿', 'wh-direct-badge'));
+        draftsSec.append(dh);
+        if (!st.drafts.length) {
+          draftsSec.append(element('p', '还没有保存的本地草稿。查未读后可针对任意邮件头起草回复。', 'wh-note'));
+        } else {
+          const dList = element('ul', '', 'wh-direct-mail-list');
+          for (const d of st.drafts) {
+            const li = element('li', '', 'wh-direct-mail-item');
+            const meta = element('div', '', 'wh-direct-mail-meta');
+            meta.append(element('span', (d.alias ? d.alias + ' → ' : '') + (d.to || '未填收件人'), 'wh-direct-mail-from'));
+            const t = directMailFmtTime(d.updatedAt || d.createdAt);
+            if (t) meta.append(element('time', t));
+            li.append(meta, element('strong', d.subject || '（无主题）', 'wh-direct-mail-subject'));
+            if (d.body) li.append(element('p', String(d.body).slice(0, 220), 'wh-direct-draft-preview'));
+            const acts = element('div', '', 'wh-direct-card-actions');
+            const delBtn = button('删除', () => { void directMailDeleteDraft(d.id); });
+            delBtn.className = 'wh-danger';
+            acts.append(delBtn);
+            li.append(acts);
+            dList.append(li);
+          }
+          draftsSec.append(dList);
+        }
+        box.append(draftsSec);
+      }
+
+      async function directMailLoad(force = false) {
+        if (!canUseConsole()) return;
+        if (directMailFlight && !force) return directMailFlight;
+        directMailState.loading = true;
+        directMailState.error = '';
+        directMailPaint();
+        const task = (async () => {
+          try {
+            const value = await consoleCall({ method: 'GET', path: '/api/services/mail/status' });
+            const json = isObject(value?.json) ? value.json : {};
+            if (!httpOk(value) || json.ok === false) {
+              directMailState.error = json.error || ('无法读取邮箱状态（HTTP ' + (value?.status || 'err') + '）');
+            } else {
+              if (Array.isArray(json.presets) && json.presets.length) directMailState.presets = json.presets;
+              directMailState.accounts = Array.isArray(json.accounts) ? json.accounts : [];
+              directMailState.drafts = Array.isArray(json.drafts) ? json.drafts : [];
+              directMailState.loaded = true;
+              if (directMailState.formOpen === null && directMailState.accounts.length > 0) directMailState.formOpen = false;
+              const p = directMailPreset(directMailState.selectedPreset);
+              if (p && directMailState.selectedPreset !== 'custom' && !directMailState.host) {
+                directMailState.host = p.host || '';
+                directMailState.port = String(p.port || 993);
+              }
+            }
+          } catch (error) {
+            directMailState.error = error?.code === 'forbidden' ? '暂无权限访问本机邮箱接口。' : '无法连接本机邮箱接口，请确认桥接已就绪。';
+          } finally {
+            directMailState.loading = false;
+            directMailFlight = null;
+            directMailPaint();
+          }
+        })();
+        directMailFlight = task;
+        return task;
+      }
+
+      async function directMailSave() {
+        const st = directMailState;
+        const alias = st.alias.trim() || 'personal';
+        const address = st.address.trim();
+        const authCode = st.authCode.trim();
+        const preset = directMailPreset(st.selectedPreset);
+        const host = st.selectedPreset === 'custom' ? st.host.trim() : (preset?.host || st.host.trim());
+        const port = Number(st.selectedPreset === 'custom' ? st.port : (preset?.port || 993));
+        if (!address || !authCode) { st.error = '请填写邮箱地址和 IMAP 授权码。'; directMailPaint(); return; }
+        if (st.selectedPreset === 'custom' && !host) { st.error = '自定义 IMAP 请填写主机地址。'; directMailPaint(); return; }
+        st.saving = true;
+        st.error = '';
+        st.notice = '';
+        directMailPaint();
+        try {
+          const value = await consoleCall({
+            method: 'POST', path: '/api/services/mail/save',
+            body: { alias, provider: st.selectedPreset, host, port: Number.isInteger(port) && port > 0 ? port : 993, address, authCode },
+          });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok !== true) {
+            st.error = json.error || ('保存失败（HTTP ' + (value?.status || 'err') + '）');
+          } else {
+            st.accounts = Array.isArray(json.accounts) ? json.accounts : st.accounts;
+            st.loaded = true;
+            st.authCode = '';
+            st.address = '';
+            st.formOpen = false;
+            st.notice = json.note || '邮箱连接验证成功并已保存。';
+          }
+        } catch {
+          st.error = '无法连接本机邮箱接口，保存未完成。';
+        } finally {
+          st.saving = false;
+          directMailPaint();
+        }
+      }
+
+      async function directMailDelete(alias) {
+        const st = directMailState;
+        st.error = '';
+        st.notice = '';
+        try {
+          const value = await consoleCall({ method: 'POST', path: '/api/services/mail/delete', body: { alias } });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok !== true) {
+            st.error = json.error || '解绑失败，请重试。';
+          } else {
+            st.accounts = Array.isArray(json.accounts) ? json.accounts : st.accounts.filter(item => item.alias !== alias);
+            if (st.unreadAlias === alias) { st.unreadAlias = ''; st.unread = null; st.unreadError = ''; }
+            st.notice = '已解绑邮箱「' + alias + '」。';
+            if (!st.accounts.length) st.formOpen = true;
+          }
+        } catch {
+          st.error = '解绑请求失败，请检查桥接连接。';
+        }
+        directMailPaint();
+      }
+
+      async function directMailUnread(alias) {
+        const st = directMailState;
+        st.unreadAlias = alias;
+        st.unreadLoading = true;
+        st.unreadError = '';
+        st.briefMode = false;
+        st.composeTarget = null;
+        directMailPaint();
+        try {
+          const value = await consoleCall({ method: 'POST', path: '/api/services/mail/unread', body: { alias } });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok !== true) {
+            st.unread = null;
+            st.unreadError = json.error || ('查未读失败（HTTP ' + (value?.status || 'err') + '）');
+          } else {
+            st.unread = json;
+          }
+        } catch {
+          st.unread = null;
+          st.unreadError = '无法连接邮箱或桥接接口，请核对授权码与网络。';
+        } finally {
+          st.unreadLoading = false;
+          directMailPaint();
+        }
+      }
+
+      async function directMailSaveDraft() {
+        const st = directMailState;
+        if (!st.composeSubject.trim() && !st.composeBody.trim()) {
+          st.draftError = '请填写草稿主题或内容。';
+          directMailPaint();
+          return;
+        }
+        st.draftSaving = true;
+        st.draftError = '';
+        directMailPaint();
+        try {
+          const value = await consoleCall({
+            method: 'POST', path: '/api/services/mail/drafts/save',
+            body: { alias: st.unreadAlias || '', to: st.composeTo.trim(), subject: st.composeSubject.trim(), body: st.composeBody },
+          });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok !== true) {
+            st.draftError = json.error || '保存草稿失败。';
+          } else {
+            st.drafts = Array.isArray(json.drafts) ? json.drafts : (json.draft ? [json.draft, ...st.drafts] : st.drafts);
+            st.composeTarget = null;
+            st.composeBody = '';
+            st.notice = json.note || '草稿已保存在本机，不会发送。';
+          }
+        } catch {
+          st.draftError = '无法保存草稿，请检查桥接连接。';
+        } finally {
+          st.draftSaving = false;
+          directMailPaint();
+        }
+      }
+
+      async function directMailDeleteDraft(id) {
+        const st = directMailState;
+        st.error = '';
+        try {
+          const value = await consoleCall({ method: 'POST', path: '/api/services/mail/drafts/delete', body: { id } });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok !== true) {
+            st.error = json.error || '删除草稿失败。';
+          } else {
+            st.drafts = Array.isArray(json.drafts) ? json.drafts : st.drafts.filter(item => item.id !== id);
+            st.notice = '已删除本地草稿。';
+          }
+        } catch {
+          st.error = '删除草稿请求失败。';
+        }
+        directMailPaint();
+      }
+
+      function cxDirectMailPanel() {
+        const wrap = element('section', '', 'wh-direct-mail');
+        wrap.setAttribute('aria-label', '本机邮箱直连');
+        directMailHost = wrap;
+        directMailPaint();
+        if (!directMailState.loaded && !directMailState.loading) void directMailLoad(false);
+        return wrap;
+      }
+
+      const DIRECT_APPS_MASTER_IDS = ['lifeButler', 'life'];
+      const DIRECT_APPS_DEFS = [
+        { ids: ['paper'], panelId: 'paper', label: '论文推送', desc: '按主题与关键词定期拉取 OpenAlex / arXiv 新论文。' },
+        { ids: ['github', 'githubMonitor'], panelId: 'github', label: 'GitHub 监控', desc: '关注仓库的 star、fork、issue、PR 与 release 动态。' },
+        { ids: ['calendar', 'calendarMorning'], panelId: 'calendar', label: '日历晨报', desc: '每日汇总日程安排、时间冲突与明日预告。' },
+        { ids: ['rss', 'rssDigest'], panelId: 'rss', label: 'RSS 摘要', desc: '订阅博客与播客源，按频率整理最新内容。' },
+        { ids: ['weekly', 'weeklyReview'], panelId: 'weekly', label: '每周回顾', desc: '每周汇总论文、仓库、提醒与生活动态。' },
+        { ids: ['digest', 'lifeDigest'], panelId: 'digest', label: '生活日报', desc: '早晚定时汇总日程、提醒、论文与仓库变化。' },
+      ];
+      function resolveDirectAppMod(modMap, ids) {
+        for (const id of ids || []) {
+          if (modMap.has(id)) return modMap.get(id);
+        }
+        return null;
+      }
+      const directAppsState = {
+        loaded: false, loading: false, notice: '', error: '',
+        life: null, control: null, mailAccounts: null, busyId: '',
+      };
+      let directAppsHost = null;
+      let directAppsFlight = null;
+
+      function directAppsModuleMap(control) {
+        const map = new Map();
+        const rows = Array.isArray(control?.modules) ? control.modules : [];
+        for (const row of rows) if (row && typeof row.id === 'string') map.set(row.id, row);
+        return map;
+      }
+      function directAppsGet(path) {
+        return consoleCall({ method: 'GET', path }).then(
+          value => ({ ok: httpOk(value), status: value?.status || 0, json: isObject(value?.json) ? value.json : {} }),
+          () => ({ ok: false, status: 0, json: { error: '无法连接本机控制台接口' } }),
+        );
+      }
+      function directAppsAct(label, method, path, body, opts = {}) {
+        return consoleCall({ method, path, body }).then(
+          value => {
+            const ok = httpOk(value) && value?.json?.ok !== false;
+            const json = isObject(value?.json) ? value.json : {};
+            const msg = opts.describe ? opts.describe(json, ok) : (ok ? label + '完成' : (json.error || label + '失败'));
+            if (msg) { directAppsState.notice = ok ? msg : ''; directAppsState.error = ok ? '' : msg; }
+            if (opts.refresh !== false) void directAppsLoad(true);
+            return { ok, status: value?.status || 0, json };
+          },
+          () => {
+            directAppsState.error = label + '失败：无法连接本机接口。';
+            return { ok: false, status: 0, json: { error: '无法连接本机接口' } };
+          },
+        );
+      }
+      function directAppsPaint() {
+        const box = directAppsHost;
+        if (!box || box.isConnected === false) return;
+        const st = directAppsState;
+        const modMap = directAppsModuleMap(st.control);
+        const master = resolveDirectAppMod(modMap, DIRECT_APPS_MASTER_IDS);
+        const masterId = master?.id || 'lifeButler';
+        const masterOn = master?.enabled === true;
+        box.replaceChildren();
+
+        const toolbar = element('div', '', 'wh-direct-toolbar');
+        const titleWrap = element('div', '', 'wh-direct-title-wrap');
+        const titleRow = element('div', '', 'wh-direct-title-row');
+        titleRow.append(glyph('apps'), element('h3', '生活管家'));
+        const pillText = master ? (masterOn ? '总闸已开' : '总闸未开') : (st.loading ? '读取中…' : '状态未加载');
+        titleRow.append(element('span', pillText, 'wh-direct-badge' + (masterOn ? ' wh-ok' : '')));
+        titleWrap.append(titleRow, element('small', '直连本机控制台，开启后即可按排程运行；展开「配置与预览」可编辑参数并离线预览。'));
+        const toolBtns = element('div', '', 'wh-direct-toolbar-actions');
+        const masterBtn = button(st.busyId === masterId ? '切换中…' : (masterOn ? '关闭总闸' : '开启总闸'),
+          () => { void directAppsToggle(masterId, '生活管家总闸', !masterOn); });
+        masterBtn.className = masterOn ? '' : 'wh-primary';
+        masterBtn.disabled = st.busyId === masterId || !st.control;
+        const refreshBtn = button(st.loading ? '刷新中…' : '刷新', () => { void directAppsLoad(true); });
+        refreshBtn.disabled = st.loading;
+        toolBtns.append(masterBtn, refreshBtn);
+        toolbar.append(titleWrap, toolBtns);
+        box.append(toolbar);
+
+        if (st.error) {
+          const err = element('p', st.error, 'wh-direct-alert wh-err');
+          err.setAttribute('role', 'alert');
+          box.append(err);
+        }
+        if (st.notice) {
+          const note = element('p', st.notice, 'wh-direct-alert wh-ok');
+          note.setAttribute('role', 'status');
+          box.append(note);
+        }
+
+        const grid = element('div', '', 'wh-direct-apps-grid');
+        for (const app of DIRECT_APPS_DEFS) {
+          const mod = resolveDirectAppMod(modMap, app.ids);
+          const appId = mod?.id || app.ids[0];
+          const enabled = mod?.enabled === true;
+          const stateText = mod ? (mod.state === 'on' ? '运行中' : mod.state === 'blocked' ? '被依赖拦住' : '已关闭') : '未加载';
+          const stateCls = 'wh-direct-badge' + (mod?.state === 'on' ? ' wh-ok' : mod?.state === 'blocked' ? ' wh-warn' : '');
+          const card = element('article', '', 'wh-direct-card wh-direct-app-card');
+          const head = element('div', '', 'wh-direct-card-head');
+          const meta = element('div', '', 'wh-direct-account-meta');
+          meta.append(element('strong', mod?.label || app.label), element('span', mod?.statusLine || app.desc));
+          const right = element('div', '', 'wh-direct-app-right');
+          right.append(element('span', stateText, stateCls));
+          const toggle = button(st.busyId === appId ? '处理中…' : (enabled ? '关闭' : '开启'),
+            () => { void directAppsToggle(appId, app.label, !enabled); });
+          toggle.className = enabled ? '' : 'wh-primary';
+          toggle.disabled = st.busyId === appId || !st.control;
+          right.append(toggle);
+          head.append(meta, right);
+          card.append(head);
+
+          const fold = element('details', '', 'wh-direct-app-config');
+          const summary = element('summary', '配置与预览');
+          const mountSlot = element('div', '', 'wh-direct-app-config-body');
+          let mounted = false;
+          fold.ontoggle = () => {
+            if (!fold.open || mounted) return;
+            mounted = true;
+            const panel = cxFtCustomPanel(app.panelId, { id: appId, label: mod?.label || app.label }, {
+              life: st.life || {}, reminders: [], get: directAppsGet, act: directAppsAct, select: null, mounted: new Set(),
+            });
+            if (panel) mountSlot.replaceChildren(panel);
+            else mountSlot.replaceChildren(element('p', '暂无可配置参数。', 'wh-note'));
+          };
+          fold.append(summary, mountSlot);
+          card.append(fold);
+          grid.append(card);
+        }
+        box.append(grid);
+
+        const integrations = element('div', '', 'wh-direct-integrations');
+        const mailCard = element('article', '', 'wh-direct-card wh-direct-integration-card');
+        const mailHead = element('div', '', 'wh-direct-card-head');
+        mailHead.append(element('strong', '邮箱接入'),
+          element('span', st.mailAccounts === null ? '待检查' : (st.mailAccounts > 0 ? '已绑定 ' + st.mailAccounts + ' 个邮箱' : '未绑定邮箱'),
+            'wh-direct-badge' + (st.mailAccounts > 0 ? ' wh-ok' : '')));
+        mailCard.append(mailHead,
+          element('p', '绑定 QQ / 163 / 126 / Gmail / Outlook 或自定义 IMAP，查看未读邮件头与本地回复草稿。', 'wh-note'));
+        const goMail = button('前往邮件中心 →', () => navigate('mail'));
+        goMail.className = 'wh-direct-link-btn';
+        mailCard.append(goMail);
+
+        const docCard = element('article', '', 'wh-direct-card wh-direct-integration-card');
+        const docHead = element('div', '', 'wh-direct-card-head');
+        docHead.append(element('strong', '本地文档与知识库'), element('span', '直连对话', 'wh-direct-badge wh-ok'));
+        docCard.append(docHead,
+          element('p', '直接在「与我对话」中上传 TXT / MD / PDF / DOCX / 图片即可读取分析；资源库与运维请在运行中心查看。', 'wh-note'));
+        const goCenter = button('前往运行中心 →', () => navigate('center'));
+        goCenter.className = 'wh-direct-link-btn';
+        docCard.append(goCenter);
+
+        integrations.append(mailCard, docCard);
+        box.append(integrations);
+      }
+
+      async function directAppsLoad(force = false) {
+        if (!canUseConsole()) return;
+        if (directAppsFlight && !force) return directAppsFlight;
+        directAppsState.loading = true;
+        directAppsPaint();
+        const task = (async () => {
+          const [lifeRes, ctrlRes, mailRes] = await Promise.allSettled([
+            consoleCall({ method: 'GET', path: '/api/features/life-panel' }),
+            consoleCall({ method: 'GET', path: '/api/features/control' }),
+            consoleCall({ method: 'GET', path: '/api/services/mail/status' }),
+          ]);
+          const errs = [];
+          if (lifeRes.status === 'fulfilled' && httpOk(lifeRes.value)) directAppsState.life = isObject(lifeRes.value?.json) ? lifeRes.value.json : {};
+          else errs.push('生活管家参数');
+          if (ctrlRes.status === 'fulfilled' && httpOk(ctrlRes.value)) directAppsState.control = isObject(ctrlRes.value?.json) ? ctrlRes.value.json : {};
+          else errs.push('功能开关');
+          if (mailRes.status === 'fulfilled' && httpOk(mailRes.value) && mailRes.value?.json?.ok !== false) {
+            directAppsState.mailAccounts = Array.isArray(mailRes.value?.json?.accounts) ? mailRes.value.json.accounts.length : 0;
+          } else {
+            directAppsState.mailAccounts = null;
+          }
+          directAppsState.error = errs.length ? '部分接口暂不可用：' + errs.join('、') : '';
+          directAppsState.loaded = true;
+          directAppsState.loading = false;
+          directAppsFlight = null;
+          directAppsPaint();
+        })();
+        directAppsFlight = task;
+        return task;
+      }
+
+      async function directAppsToggle(id, label, enabled) {
+        directAppsState.busyId = id;
+        directAppsState.error = '';
+        directAppsState.notice = '';
+        directAppsPaint();
+        try {
+          const value = await consoleCall({ method: 'POST', path: '/api/features/control', body: { id, enabled } });
+          const json = isObject(value?.json) ? value.json : {};
+          if (!httpOk(value) || json.ok === false) {
+            directAppsState.error = '切换「' + label + '」失败：' + (json.error || ('HTTP ' + (value?.status || 'err')));
+          } else {
+            directAppsState.notice = '已' + (enabled ? '开启' : '关闭') + '「' + label + '」。';
+            await directAppsLoad(true);
+          }
+        } catch {
+          directAppsState.error = '切换「' + label + '」失败：无法连接本机接口。';
+        } finally {
+          directAppsState.busyId = '';
+          directAppsPaint();
+        }
+      }
+
+      function cxDirectAppsPanel() {
+        const wrap = element('section', '', 'wh-direct-apps');
+        wrap.setAttribute('aria-label', '应用中心直连面板');
+        directAppsHost = wrap;
+        directAppsPaint();
+        if (!directAppsState.loaded && !directAppsState.loading) void directAppsLoad(false);
+        return wrap;
       }
 
       function render(passive = false, pulse) {
@@ -23257,6 +24032,34 @@ window.__ModuleLoader__.load({
         if (page === 'chat' && showProposal && (snap || current.state === 'expired')) {
           if (!snap) status.textContent = '运行摘要已过期。审批单独核对授权。';
           drawProposal();
+          return;
+        }
+        if (page === 'mail' && canUseConsole()) {
+          content.append(cxDirectMailPanel());
+          if (snap || (current.state === 'expired' && (mailView || mailCall || mailFrame || temporaryMail))) {
+            const legacy = element('details', '', 'wh-mail-legacy');
+            legacy.append(element('summary', '高级：QQ 授权邮箱与旧保险库'));
+            const before = content.childNodes.length;
+            if (!snap) status.textContent = '运行摘要已过期。邮件单独核对授权。';
+            drawMailSession();
+            if (snap && current.appAccess) drawApps();
+            const moved = Array.from(content.childNodes).slice(before);
+            for (const node of moved) legacy.append(node);
+            if (moved.length) content.append(legacy);
+          }
+          return;
+        }
+        if (page === 'apps' && canUseConsole()) {
+          content.append(cxDirectAppsPanel());
+          if (snap ? current.appAccess : tasks) {
+            const legacy = element('details', '', 'wh-apps-legacy');
+            legacy.append(element('summary', '高级：QQ 授权应用台摘要'));
+            const before = content.childNodes.length;
+            drawApps();
+            const moved = Array.from(content.childNodes).slice(before);
+            for (const node of moved) legacy.append(node);
+            if (moved.length) content.append(legacy);
+          }
           return;
         }
         if (mailPage() && (snap || (current.state === 'expired' && (mailView || mailCall || mailFrame || temporaryMail)))) {
@@ -26398,6 +27201,237 @@ window.__ModuleLoader__.load({
         .wh-workspace .wh-dialog .wh-input-count{display:none}
         .wh-workspace .wh-desktop .wh-pair{width:44px}
         .wh-workspace .wh-dialog .wh-compose :is(.wh-send,.wh-stop){width:44px;min-width:44px}
+      }
+      `,
+      `
+      /* 在线指示点：默认开启本轮联网时显示于模型触发器 */
+      .wh-workspace .wh-model-trigger-net{flex:none;width:6px;height:6px;border-radius:50%;background:#2f9e6e;box-shadow:0 0 0 2px color-mix(in srgb,#2f9e6e 24%,transparent)}
+      .wh-workspace .wh-model-trigger-net[hidden]{display:none!important}
+      .wh-workspace[data-appearance="standard"] .wh-model-trigger-net{background:#38bdf8;box-shadow:0 0 8px rgba(56,189,248,0.85),0 0 0 2px rgba(56,189,248,0.22)}
+
+      /* 侧栏三段功能分组分隔线：日常核心 → 扩展与陪伴 → 监控与设置 */
+      .wh-workspace .wh-personal-side .wh-native-items button[data-route="mail"],
+      .wh-workspace .wh-personal-side .wh-native-items button[data-route="live"]{
+        position:relative;margin-top:10px
+      }
+      .wh-workspace .wh-personal-side .wh-native-items button[data-route="mail"]::before,
+      .wh-workspace .wh-personal-side .wh-native-items button[data-route="live"]::before{
+        content:"";position:absolute;left:10px;right:10px;top:-6px;height:1px;background:var(--wh-line);opacity:.72;pointer-events:none
+      }
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-items button[data-route="mail"]::before,
+      .wh-workspace[data-appearance="standard"] .wh-personal-side .wh-native-items button[data-route="live"]::before{
+        background:rgba(126,200,255,0.18)
+      }
+
+      /* 个人对话历史弹窗升级（简约 + 标准深海星图，320px 零横向溢出） */
+      .wh-workspace .wh-history-dialog{
+        box-sizing:border-box;width:min(580px,calc(100vw - 20px));max-width:calc(100vw - 20px);
+        padding:20px;border:1px solid var(--wh-line);border-radius:20px;
+        background:var(--wh-paper);color:var(--wh-text);box-shadow:var(--wh-float);overflow-x:hidden
+      }
+      .wh-workspace .wh-history-dialog::backdrop{background:rgba(6,12,24,0.48);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+      .wh-workspace .wh-history-head{align-items:center;margin-bottom:14px;gap:10px}
+      .wh-workspace .wh-history-head-main{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap}
+      .wh-workspace .wh-history-head-main h3{margin:0;font-size:18px;font-weight:650;line-height:1.3}
+      .wh-workspace .wh-history-icon-badge{
+        display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;
+        border-radius:10px;background:var(--wh-soft);color:var(--wh-accent);border:1px solid color-mix(in srgb,var(--wh-accent) 22%,transparent)
+      }
+      .wh-workspace .wh-history-icon-badge .wh-icon{width:17px;height:17px}
+      .wh-workspace .wh-history-count{
+        display:inline-flex;align-items:center;min-height:22px;padding:1px 9px;border-radius:999px;
+        background:var(--wh-soft);color:var(--wh-muted);font-size:12px;font-weight:550;white-space:nowrap;font-variant-numeric:tabular-nums
+      }
+      .wh-workspace .wh-history-head .wh-history-close{
+        display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;min-height:34px;padding:0;
+        border-radius:50%;border:1px solid var(--wh-line);background:transparent;color:var(--wh-muted)
+      }
+      .wh-workspace .wh-history-head .wh-history-close:hover{background:var(--wh-soft);color:var(--wh-text)}
+      .wh-workspace .wh-history-intro{
+        padding:12px 14px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-fog);gap:10px
+      }
+      .wh-workspace .wh-history-dialog .wh-history-new{
+        border-radius:10px;padding:7px 14px;min-height:38px;border:0;box-shadow:0 4px 14px color-mix(in srgb,var(--wh-accent) 26%,transparent)
+      }
+      .wh-workspace .wh-history-search-wrap{margin-top:12px}
+      .wh-workspace .wh-history-search{
+        box-sizing:border-box;width:100%;min-height:38px;padding:7px 12px;border:1px solid var(--wh-line);
+        border-radius:11px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:14px;outline:none
+      }
+      .wh-workspace .wh-history-search:focus{border-color:var(--wh-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--wh-accent) 16%,transparent)}
+      .wh-workspace .wh-history-list{
+        display:grid;gap:7px;margin:12px 0;padding:2px 0;max-height:min(380px,42dvh);border:0;overflow-y:auto;overflow-x:hidden
+      }
+      .wh-workspace .wh-history-row{
+        box-sizing:border-box;margin:0;padding:6px 8px;border:1px solid var(--wh-line);border-radius:13px;
+        background:var(--wh-paper);gap:6px;transition:border-color .15s,background-color .15s
+      }
+      .wh-workspace .wh-history-row:hover{border-color:color-mix(in srgb,var(--wh-accent) 44%,var(--wh-line));background:var(--wh-soft)}
+      .wh-workspace .wh-history-row.wh-history-row-current{
+        border-color:color-mix(in srgb,var(--wh-accent) 52%,var(--wh-line));
+        background:color-mix(in srgb,var(--wh-soft) 72%,var(--wh-paper));
+        box-shadow:inset 3px 0 0 var(--wh-accent)
+      }
+      .wh-workspace .wh-history-dialog .wh-history-pick{padding:6px 8px;background:transparent;border-radius:9px}
+      .wh-workspace .wh-history-pick[aria-current=true]{background:transparent;box-shadow:none}
+      .wh-workspace .wh-history-meta{gap:4px 8px;align-items:center}
+      .wh-workspace .wh-history-badge-pill{
+        display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.45
+      }
+      .wh-workspace .wh-history-badge-current{background:color-mix(in srgb,var(--wh-accent) 16%,transparent);color:var(--wh-accent)}
+      .wh-workspace .wh-history-badge-draft{background:color-mix(in srgb,#c8871e 16%,transparent);color:#9f650b}
+      .wh-workspace .wh-history-row .wh-history-export,.wh-workspace .wh-history-row .wh-history-remove{border-radius:9px;min-height:34px;font-size:13px}
+      .wh-workspace .wh-history-no-match{padding:16px 10px;text-align:center;color:var(--wh-muted);font-size:13px;list-style:none}
+      .wh-workspace .wh-history-dialog .wh-history-empty{
+        display:flex;flex-direction:column;align-items:center;gap:6px;padding:26px 16px;
+        border:1px dashed var(--wh-line);border-radius:14px;background:var(--wh-fog);text-align:center
+      }
+      .wh-workspace .wh-history-empty-badge{width:42px;height:42px;border-radius:50%;margin-bottom:2px}
+      .wh-workspace .wh-history-empty strong{font-size:15px;color:var(--wh-text)}
+      .wh-workspace .wh-history-empty span{font-size:13px;color:var(--wh-muted);line-height:1.5}
+      .wh-workspace .wh-history-copies{
+        display:grid;gap:8px;margin-top:10px;padding:13px 14px;border:1px solid var(--wh-line);
+        border-radius:14px;background:var(--wh-fog)
+      }
+      .wh-workspace .wh-history-copies-head{display:flex;align-items:center;gap:8px}
+      .wh-workspace .wh-history-copies-badge{width:26px;height:26px;border-radius:8px}
+      .wh-workspace .wh-history-copies-head strong{font-size:14px;font-weight:600;margin:0}
+      .wh-workspace .wh-history-copies>span{margin:0;color:var(--wh-muted);font-size:12px;line-height:1.55}
+      .wh-workspace .wh-history-copies-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+      .wh-workspace .wh-history-copies-actions button{
+        min-height:38px;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:550;white-space:normal;text-wrap:balance;
+        border:1px solid var(--wh-line);box-sizing:border-box
+      }
+      .wh-workspace .wh-history-dialog .wh-history-local{border-color:transparent}
+      .wh-workspace[data-appearance="standard"] .wh-history-dialog{
+        background:linear-gradient(165deg,rgba(13,30,58,0.96),rgba(7,17,33,0.97));
+        border:1px solid rgba(116,176,255,0.28);color:#eaf2ff;
+        box-shadow:0 28px 72px rgba(2,8,20,0.68),inset 0 1px 0 rgba(255,255,255,0.07);
+        backdrop-filter:blur(18px) saturate(1.18);-webkit-backdrop-filter:blur(18px) saturate(1.18)
+      }
+      .wh-workspace[data-appearance="standard"] .wh-history-dialog::backdrop{background:rgba(2,8,20,0.68);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+      .wh-workspace[data-appearance="standard"] .wh-history-icon-badge{background:rgba(77,107,254,0.2);color:#7ec8ff;border-color:rgba(126,200,255,0.28)}
+      .wh-workspace[data-appearance="standard"] .wh-history-count{background:rgba(126,200,255,0.12);color:#b7d2f2;border:1px solid rgba(126,200,255,0.2)}
+      .wh-workspace[data-appearance="standard"] .wh-history-head .wh-history-close{border-color:rgba(126,200,255,0.24);color:#a9c2e2}
+      .wh-workspace[data-appearance="standard"] .wh-history-head .wh-history-close:hover{background:rgba(126,200,255,0.14);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] :is(.wh-history-intro,.wh-history-copies,.wh-history-empty){
+        background:rgba(9,22,44,0.68);border-color:rgba(116,176,255,0.22)
+      }
+      .wh-workspace[data-appearance="standard"] .wh-history-search{background:rgba(6,16,34,0.78);border-color:rgba(116,176,255,0.26);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-history-row{background:rgba(11,25,48,0.64);border-color:rgba(116,176,255,0.18)}
+      .wh-workspace[data-appearance="standard"] .wh-history-row:hover{background:rgba(77,107,254,0.18);border-color:rgba(126,200,255,0.4)}
+      .wh-workspace[data-appearance="standard"] .wh-history-row.wh-history-row-current{
+        background:linear-gradient(90deg,rgba(77,107,254,0.24),rgba(56,189,248,0.08));
+        border-color:rgba(126,200,255,0.48);box-shadow:inset 3px 0 0 #7ec8ff,0 0 18px rgba(56,189,248,0.12)
+      }
+      .wh-workspace[data-appearance="standard"] .wh-history-badge-current{background:rgba(56,189,248,0.18);color:#8ad8ff}
+      .wh-workspace[data-appearance="standard"] .wh-history-badge-draft{background:rgba(232,213,168,0.18);color:#f0dcae}
+      .wh-workspace[data-appearance="standard"] .wh-history-copies-actions .wh-history-import{background:rgba(11,25,48,0.82);border-color:rgba(116,176,255,0.28);color:#eaf2ff}
+      @media (max-width:420px){
+        .wh-workspace .wh-history-dialog{width:calc(100vw - 12px);max-width:calc(100vw - 12px);padding:14px;border-radius:16px}
+        .wh-workspace .wh-history-intro{flex-direction:column;align-items:stretch}
+        .wh-workspace .wh-history-dialog .wh-history-new{width:100%;justify-content:center}
+        .wh-workspace .wh-history-copies-actions{grid-template-columns:minmax(0,1fr)}
+        .wh-workspace .wh-history-row{grid-template-columns:minmax(0,1fr)}
+        .wh-workspace .wh-history-row .wh-history-row-actions{justify-content:flex-end}
+      }
+
+      /* 直连邮件中心 & 应用中心（简约 + 标准深海星图，无顶部裁切） */
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps){
+        display:flex;flex-direction:column;gap:14px;max-width:860px;margin:0 auto 20px;box-sizing:border-box;min-width:0
+      }
+      .wh-workspace .wh-direct-toolbar{
+        display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;
+        padding:16px 18px;border:1px solid var(--wh-line);border-radius:16px;background:var(--wh-paper);box-sizing:border-box
+      }
+      .wh-workspace .wh-direct-title-wrap{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 220px}
+      .wh-workspace .wh-direct-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-direct-title-row h3{margin:0;font-size:18px;font-weight:650;line-height:1.3}
+      .wh-workspace .wh-direct-title-row .wh-icon{width:19px;height:19px;color:var(--wh-accent)}
+      .wh-workspace .wh-direct-title-wrap small{color:var(--wh-muted);font-size:12px;line-height:1.5}
+      .wh-workspace .wh-direct-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps) button{
+        box-sizing:border-box;min-height:36px;padding:6px 13px;border:1px solid var(--wh-line);border-radius:10px;
+        background:var(--wh-soft);color:var(--wh-text);font:inherit;font-size:13px;font-weight:550;cursor:pointer
+      }
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps) button:hover:not(:disabled){border-color:var(--wh-accent)}
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps) button:disabled{opacity:.55;cursor:default}
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps) button.wh-primary{background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action)}
+      .wh-workspace :is(.wh-direct-mail,.wh-direct-apps) button.wh-danger{color:var(--wh-attention);border-color:color-mix(in srgb,var(--wh-attention) 48%,var(--wh-line));background:color-mix(in srgb,var(--wh-attention) 10%,transparent)}
+      .wh-workspace .wh-direct-badge{
+        display:inline-flex;align-items:center;min-height:22px;padding:1px 9px;border-radius:999px;
+        border:1px solid var(--wh-line);background:var(--wh-soft);color:var(--wh-muted);font-size:12px;font-weight:550;white-space:nowrap
+      }
+      .wh-workspace .wh-direct-badge.wh-ok{color:#218358;border-color:color-mix(in srgb,#2f9e6e 40%,transparent);background:color-mix(in srgb,#2f9e6e 12%,transparent)}
+      .wh-workspace .wh-direct-badge.wh-warn{color:#9f650b;border-color:color-mix(in srgb,#c8871e 40%,transparent);background:color-mix(in srgb,#c8871e 12%,transparent)}
+      .wh-workspace .wh-direct-alert{margin:0;padding:10px 14px;border-radius:12px;font-size:13px;line-height:1.5;border:1px solid var(--wh-line);overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-alert.wh-ok{background:color-mix(in srgb,#2f9e6e 10%,var(--wh-paper));border-color:color-mix(in srgb,#2f9e6e 38%,var(--wh-line));color:var(--wh-text)}
+      .wh-workspace .wh-direct-alert.wh-err{background:color-mix(in srgb,var(--wh-attention) 10%,var(--wh-paper));border-color:color-mix(in srgb,var(--wh-attention) 44%,var(--wh-line));color:var(--wh-attention)}
+      .wh-workspace .wh-direct-card{
+        display:flex;flex-direction:column;gap:10px;padding:16px;border:1px solid var(--wh-line);border-radius:16px;
+        background:var(--wh-paper);box-sizing:border-box;min-width:0
+      }
+      .wh-workspace .wh-direct-card-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-direct-card-head strong{font-size:15px;font-weight:600;line-height:1.35}
+      .wh-workspace .wh-direct-card-head small{color:var(--wh-muted);font-size:12px}
+      .wh-workspace .wh-direct-presets{display:flex;flex-wrap:wrap;gap:7px}
+      .wh-workspace .wh-direct-chip.wh-active{background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action)}
+      .wh-workspace .wh-direct-hint{margin:0;color:var(--wh-muted);font-size:12px;line-height:1.55}
+      .wh-workspace .wh-direct-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+      .wh-workspace :is(.wh-direct-mail-form,.wh-direct-draft-drawer) label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--wh-muted);min-width:0}
+      .wh-workspace :is(.wh-direct-mail-form,.wh-direct-draft-drawer) :is(input,textarea){
+        box-sizing:border-box;width:100%;min-width:0;min-height:38px;padding:8px 11px;border:1px solid var(--wh-line);
+        border-radius:10px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:14px;outline:none
+      }
+      .wh-workspace :is(.wh-direct-mail-form,.wh-direct-draft-drawer) :is(input,textarea):focus{border-color:var(--wh-accent)}
+      .wh-workspace .wh-direct-form-actions,.wh-workspace .wh-direct-card-actions,.wh-workspace .wh-direct-app-right{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-direct-grid,.wh-workspace .wh-direct-apps-grid,.wh-workspace .wh-direct-integrations{
+        display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px
+      }
+      .wh-workspace .wh-direct-account-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 160px}
+      .wh-workspace .wh-direct-account-meta span{color:var(--wh-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-account-addr{margin:0;font-size:14px;font-weight:500;overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-mail-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+      .wh-workspace .wh-direct-mail-item{
+        display:flex;flex-direction:column;gap:5px;padding:11px 13px;border:1px solid var(--wh-line);
+        border-radius:12px;background:var(--wh-fog);min-width:0
+      }
+      .wh-workspace .wh-direct-mail-meta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--wh-muted)}
+      .wh-workspace .wh-direct-mail-from{overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-mail-subject{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-draft-preview{margin:0;font-size:13px;color:var(--wh-muted);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+      .wh-workspace .wh-direct-draft-drawer{
+        display:flex;flex-direction:column;gap:9px;margin-top:6px;padding:14px;border:1px solid color-mix(in srgb,var(--wh-accent) 34%,var(--wh-line));
+        border-radius:13px;background:var(--wh-fog)
+      }
+      .wh-workspace .wh-direct-app-config{border-top:1px solid var(--wh-line);padding-top:8px}
+      .wh-workspace .wh-direct-app-config>summary{cursor:pointer;font-size:13px;font-weight:550;color:var(--wh-accent);padding:4px 0;list-style:none}
+      .wh-workspace .wh-direct-app-config-body{padding-top:8px;min-width:0}
+      .wh-workspace .wh-direct-link-btn{align-self:flex-start}
+      .wh-workspace :is(.wh-mail-legacy,.wh-apps-legacy){
+        max-width:860px;margin:16px auto 0;padding:10px 14px;border:1px dashed var(--wh-line);border-radius:14px;background:var(--wh-fog);box-sizing:border-box
+      }
+      .wh-workspace :is(.wh-mail-legacy,.wh-apps-legacy)>summary{
+        cursor:pointer;font-size:13px;font-weight:550;color:var(--wh-muted);padding:4px 0
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-toolbar,.wh-direct-card){
+        background:rgba(11,25,48,0.82);border-color:rgba(116,176,255,0.24);color:#eaf2ff;
+        box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow);
+        backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15)
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail-item,.wh-direct-draft-drawer,.wh-mail-legacy,.wh-apps-legacy){
+        background:rgba(8,20,40,0.72);border-color:rgba(116,176,255,0.22);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] .wh-direct-badge.wh-ok{color:#6fe3ad;border-color:rgba(111,227,173,0.34);background:rgba(47,158,110,0.2)}
+      .wh-workspace[data-appearance="standard"] .wh-direct-badge.wh-warn{color:#f0dcae;border-color:rgba(232,213,168,0.34);background:rgba(200,135,30,0.2)}
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail,.wh-direct-apps) button:not(.wh-primary):not(.wh-danger):not(.wh-active){
+        background:rgba(9,22,44,0.72);border-color:rgba(116,176,255,0.26);color:#eaf2ff
+      }
+      @media (max-width:420px){
+        .wh-workspace .wh-direct-grid,.wh-workspace .wh-direct-apps-grid,.wh-workspace .wh-direct-integrations,.wh-workspace .wh-direct-form-grid{
+          grid-template-columns:minmax(0,1fr)
+        }
+        .wh-workspace .wh-direct-toolbar{padding:13px}
       }
       `,
     ].join('');
