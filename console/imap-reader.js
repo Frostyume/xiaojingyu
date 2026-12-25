@@ -529,6 +529,11 @@ function connectTls(tlsConnectImpl, options) {
   });
 }
 
+export function formatImapQuoted(value) {
+  if (typeof value !== 'string' || !/^[\x20-\x7e]+$/.test(value)) return null;
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
 async function runImapSession(account, opts, mode) {
   const host = typeof account?.host === 'string' ? account.host.trim() : '';
   const port = Number.isInteger(account?.port) && account.port >= 1 && account.port <= 65535 ? account.port : 993;
@@ -594,27 +599,39 @@ async function runImapSession(account, opts, mode) {
     }
     for (const tok of parseCapabilityTokens(capRes.line)) caps.add(tok);
 
-    // 3. LOGIN using IMAP literals (completely immune to quotes/spaces/CRLF injection).
+    // 3. LOGIN using IMAP literals first (immune to quotes/spaces/CRLF injection).
+    // If a server (e.g. QQMail XMIMAP4Server) rejects literal syntax with BAD
+    // (never on NO auth failure), retry once with RFC 3501 quoted strings.
     const addrBuf = Buffer.from(address, 'utf8');
     const passBuf = Buffer.from(authCode, 'utf8');
     const loginTag = nextTag();
     stream.write(`${loginTag} LOGIN {${addrBuf.length}}\r\n`);
     const cont1 = await stream.readLine();
+    let loginRes;
     if (cont1.startsWith(`${loginTag} `)) {
-      throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
+      const isBadSyntax = new RegExp(`^${loginTag}\\s+BAD\\b`, 'i').test(cont1);
+      const qAddr = isBadSyntax ? formatImapQuoted(address) : null;
+      const qPass = isBadSyntax ? formatImapQuoted(authCode) : null;
+      if (!qAddr || !qPass) {
+        throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
+      }
+      const qTag = nextTag();
+      stream.write(`${qTag} LOGIN ${qAddr} ${qPass}\r\n`);
+      loginRes = await stream.readTagged(qTag);
+    } else {
+      if (!cont1.startsWith('+')) {
+        throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
+      }
+      stream.write(addrBuf);
+      stream.write(` {${passBuf.length}}\r\n`);
+      const cont2 = await stream.readLine();
+      if (cont2.startsWith(`${loginTag} `) || !cont2.startsWith('+')) {
+        throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
+      }
+      stream.write(passBuf);
+      stream.write('\r\n');
+      loginRes = await stream.readTagged(loginTag);
     }
-    if (!cont1.startsWith('+')) {
-      throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
-    }
-    stream.write(addrBuf);
-    stream.write(` {${passBuf.length}}\r\n`);
-    const cont2 = await stream.readLine();
-    if (cont2.startsWith(`${loginTag} `) || !cont2.startsWith('+')) {
-      throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
-    }
-    stream.write(passBuf);
-    stream.write('\r\n');
-    const loginRes = await stream.readTagged(loginTag);
     if (loginRes.status !== 'OK') {
       throw makeImapError('auth', '邮箱认证失败：请检查邮箱地址与授权码/应用专用密码（非登录密码）');
     }

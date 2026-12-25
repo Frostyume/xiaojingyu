@@ -20542,6 +20542,19 @@ async function main() {
     return ghCliAuthEnabled() ? readGhCliToken() : '';
   }
 
+  function loadLifeCaldavSecrets() {
+    const secrets = loadLifeSecrets();
+    const url = typeof secrets.caldavUrl === 'string' ? secrets.caldavUrl.trim() : '';
+    const username = typeof secrets.caldavUsername === 'string' ? secrets.caldavUsername.trim() : '';
+    const password = typeof secrets.caldavPassword === 'string' ? secrets.caldavPassword.trim() : '';
+    if (!url || !username || !password || /\s/.test(url)) return null;
+    if (/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(username) || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(password)) return null;
+    let parsed;
+    try { parsed = new URL(url); } catch { return null; }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    return { url, username, password };
+  }
+
   function lifeGithubTokenInfo() {
     const raw = loadLifeSecrets().githubToken;
     const vaultToken = typeof raw === 'string' ? raw.trim() : '';
@@ -20605,9 +20618,14 @@ async function main() {
   function lifeConfigSnapshot({ forceEnabled = false, forBuild = false } = {}) {
     const token = forBuild ? buildGithubToken() : loadLifeGithubToken();
     const base = lifeConfig();
+    const adapters = lifeAdapterConfig();
+    const caldavSecrets = adapters['calendar-ics']?.kind === 'caldav' ? loadLifeCaldavSecrets() : null;
+    if (caldavSecrets) {
+      adapters['calendar-ics'] = { ...adapters['calendar-ics'], caldav: { ...caldavSecrets } };
+    }
     const config = {
       ...base,
-      adapters: lifeAdapterConfig(),
+      adapters,
       modules: {
         ...(base.modules || {}),
         github: { ...(base.modules?.github || {}), token },
@@ -20930,6 +20948,7 @@ async function main() {
         showConflicts: calendar.showConflicts !== false,
         tomorrowPreview: calendar.tomorrowPreview !== false,
         urlConfigured: Boolean(String(lifeAdapterConfig()['calendar-ics']?.url || '').trim())
+          || (lifeAdapterConfig()['calendar-ics']?.kind === 'caldav' && Boolean(loadLifeCaldavSecrets()))
       },
       rssDigest: {
         enabled: rss.enabled === true,

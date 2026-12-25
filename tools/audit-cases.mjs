@@ -252,6 +252,7 @@ export const auditCases = [
   'console-routes-modular.test.mjs',
   'feishu-channel.test.mjs',
   'cli-bridges.test.mjs',
+  'calendar-caldav-read.test.mjs',
   'providers.test.mjs',
   'mobile-pwa.test.mjs',
   'memory-sovereignty.test.mjs',
