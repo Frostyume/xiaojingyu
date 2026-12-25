@@ -5335,12 +5335,24 @@ window.__ModuleLoader__.load({
         ctrlBar.setAttribute('aria-label', '快捷指令');
         const ctrlReceiptHost = element('div', '', 'wh-ctrl-receipt-host');
         ctrlReceiptHost.hidden = true;
+        const ctrlActionTitles = {
+          token_stats: '省 Token 调控统计',
+          status: '功能开关总览',
+          toggle: '功能开关更新',
+          set_param: '参数配置更新',
+          set_params: '参数配置更新',
+          trigger: '即时数据检查',
+          reminder_list: '我的私聊提醒',
+          reminder_create: '新建私聊提醒',
+          reminder_cancel: '取消私聊提醒',
+          error: '控制指令提示',
+        };
         function renderCtrlReceipt(data) {
           ctrlReceiptHost.replaceChildren();
           if (!data || typeof data !== 'object') { ctrlReceiptHost.hidden = true; return; }
           const card = element('article', '', 'wh-ctrl-receipt' + (data.ok === false ? ' wh-err' : ''));
           const head = element('div', '', 'wh-ctrl-receipt-head');
-          const titleText = data.targetLabel || data.action || '控制回执';
+          const titleText = data.targetLabel || ctrlActionTitles[data.action] || data.action || '控制回执';
           head.append(element('strong', titleText));
           const badges = element('div', '', 'wh-ctrl-receipt-badges');
           if (data.deterministic === true) badges.append(element('span', '0 Token 确定性执行', 'wh-ctrl-badge wh-ok'));
@@ -24819,9 +24831,9 @@ window.__ModuleLoader__.load({
           return new Date(ms).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
         } catch { return ''; }
       }
-      function directMailPaint() {
+      function directMailPaint(mounting = false) {
         const box = directMailHost;
-        if (!box || box.isConnected === false) return;
+        if (!box || (!mounting && box.isConnected === false)) return;
         const st = directMailState;
         const presets = sortDirectMailPresets(st.presets.length ? st.presets : DIRECT_MAIL_FALLBACK_PRESETS);
         const preset = directMailPreset(st.selectedPreset);
@@ -25286,7 +25298,7 @@ window.__ModuleLoader__.load({
         const wrap = element('section', '', 'wh-direct-mail');
         wrap.setAttribute('aria-label', '本机邮箱直连');
         directMailHost = wrap;
-        directMailPaint();
+        directMailPaint(true);
         if (!directMailState.loaded && !directMailState.loading) void directMailLoad(false);
         return wrap;
       }
@@ -25346,9 +25358,9 @@ window.__ModuleLoader__.load({
           },
         );
       }
-      function directAppsPaint() {
+      function directAppsPaint(mounting = false) {
         const box = directAppsHost;
-        if (!box || box.isConnected === false) return;
+        if (!box || (!mounting && box.isConnected === false)) return;
         const st = directAppsState;
         const modMap = directAppsModuleMap(st.control);
         const master = resolveDirectAppMod(modMap, DIRECT_APPS_MASTER_IDS);
@@ -25516,7 +25528,7 @@ window.__ModuleLoader__.load({
         const wrap = element('section', '', 'wh-direct-apps');
         wrap.setAttribute('aria-label', '应用中心直连面板');
         directAppsHost = wrap;
-        directAppsPaint();
+        directAppsPaint(true);
         if (!directAppsState.loaded && !directAppsState.loading) void directAppsLoad(false);
         return wrap;
       }

@@ -1738,5 +1738,20 @@ test('14. 对话历史弹窗升级（320px 零横向溢出）与直连邮件中�
   await firstFold.locator('summary').click();
   await firstFold.locator('.wh-config').waitFor({ state: 'visible' });
 
+  // 4) 回归锁：二次切回「邮件中心」与「应用中心」不得出现空白（防止挂载前 isConnected=false 跳过首绘）
+  await openSection(page, '邮件中心');
+  const mailRevisit = page.locator('.wh-direct-mail');
+  await mailRevisit.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => document.querySelectorAll('.wh-direct-mail .wh-direct-card').length > 0);
+  assert.ok((await mailRevisit.locator('.wh-direct-card').count()) > 0, '二次切回邮件中心时 .wh-direct-card 必须 > 0（不得空白）');
+  assert.ok((await mailRevisit.locator('.wh-direct-account-card').count()) >= 1, '二次切回邮件中心仍应保留已绑定邮箱账号卡');
+
+  await openSection(page, '应用中心');
+  const appsRevisit = page.locator('.wh-direct-apps');
+  await appsRevisit.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => document.querySelectorAll('.wh-direct-apps .wh-direct-card').length > 0);
+  assert.ok((await appsRevisit.locator('.wh-direct-card').count()) > 0, '二次切回应用中心时 .wh-direct-card 必须 > 0（不得空白）');
+  assert.equal(await appsRevisit.locator('.wh-direct-app-card').count(), 11, '二次切回应用中心仍应渲染全部 11 张应用卡片');
+
   assertClean(handle, '历史弹窗与直连邮件/应用中心');
 });
