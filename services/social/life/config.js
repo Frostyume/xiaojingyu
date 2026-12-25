@@ -3,25 +3,66 @@
 // 默认值以 docs/LIFE_BUTLER.md 1.6 为准；这里只做「缺省补齐 + 类型校正」，
 // 不读文件、不碰数据库，便于测试与桥接/MCP 两边共用同一套语义。
 
-export const LIFE_ADAPTER_IDS = Object.freeze(['calendar-ics', 'github', 'arxiv', 'rss', 'paper']);
+export const LIFE_ADAPTER_IDS = Object.freeze(['calendar-ics', 'github', 'github-discover', 'arxiv', 'rss', 'paper']);
 
 /**
  * 带独立推送/监控排期的模块。
  * 适配器与模块不一定同名：日历晨报复用 calendar-ics，RSS 摘要复用 rss，
- * 每周回顾不依赖适配器（只读本地库）。
+ * 每周回顾与邮箱巡检不依赖适配器（前者读本地库，后者走端口）。
  */
-export const LIFE_MODULE_IDS = Object.freeze(['paper', 'github', 'calendarMorning', 'rssDigest', 'weeklyReview']);
+export const LIFE_MODULE_IDS = Object.freeze(['paper', 'github', 'githubDiscover', 'calendarMorning', 'rssDigest', 'mailDigest', 'weeklyReview']);
 
 export const LIFE_MODULE_ADAPTERS = Object.freeze({
   paper: 'paper',
   github: 'github',
+  githubDiscover: 'github-discover',
   calendarMorning: 'calendar-ics',
   rssDigest: 'rss',
+  mailDigest: null,
   weeklyReview: null
 });
 
-/** 适配器完全由同名模块接管：只认模块开关，避免绕过模块单独跑。 */
-const MODULE_OWNED_ADAPTERS = Object.freeze(['paper', 'github']);
+/** 适配器完全由模块接管：只认模块开关，避免绕过模块单独跑。 */
+const MODULE_OWNED_ADAPTERS = Object.freeze(['paper', 'github', 'github-discover']);
+
+export const RECOMMENDED_LIFE_DEFAULTS = Object.freeze({
+  paper: Object.freeze({
+    enabled: true,
+    topics: Object.freeze(['cs.AI', 'cs.CL', 'cs.LG']),
+    keywords: Object.freeze([]),
+    frequency: 'daily',
+    time: '09:00',
+    count: 5,
+    windowDays: 7,
+    source: 'openalex'
+  }),
+  mailDigest: Object.freeze({
+    enabled: true,
+    frequency: 'daily',
+    time: '09:15',
+    maxPerAccount: 8,
+    importantOnly: false,
+    keywords: Object.freeze([]),
+    accounts: Object.freeze([])
+  }),
+  github: Object.freeze({
+    enabled: true,
+    frequency: 'daily',
+    time: '09:30',
+    notifyNoChanges: false
+  }),
+  githubDiscover: Object.freeze({
+    enabled: true,
+    topics: Object.freeze(['ai-agent', 'llm', 'developer-tools']),
+    languages: Object.freeze(['TypeScript', 'Python']),
+    keywords: Object.freeze([]),
+    minStars: 200,
+    windowDays: 14,
+    count: 4,
+    frequency: 'daily',
+    time: '10:00'
+  })
+});
 
 export const PAPER_TOPIC_DEFAULTS = Object.freeze(['cs.AI', 'cs.CL', 'cs.CV', 'cs.LG']);
 export const PAPER_SOURCES = Object.freeze(['openalex', 'arxiv']);
@@ -58,7 +99,7 @@ function str(value, fallback = '', max = 240) {
   return value.slice(0, max);
 }
 
-function stringList(value, { max = 12, maxChars = 60, fallback = [] } = {}) {
+function stringList(value, { max = 12, maxChars = 60, fallback = [], allowEmpty = false } = {}) {
   if (!Array.isArray(value)) return [...fallback];
   const seen = new Set();
   const out = [];
@@ -70,7 +111,8 @@ function stringList(value, { max = 12, maxChars = 60, fallback = [] } = {}) {
     out.push(text);
     if (out.length >= max) break;
   }
-  return out.length ? out : [...fallback];
+  if (out.length) return out;
+  return allowEmpty ? [] : [...fallback];
 }
 
 function frequency(value, fallback = 'daily') {
@@ -206,13 +248,49 @@ function normalizeWeeklyReviewModule(raw) {
   };
 }
 
+function normalizeMailDigestModule(raw) {
+  const src = asObject(raw);
+  return {
+    enabled: src.enabled === true,
+    frequency: frequency(src.frequency, 'daily'),
+    time: hhmm(src.time, '09:15'),
+    weekday: weekday(src.weekday, 1),
+    intervalDays: int(src.intervalDays, 1, 1, 30),
+    maxPerAccount: int(src.maxPerAccount, 8, 1, 20),
+    importantOnly: bool(src.importantOnly, false),
+    keywords: stringList(src.keywords, { max: 12, maxChars: 40, fallback: [], allowEmpty: true }),
+    accounts: stringList(src.accounts, { max: 10, maxChars: 40, fallback: [], allowEmpty: true })
+  };
+}
+
+function normalizeGithubDiscoverModule(raw) {
+  const src = asObject(raw);
+  return {
+    enabled: src.enabled === true,
+    topics: stringList(src.topics, { max: 8, maxChars: 40, fallback: ['ai-agent', 'llm', 'developer-tools'], allowEmpty: true }),
+    languages: stringList(src.languages, { max: 6, maxChars: 30, fallback: ['TypeScript', 'Python'], allowEmpty: true }),
+    keywords: stringList(src.keywords, { max: 8, maxChars: 40, fallback: [], allowEmpty: true }),
+    minStars: int(src.minStars, 200, 0, 100000),
+    windowDays: int(src.windowDays, 14, 1, 90),
+    count: int(src.count, 4, 1, 10),
+    frequency: frequency(src.frequency, 'daily'),
+    time: hhmm(src.time, '10:00'),
+    weekday: weekday(src.weekday, 1),
+    intervalDays: int(src.intervalDays, 1, 1, 30),
+    // 只由桥接在运行时从 state/life-secrets.json 注入；不写入 config.json。
+    token: typeof src.token === 'string' ? src.token.trim().slice(0, 255) : ''
+  };
+}
+
 export function normalizeLifeModules(raw) {
   const src = asObject(raw);
   return {
     paper: normalizePaperModule(src.paper),
     github: normalizeGithubModule(src.github),
+    githubDiscover: normalizeGithubDiscoverModule(src.githubDiscover),
     calendarMorning: normalizeCalendarMorningModule(src.calendarMorning),
     rssDigest: normalizeRssDigestModule(src.rssDigest),
+    mailDigest: normalizeMailDigestModule(src.mailDigest),
     weeklyReview: normalizeWeeklyReviewModule(src.weeklyReview)
   };
 }
@@ -320,13 +398,16 @@ export function normalizeLifeConfig(raw) {
  */
 export function adapterEnabled(config, id) {
   if (config?.enabled !== true) return false;
-  if (MODULE_OWNED_ADAPTERS.includes(id)) return config?.modules?.[id]?.enabled === true;
+  if (MODULE_OWNED_ADAPTERS.includes(id)) {
+    const moduleId = moduleIdForAdapter(id) ?? id;
+    return config?.modules?.[moduleId]?.enabled === true;
+  }
   const moduleId = moduleIdForAdapter(id);
   if (moduleId && config?.modules?.[moduleId]?.enabled === true) return true;
   return config?.adapters?.[id]?.enabled === true;
 }
 
-/** 模块（论文 / GitHub / 日历晨报 / RSS 摘要 / 每周回顾）是否启用；总开关关闭时同样视为关闭。 */
+/** 模块（论文 / GitHub / GitHub 兴趣发现 / 日历晨报 / RSS 摘要 / 邮箱巡检 / 每周回顾）是否启用；总开关关闭时同样视为关闭。 */
 export function moduleEnabled(config, id) {
   return config?.enabled === true && config?.modules?.[id]?.enabled === true;
 }

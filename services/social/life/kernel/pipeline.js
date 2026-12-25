@@ -19,7 +19,9 @@ const META_KEYS = new Set([
   'tldr', 'tldrSource', 'repo', 'number', 'author', 'state', 'updatedAt', 'htmlUrl',
   'tag', 'releaseName', 'publishedAt', 'baseline', 'sourceLabel',
   // 日历晨报与 RSS 摘要的展示字段：地点/备注/全天、来源订阅名、播客时长。
-  'location', 'description', 'allDay', 'feed', 'duration'
+  'location', 'description', 'allDay', 'feed', 'duration',
+  // GitHub 兴趣发现的展示字段。
+  'stars', 'forks', 'language', 'topics'
 ]);
 
 function toInt(value) {

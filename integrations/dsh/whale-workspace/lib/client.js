@@ -15249,6 +15249,48 @@ window.__ModuleLoader__.load({
           });
           return;
         }
+        if (moduleId === 'mailDigest' || moduleId === 'githubDiscover') {
+          const items = Array.isArray(json.items) ? json.items : [];
+          const count = json.count ?? items.length;
+          cxFtSetMsg(msgEl, '预览完成：' + count + ' 条，未发送到 QQ', 'ok');
+          const text = String(json.text || '').trim();
+          if (text) previewBox.append(element('strong', '预览（不会发送到 QQ）'), element('pre', text, 'wh-log'));
+          if (items.length) {
+            previewBox.append(element('strong', (moduleId === 'githubDiscover' ? '推荐项目 ' : '邮件摘要 ') + items.length + ' 条'));
+            const list = element('ul', '', 'wh-list');
+            for (const item of items.slice(0, 20)) {
+              const li = element('li');
+              if (moduleId === 'githubDiscover') {
+                const label = item.repo || item.fullName || item.title || item.name || item.url || '';
+                const url = cxFtSafeUrl(item.url || (item.repo ? 'https://github.com/' + item.repo : ''));
+                if (url) {
+                  const link = element('a', label);
+                  link.href = url;
+                  link.target = '_blank';
+                  link.rel = 'noopener noreferrer';
+                  li.append(link);
+                } else {
+                  li.append(element('strong', label));
+                }
+                const meta = [
+                  item.language ? String(item.language) : '',
+                  item.stars != null ? '★ ' + item.stars : '',
+                  item.summary || item.description || '',
+                ].filter(Boolean).join(' · ');
+                if (meta) li.append(element('span', ' — ' + meta, 'wh-note'));
+              } else {
+                const head = [item.account ? '[' + item.account + ']' : '', item.subject || item.title || '（无主题）'].filter(Boolean).join(' ');
+                const from = item.from ? '（' + item.from + '）' : '';
+                li.textContent = head + from;
+              }
+              list.append(li);
+            }
+            previewBox.append(list);
+          } else if (!text) {
+            previewBox.append(element('p', '暂时没有可预览的内容。', 'wh-note'));
+          }
+          return;
+        }
         const count = json.count ?? (Array.isArray(json.items) ? json.items.length : 0);
         cxFtSetMsg(msgEl, '预览完成：' + count + ' 条，未发送到 QQ', 'ok');
         const text = String(json.text || '').trim();
@@ -15402,12 +15444,31 @@ window.__ModuleLoader__.load({
         return box;
       }
 
+      const cxFtSetField = (field, value) => {
+        if (!field?.input) return;
+        if (field.input.type === 'checkbox') field.input.checked = value === true;
+        else field.input.value = value == null ? '' : String(value);
+      };
+
+      const SHARE_MODULE_ITEM_IDS = {
+        lifeFun: 'life_fun',
+        financeTips: 'finance_tips',
+        llmTips: 'llm_tips',
+        s16Share: 's16',
+        customShare: '',
+      };
+      const SHARE_BUILTIN_SET = new Set(['life_fun', 'finance_tips', 'llm_tips', 's16']);
+
       function cxFtCustomPanel(panelId, module, ctx) {
         const { life, reminders, get, act, select, mounted } = ctx;
+        const goMail = () => {
+          if (typeof ctx.navigate === 'function') ctx.navigate('mail');
+          else navigate('mail');
+        };
         const wrap = element('div', '', 'wh-config');
         const msgEl = element('p', '', 'wh-note');
         const previewBox = element('div', '', 'wh-preview');
-        const previewAction = (modId, label) => button('预览（不发 QQ）', async () => {
+        const previewAction = (modId, label, btnText = '预览（不发 QQ）') => button(btnText, async () => {
           cxFtSetMsg(msgEl, '正在预览（只读，不发送）…');
           const res = await act('预览' + label, 'POST', '/api/features/life-panel', { action: 'preview', module: modId }, {
             refresh: false,
@@ -15415,6 +15476,121 @@ window.__ModuleLoader__.load({
           });
           cxFtRenderLifePreview(modId, res, previewBox, msgEl);
         });
+
+        if (panelId === 'mailDigest') {
+          mounted?.add('mailDigest');
+          const md = life.mailDigest || {};
+          const frequency = cxField({ label: '巡检频率', type: 'select', value: md.frequency || 'daily', options: cxFtFreqs });
+          const time = cxField({ label: '巡检时间', type: 'time', value: md.time || '09:15' });
+          const weekday = cxField({ label: '每周几（每周时有效）', type: 'select', value: String(md.weekday || 1), options: cxFtWeekdays });
+          const intervalDays = cxField({ label: '间隔天数（每 N 天时有效）', type: 'number', min: 1, max: 30, value: md.intervalDays ?? 1 });
+          const maxPerAccount = cxField({ label: '每个邮箱最多条数', type: 'number', min: 1, max: 20, value: md.maxPerAccount ?? 8 });
+          const importantOnly = cxField({ label: '仅推送重要邮件', type: 'checkbox', value: md.importantOnly === true });
+          const keywords = cxField({ label: '关注关键词（逗号或换行分隔，可选）', type: 'textarea', rows: 2, value: (md.keywords || []).join('\n'), placeholder: '会议\n账单\n截止' });
+          const accounts = cxField({ label: '限定邮箱别名（逗号分隔，留空 = 全部已绑定邮箱）', value: (md.accounts || []).join(', '), placeholder: 'personal, work' });
+          const actions = element('div', '', 'wh-ft-actions');
+          actions.append(
+            button('保存巡检设置', () => {
+              const t = String(time.read() || '');
+              if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) { cxFtSetMsg(msgEl, '巡检时间必须是 HH:MM', 'err'); return; }
+              const iv = Number(intervalDays.read());
+              const maxAcc = Number(maxPerAccount.read());
+              if (!Number.isInteger(iv) || iv < 1 || iv > 30) { cxFtSetMsg(msgEl, '间隔天数必须是 1–30', 'err'); return; }
+              if (!Number.isInteger(maxAcc) || maxAcc < 1 || maxAcc > 20) { cxFtSetMsg(msgEl, '每个邮箱最多条数必须是 1–20', 'err'); return; }
+              void cxFtSaveLifeSettings(act, {
+                'lifeButler.modules.mailDigest.frequency': frequency.read(),
+                'lifeButler.modules.mailDigest.time': t,
+                'lifeButler.modules.mailDigest.weekday': Number(weekday.read()),
+                'lifeButler.modules.mailDigest.intervalDays': iv,
+                'lifeButler.modules.mailDigest.maxPerAccount': maxAcc,
+                'lifeButler.modules.mailDigest.importantOnly': importantOnly.read(),
+                'lifeButler.modules.mailDigest.keywords': cxFtSplitList(keywords.read()),
+                'lifeButler.modules.mailDigest.accounts': cxFtSplitList(accounts.read()),
+              }, msgEl, '邮箱巡检设置已保存');
+            }),
+            previewAction('mailDigest', '邮箱巡检', '预览巡检（不发 QQ）'),
+            button('恢复温和默认', () => {
+              cxFtSetField(frequency, 'daily');
+              cxFtSetField(time, '09:15');
+              cxFtSetField(weekday, '1');
+              cxFtSetField(intervalDays, 1);
+              cxFtSetField(maxPerAccount, 8);
+              cxFtSetField(importantOnly, false);
+              cxFtSetField(keywords, '');
+              cxFtSetField(accounts, '');
+              cxFtSetMsg(msgEl, '已填入温和默认值（每日 09:15，每邮箱 8 条），点击「保存巡检设置」生效。', 'ok');
+            }),
+            button('前往「邮件中心」绑定邮箱 →', goMail),
+          );
+          wrap.append(
+            element('p', '只读邮件头 · 严禁推送验证码/口令/密码 · 未绑定邮箱时自动静默跳过', 'wh-note'),
+            frequency, time, weekday, intervalDays, maxPerAccount, importantOnly, keywords, accounts,
+            actions, msgEl, cxFtLifeStatus(life.status?.mailDigest), previewBox,
+          );
+          return wrap;
+        }
+
+        if (panelId === 'githubDiscover') {
+          mounted?.add('githubDiscover');
+          const gd = life.githubDiscover || {};
+          const topics = cxField({ label: '关注主题（每行一个或逗号分隔）', type: 'textarea', rows: 3, value: (gd.topics || []).join('\n'), placeholder: 'ai-agent\nllm\ndeveloper-tools' });
+          const languages = cxField({ label: '编程语言（逗号分隔）', value: (gd.languages || []).join(', '), placeholder: 'TypeScript, Python' });
+          const keywords = cxField({ label: '额外关键词（逗号分隔，可选）', value: (gd.keywords || []).join(', '), placeholder: 'mcp, automation' });
+          const minStars = cxField({ label: '最低 Star 数', type: 'number', min: 0, max: 100000, value: gd.minStars ?? 200 });
+          const windowDays = cxField({ label: '发现窗口（天）', type: 'number', min: 1, max: 90, value: gd.windowDays ?? 14 });
+          const count = cxField({ label: '每次推荐数量', type: 'number', min: 1, max: 10, value: gd.count ?? 4 });
+          const frequency = cxField({ label: '频率', type: 'select', value: gd.frequency || 'daily', options: cxFtFreqs });
+          const time = cxField({ label: '时间', type: 'time', value: gd.time || '10:00' });
+          const weekday = cxField({ label: '每周几（每周时有效）', type: 'select', value: String(gd.weekday || 1), options: cxFtWeekdays });
+          const intervalDays = cxField({ label: '间隔天数（每 N 天时有效）', type: 'number', min: 1, max: 30, value: gd.intervalDays ?? 1 });
+          const actions = element('div', '', 'wh-ft-actions');
+          actions.append(
+            button('保存发现设置', () => {
+              const t = String(time.read() || '');
+              if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) { cxFtSetMsg(msgEl, '推送时间必须是 HH:MM', 'err'); return; }
+              const stars = Number(minStars.read());
+              const win = Number(windowDays.read());
+              const cnt = Number(count.read());
+              const iv = Number(intervalDays.read());
+              if (!Number.isInteger(stars) || stars < 0 || stars > 100000) { cxFtSetMsg(msgEl, '最低 Star 数必须是 0–100000', 'err'); return; }
+              if (!Number.isInteger(win) || win < 1 || win > 90) { cxFtSetMsg(msgEl, '发现窗口必须是 1–90 天', 'err'); return; }
+              if (!Number.isInteger(cnt) || cnt < 1 || cnt > 10) { cxFtSetMsg(msgEl, '每次推荐数量必须是 1–10', 'err'); return; }
+              if (!Number.isInteger(iv) || iv < 1 || iv > 30) { cxFtSetMsg(msgEl, '间隔天数必须是 1–30', 'err'); return; }
+              void cxFtSaveLifeSettings(act, {
+                'lifeButler.modules.githubDiscover.topics': cxFtSplitList(topics.read()),
+                'lifeButler.modules.githubDiscover.languages': cxFtSplitList(languages.read()),
+                'lifeButler.modules.githubDiscover.keywords': cxFtSplitList(keywords.read()),
+                'lifeButler.modules.githubDiscover.minStars': stars,
+                'lifeButler.modules.githubDiscover.windowDays': win,
+                'lifeButler.modules.githubDiscover.count': cnt,
+                'lifeButler.modules.githubDiscover.frequency': frequency.read(),
+                'lifeButler.modules.githubDiscover.time': t,
+                'lifeButler.modules.githubDiscover.weekday': Number(weekday.read()),
+                'lifeButler.modules.githubDiscover.intervalDays': iv,
+              }, msgEl, 'GitHub 兴趣发现设置已保存');
+            }),
+            previewAction('githubDiscover', 'GitHub 兴趣发现', '预览推荐项目（不发 QQ）'),
+            button('恢复温和默认', () => {
+              cxFtSetField(topics, 'ai-agent\nllm\ndeveloper-tools');
+              cxFtSetField(languages, 'TypeScript, Python');
+              cxFtSetField(keywords, '');
+              cxFtSetField(minStars, 200);
+              cxFtSetField(windowDays, 14);
+              cxFtSetField(count, 4);
+              cxFtSetField(frequency, 'daily');
+              cxFtSetField(time, '10:00');
+              cxFtSetField(weekday, '1');
+              cxFtSetField(intervalDays, 1);
+              cxFtSetMsg(msgEl, '已填入温和默认值（每日 10:00，最低 200 Star，4 个项目），点击「保存发现设置」生效。', 'ok');
+            }),
+          );
+          const extraWarn = life.githubToken?.configured ? '' : '未配置 token：匿名接口每小时 60 次，兴趣发现容易触发限流。';
+          wrap.append(
+            topics, languages, keywords, minStars, windowDays, count, frequency, time, weekday, intervalDays,
+            actions, msgEl, cxFtLifeTokenBox(life, act), cxFtLifeStatus(life.status?.githubDiscover, extraWarn), previewBox,
+          );
+          return wrap;
+        }
 
         if (panelId === 'paper') {
           mounted?.add('paper');
@@ -15515,6 +15691,13 @@ window.__ModuleLoader__.load({
           const cal = life.calendarMorning || {};
           const time = cxField({ label: '发送时间', type: 'time', value: cal.time || '07:30' });
           const lookahead = cxField({ label: '查看范围（天）', type: 'number', min: 1, max: 7, value: cal.lookaheadDays ?? 1 });
+          const urlRow = element('div', '', 'wh-ft-head-right');
+          urlRow.append(element('span', cal.urlConfigured ? '已配置订阅地址' : '未配置订阅地址', 'wh-pill' + (cal.urlConfigured ? ' wh-ok' : '')));
+          const icsUrl = cxField({
+            label: '日历订阅地址（HTTPS .ics，可选）', secret: true,
+            placeholder: 'https://...（留空则保持当前已配置地址）',
+            hint: cal.urlConfigured ? '已配置订阅地址；留空保存不会覆盖原地址，原地址不回显。' : '粘贴只读 HTTPS .ics 订阅链接以启用日历晨报。',
+          });
           const checks = element('div', '', 'wh-ft-checks');
           const weekdaysOnly = cxField({ label: '只在工作日发送', type: 'checkbox', value: cal.weekdaysOnly === true });
           const conflicts = cxField({ label: '标出时间冲突', type: 'checkbox', value: cal.showConflicts !== false });
@@ -15527,17 +15710,22 @@ window.__ModuleLoader__.load({
               if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) { cxFtSetMsg(msgEl, '发送时间必须是 HH:MM', 'err'); return; }
               const days = Number(lookahead.read());
               if (!Number.isInteger(days) || days < 1 || days > 7) { cxFtSetMsg(msgEl, '查看范围必须是 1–7 天', 'err'); return; }
-              void cxFtSaveLifeSettings(act, {
+              const rawUrl = String(icsUrl.read() || '').trim();
+              if (rawUrl && !/^https:\/\//i.test(rawUrl)) { cxFtSetMsg(msgEl, '日历订阅地址必须以 https:// 开头', 'err'); return; }
+              const payload = {
                 'lifeButler.modules.calendarMorning.time': t,
                 'lifeButler.modules.calendarMorning.lookaheadDays': days,
                 'lifeButler.modules.calendarMorning.weekdaysOnly': weekdaysOnly.read(),
                 'lifeButler.modules.calendarMorning.showConflicts': conflicts.read(),
                 'lifeButler.modules.calendarMorning.tomorrowPreview': tomorrow.read(),
-              }, msgEl, '晨报设置已保存');
+              };
+              if (rawUrl) payload['simulation.life.adapters.calendar-ics.url'] = rawUrl;
+              void cxFtSaveLifeSettings(act, payload, msgEl, '晨报设置已保存');
+              if (rawUrl) icsUrl.input.value = '';
             }),
             previewAction('calendarMorning', '日历晨报'),
           );
-          wrap.append(time, lookahead, checks, actions, msgEl, cxFtLifeStatus(life.status?.calendarMorning), previewBox);
+          wrap.append(urlRow, icsUrl, time, lookahead, checks, actions, msgEl, cxFtLifeStatus(life.status?.calendarMorning), previewBox);
           return wrap;
         }
 
@@ -15619,7 +15807,179 @@ window.__ModuleLoader__.load({
           return cxFtReminderPanel(life, reminders, get, act);
         }
 
-        const insightPanels = new Set(['shareModule', 'aiTips', 'esportsFeed', 'share', 'qzone', 'lifeShare', 'outerWorld', 'ownerFeature']);
+        if (panelId === 'shareModuleItem') {
+          const targetId = Object.hasOwn(SHARE_MODULE_ITEM_IDS, module.id) ? SHARE_MODULE_ITEM_IDS[module.id] : '';
+          const bodyBox = element('div', '', 'wh-config');
+          bodyBox.append(element('p', '正在读取分享模块配置…', 'wh-note'));
+          const renderModList = list => {
+            if (!list.length) {
+              bodyBox.replaceChildren(element('p', '当前没有自定义分享模块，可在「群聊洞察」页新增与管理。', 'wh-note'));
+              return;
+            }
+            const ul = element('ul', '', 'wh-list');
+            for (const m of list) {
+              const trig = m?.trigger || {};
+              const lim = m?.limits || {};
+              const info = [
+                m?.label || m?.id || '未命名模块',
+                m?.enabled === false ? '未启用' : (m?.paused ? '已暂停' : '已启用'),
+                (trig.windowStartHour != null && trig.windowEndHour != null) ? (trig.windowStartHour + '–' + trig.windowEndHour + '点') : '',
+                lim.maxPerDay != null ? ('每日上限 ' + lim.maxPerDay) : (m?.maxPerDay != null ? ('每日上限 ' + m.maxPerDay) : ''),
+                Array.isArray(m?.targets) && m.targets.length ? ('目标 ' + m.targets.join(', ')) : '',
+              ].filter(Boolean).join(' · ');
+              ul.append(element('li', info));
+            }
+            bodyBox.replaceChildren(element('strong', '自定义分享模块（' + list.length + ' 个）'), ul);
+          };
+          const renderModForm = mod => {
+            const trig = mod?.trigger || {};
+            const lim = mod?.limits || {};
+            const labelField = cxField({ label: '显示名称', value: mod?.label || module.label });
+            const targetsField = cxField({ label: '目标群（逗号分隔）', value: Array.isArray(mod?.targets) ? mod.targets.join(', ') : '', placeholder: 'group:123456' });
+            const maxDayField = cxField({ label: '每日最多条数（0 暂停发送）', type: 'number', min: 0, max: 10, value: lim.maxPerDay ?? mod?.maxPerDay ?? 1 });
+            const winStartField = cxField({ label: '时段开始（小时）', type: 'number', min: 0, max: 23, value: trig.windowStartHour ?? 9 });
+            const winEndField = cxField({ label: '时段结束（小时）', type: 'number', min: 1, max: 24, value: trig.windowEndHour ?? 22 });
+            const minGapMin = trig.minGapMs != null ? Math.round(Number(trig.minGapMs) / 60000) : 60;
+            const gapField = cxField({ label: '最小间隔（分钟）', type: 'number', min: 10, max: 1440, value: Number.isFinite(minGapMin) ? minGapMin : 60 });
+            const hasApproval = typeof mod?.requireApproval === 'boolean' || typeof mod?.approvalRequired === 'boolean';
+            const approvalField = hasApproval
+              ? cxField({ label: '发送前需人工确认', type: 'checkbox', value: (mod.requireApproval ?? mod.approvalRequired) === true })
+              : null;
+            const modActions = element('div', '', 'wh-ft-actions');
+            modActions.append(
+              button('保存模块设置', async () => {
+                const maxPerDay = Number(maxDayField.read());
+                if (!Number.isInteger(maxPerDay) || maxPerDay < 0 || maxPerDay > 10) {
+                  cxFtSetMsg(msgEl, '每日最多条数须为 0–10 的整数', 'err');
+                  return;
+                }
+                const config = {
+                  label: String(labelField.read() || '').trim(),
+                  targets: cxFtSplitList(targetsField.read()),
+                  limits: { ...lim, maxPerDay },
+                  trigger: {
+                    ...trig,
+                    windowStartHour: Number(winStartField.read()),
+                    windowEndHour: Number(winEndField.read()),
+                    minGapMs: Math.max(10, Number(gapField.read()) || 10) * 60000,
+                  },
+                };
+                if (Array.isArray(mod?.facets)) config.facets = mod.facets;
+                if (approvalField) config[typeof mod.requireApproval === 'boolean' ? 'requireApproval' : 'approvalRequired'] = approvalField.read();
+                cxFtSetMsg(msgEl, '正在保存模块设置…');
+                const res = await act('保存分享模块', 'POST', '/api/inner-life/share-modules',
+                  { action: 'edit', id: targetId, configJson: JSON.stringify(config) },
+                  { refresh: false, describe: (json, ok) => ok ? '模块设置已保存' : ('保存失败：' + (json.error || '保存失败')) });
+                cxFtSetMsg(msgEl, res.ok ? '模块设置已保存' : ('保存失败：' + (res.json?.error || '保存失败')), res.ok ? 'ok' : 'err');
+              }),
+              button('离线预览（不发群）', async () => {
+                cxFtSetMsg(msgEl, '正在生成离线预览…');
+                const res = await act('预览分享模块', 'POST', '/api/inner-life/share-modules',
+                  { action: 'preview', id: targetId, dryRun: true },
+                  { refresh: false, describe: (json, ok) => ok ? '预览完成（未发群）' : ('预览失败：' + (json.error || '预览失败')) });
+                previewBox.replaceChildren();
+                const x = res.json?.result || res.json || {};
+                if (!res.ok) {
+                  cxFtSetMsg(msgEl, '预览失败：' + (x.error || x.status || '暂无预览结果'), 'err');
+                  return;
+                }
+                cxFtSetMsg(msgEl, '离线预览完成（未发群）', 'ok');
+                const text = String(x.text || x.title || '').trim();
+                previewBox.append(element('strong', '离线预览（不发群）'),
+                  text ? element('pre', text, 'wh-log') : element('p', '当前模块暂未产出可预览内容。', 'wh-note'));
+              }),
+            );
+            const parts = [labelField, targetsField, maxDayField, winStartField, winEndField, gapField];
+            if (approvalField) parts.push(approvalField);
+            parts.push(modActions);
+            bodyBox.replaceChildren(...parts);
+          };
+          const loadShare = async () => {
+            if (typeof act !== 'function') {
+              bodyBox.replaceChildren(element('p', '当前环境不支持读取分享模块详情，请前往「群聊洞察」管理。', 'wh-note'));
+              return;
+            }
+            try {
+              if (!targetId) {
+                const res = await act('读取分享模块', 'POST', '/api/inner-life/share-modules', { action: 'list' }, { refresh: false });
+                const data = res?.json || {};
+                const raw = data?.status?.modules ?? data?.modules ?? null;
+                const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : null);
+                if (!res?.ok || !list) {
+                  bodyBox.replaceChildren(element('p', '暂未读取到自定义分享模块（可在「群聊洞察」页查看与编辑）。', 'wh-note'));
+                  return;
+                }
+                renderModList(list.filter(m => !SHARE_BUILTIN_SET.has(m?.id)));
+                return;
+              }
+              const res = await act('读取分享模块', 'POST', '/api/inner-life/share-modules', { action: 'detail', id: targetId }, { refresh: false });
+              const hit = res?.json?.module || null;
+              if (!res?.ok || !hit) {
+                bodyBox.replaceChildren(element('p', '未找到模块「' + targetId + '」的配置，可在「群聊洞察」页查看。', 'wh-note'));
+                return;
+              }
+              renderModForm(hit);
+            } catch {
+              bodyBox.replaceChildren(element('p', '当前桥接暂未提供分享模块直连读取，请在「群聊洞察」页查看与管理。', 'wh-note'));
+            }
+          };
+          void loadShare();
+          wrap.append(bodyBox, msgEl, previewBox);
+          if (typeof select === 'function') wrap.append(button('前往「群聊洞察」管理 →', () => select('insights')));
+          return wrap;
+        }
+
+        if (panelId === 'ownerFeature') {
+          const bodyBox = element('div', '', 'wh-config');
+          bodyBox.append(element('p', '正在读取主人自定义任务…', 'wh-note'));
+          const loadOwnerFeatures = async () => {
+            if (typeof act !== 'function') {
+              bodyBox.replaceChildren(element('p', '请前往「群聊洞察」页查看和管理自定义任务。', 'wh-note'));
+              return;
+            }
+            try {
+              const res = await act('读取自定义任务', 'POST', '/api/inner-life/owner-features', { action: 'list' }, { refresh: false });
+              const data = res?.json || {};
+              const raw = data?.status?.features ?? data?.status?.modules ?? data?.features ?? data?.modules ?? null;
+              const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : null);
+              if (!res?.ok || !list) {
+                bodyBox.replaceChildren(element('p', '暂未读取到自定义任务摘要，请前往「群聊洞察」页管理。', 'wh-note'));
+                return;
+              }
+              const active = list.filter(item => item && item.enabled !== false);
+              if (!active.length) {
+                bodyBox.replaceChildren(element('p', '当前没有运行中的自定义任务（共 ' + list.length + ' 项）。', 'wh-note'));
+                return;
+              }
+              const ul = element('ul', '', 'wh-list');
+              for (const f of active.slice(0, 12)) {
+                ul.append(element('li', [f.label || f.id || '未命名任务', f.type || '', f.nextAt ? ('下次 ' + cxFtDateTime(f.nextAt)) : ''].filter(Boolean).join(' · ')));
+              }
+              bodyBox.replaceChildren(element('strong', '运行中任务（' + active.length + '/' + list.length + '）'), ul);
+            } catch {
+              bodyBox.replaceChildren(element('p', '当前暂未读取到自定义任务接口，请前往「群聊洞察」页查看与管理。', 'wh-note'));
+            }
+          };
+          void loadOwnerFeatures();
+          wrap.append(bodyBox);
+          if (typeof select === 'function') wrap.append(button('前往「群聊洞察」管理 →', () => select('insights')));
+          return wrap;
+        }
+
+        const infoPanels = {
+          registerInfo: { text: '语域与表达风格跟随当前角色设定与人格模板，切换后新会话立即生效。', label: '前往「人格与角色」 →', tab: 'persona' },
+          invalidationInfo: { text: '过期或冲突的记忆事实会在「群聊洞察」的记忆管理面板中核对、修正或清理。', label: '前往「记忆管理（群聊洞察）」 →', tab: 'insights' },
+          addressingInfo: { text: '群聊称呼与艾特触发偏好随人格和角色配置共同生效，可前往「人格与角色」统一调整。', label: '前往「人格与角色」 →', tab: 'persona' },
+          consoleLanInfo: { text: '局域网访问开关、受信任地址与控制台访问令牌统一在「访问与安全」中管理。', label: '前往「连接与访问」 →', tab: 'access' },
+        };
+        if (Object.hasOwn(infoPanels, panelId)) {
+          const info = infoPanels[panelId];
+          wrap.append(element('p', info.text, 'wh-note'));
+          if (typeof select === 'function') wrap.append(button(info.label, () => select(info.tab)));
+          return wrap;
+        }
+
+        const insightPanels = new Set(['shareModule', 'aiTips', 'esportsFeed', 'share', 'qzone', 'lifeShare', 'outerWorld']);
         if (insightPanels.has(panelId)) {
           wrap.append(
             element('p', '「' + module.label + '」的详细参数、候选与操作在「群聊洞察」页管理。', 'wh-note'),
@@ -15637,13 +15997,28 @@ window.__ModuleLoader__.load({
         'customShare', 'outerWorld', 'sceneSticker', 'lifeShare', 'esportsFeed', 'share',
       ]);
       const FEATURE_TTS_MODULES = new Set(['voice', 'singing', 'tts', 'chatMoodVoice', 'moodVoice']);
-      const FEATURE_LIFE_MODULES = new Set(['calendarMorning', 'paper', 'githubMonitor', 'rssDigest', 'lifeDigest', 'weeklyReview']);
+      const FEATURE_LIFE_MODULES = new Set([
+        'mailDigest', 'githubDiscover', 'github', 'calendar', 'rss', 'weekly', 'digest',
+        'githubMonitor', 'calendarMorning', 'rssDigest', 'weeklyReview', 'lifeDigest',
+      ]);
+      const FEATURE_LIFE_ALIASES = {
+        githubMonitor: 'github',
+        github: 'githubMonitor',
+        calendar: 'calendarMorning',
+        calendarMorning: 'calendar',
+        rss: 'rssDigest',
+        rssDigest: 'rss',
+        weekly: 'weeklyReview',
+        weeklyReview: 'weekly',
+        lifeDigest: 'digest',
+        digest: 'lifeDigest',
+      };
       const FEATURE_LIFE_BAD_STATES = new Set(['unconfigured', 'missing', 'error', 'failed', 'not-configured', 'setup']);
       function featureLifeNeedsSetup(life, id) {
         if (!FEATURE_LIFE_MODULES.has(id)) return false;
         const statusMap = isObject(life?.status) ? life.status : null;
         if (!statusMap) return true;
-        const alias = id === 'githubMonitor' ? 'github' : id === 'lifeDigest' ? 'digest' : id;
+        const alias = FEATURE_LIFE_ALIASES[id] || id;
         const row = Object.hasOwn(statusMap, id) ? statusMap[id] : Object.hasOwn(statusMap, alias) ? statusMap[alias] : null;
         if (!isObject(row)) return true;
         const state = typeof row.state === 'string' ? row.state.toLowerCase() : '';
@@ -15698,7 +16073,7 @@ window.__ModuleLoader__.load({
           fold.open = ui.open.has(foldKey);
           fold.ontoggle = () => { if (fold.open) ui.open.add(foldKey); else ui.open.delete(foldKey); };
         }
-        fold.append(element('summary', '高级设置（' + (advanced.length ? advanced.length + ' 项' : '专用面板') + '）'));
+        fold.append(element('summary', advanced.length ? '详细配置（' + advanced.length + ' 项参数）' : '详细配置与预览'));
         if (module.requiresRestart) fold.append(element('p', '其中部分设置需要重启桥接后才会生效。', 'wh-note'));
         if (advanced.length) {
           const readers = {};
@@ -15707,14 +16082,18 @@ window.__ModuleLoader__.load({
             const opts = Array.isArray(item.options)
               ? item.options.map(opt => typeof opt === 'string' ? { value: opt, label: opt } : { value: opt?.value ?? '', label: opt?.label ?? String(opt?.value ?? '') })
               : item.options;
+            const isStringList = item.type === 'string-list';
             const field = cxField({
-              label: item.label + (item.unit ? '（' + item.unit + '）' : ''), value: item.value, hint: item.key,
+              label: item.label + (item.unit ? '（' + item.unit + '）' : ''),
+              value: isStringList && Array.isArray(item.value) ? item.value.join(', ') : item.value,
+              hint: item.key,
+              placeholder: isStringList ? '逗号分隔' : undefined,
               type: item.type === 'boolean' ? 'checkbox' : item.type === 'number' ? 'number' : item.type === 'select' ? 'select'
                 : item.type === 'time' ? 'time' : 'text',
               options: opts, min: item.min, max: item.max, step: item.step,
             });
             form.append(field);
-            readers[item.key] = field.read;
+            readers[item.key] = isStringList ? () => cxFtSplitList(field.read()) : field.read;
           }
           const advActions = element('div', '', 'wh-ft-actions');
           advActions.append(button('保存高级设置', () => void act('保存「' + module.label + '」高级设置', 'POST',
@@ -16857,8 +17236,9 @@ window.__ModuleLoader__.load({
         }
         const lifePanel = cxPanel('生活管家', life.enabled ? 'ON' : 'OFF');
         const flags = life.features || {};
-        lifePanel.append(cxTiles(Object.entries({ life: '总闸', lifeDigest: '生活日报', paper: '论文推送', githubMonitor: 'GitHub 监控',
-          rssDigest: 'RSS 摘要', calendarMorning: '日历晨报', weeklyReview: '每周回顾', reminder: '定时提醒' })
+        lifePanel.append(cxTiles(Object.entries({ life: '总闸', mailDigest: '邮箱巡检', paper: '论文推送', githubMonitor: 'GitHub 监控',
+          githubDiscover: 'GitHub 发现', rssDigest: 'RSS 摘要', calendarMorning: '日历晨报', weeklyReview: '每周回顾',
+          lifeDigest: '生活日报', reminder: '定时提醒' })
           .map(([key, label]) => [label, flags[key] ? '开启' : '关闭', ''])));
         const statusRows = Object.entries(life.status || {}).map(([key, value]) => ({ key, ...value }));
         lifePanel.append(cxTable([
@@ -16870,7 +17250,7 @@ window.__ModuleLoader__.load({
         const previewBox = element('div', '', 'wh-preview');
         const previewMsg = element('p', '', 'wh-note');
         const previews = element('div', '', 'wh-chips');
-        for (const [key, label] of [['paper', '论文'], ['github', 'GitHub'], ['calendarMorning', '日历晨报'], ['rssDigest', 'RSS'], ['weeklyReview', '每周回顾']]) {
+        for (const [key, label] of [['mailDigest', '邮箱巡检'], ['paper', '论文'], ['github', 'GitHub'], ['githubDiscover', 'GitHub 发现'], ['calendarMorning', '日历晨报'], ['rssDigest', 'RSS'], ['weeklyReview', '每周回顾']]) {
           previews.append(button('预览' + label, async () => {
             cxFtSetMsg(previewMsg, '正在预览（只读，不发送）…');
             const result = await act('预览' + label, 'POST', '/api/features/life-panel', { action: 'preview', module: key }, {
@@ -16881,7 +17261,7 @@ window.__ModuleLoader__.load({
           }));
         }
         lifePanel.append(previews, previewMsg, previewBox);
-        if (!mounted.has('github')) {
+        if (!mounted.has('github') && !mounted.has('githubDiscover')) {
           lifePanel.append(cxFtLifeTokenBox(life, act));
           if (!life.githubToken?.configured) {
             lifePanel.append(element('p', '未配置 token：匿名接口每小时 60 次，仓库多时容易触发限流。', 'wh-note wh-alert-line'));
@@ -23233,8 +23613,14 @@ window.__ModuleLoader__.load({
       let directMailHost = null;
       let directMailFlight = null;
 
+      const DIRECT_MAIL_PRESET_ORDER = ['qq', '163', '126', 'gmail', 'outlook', 'custom'];
+      function sortDirectMailPresets(list) {
+        const order = new Map(DIRECT_MAIL_PRESET_ORDER.map((id, idx) => [id, idx]));
+        return [...(Array.isArray(list) ? list : [])].sort((a, b) =>
+          (order.has(a?.id) ? order.get(a.id) : 99) - (order.has(b?.id) ? order.get(b.id) : 99));
+      }
       function directMailPreset(id) {
-        const list = directMailState.presets.length ? directMailState.presets : DIRECT_MAIL_FALLBACK_PRESETS;
+        const list = sortDirectMailPresets(directMailState.presets.length ? directMailState.presets : DIRECT_MAIL_FALLBACK_PRESETS);
         return list.find(item => item.id === id) || list[0];
       }
       function directMailFmtTime(value) {
@@ -23248,7 +23634,7 @@ window.__ModuleLoader__.load({
         const box = directMailHost;
         if (!box || box.isConnected === false) return;
         const st = directMailState;
-        const presets = st.presets.length ? st.presets : DIRECT_MAIL_FALLBACK_PRESETS;
+        const presets = sortDirectMailPresets(st.presets.length ? st.presets : DIRECT_MAIL_FALLBACK_PRESETS);
         const preset = directMailPreset(st.selectedPreset);
         const showForm = st.formOpen === null ? st.accounts.length === 0 : st.formOpen;
         box.replaceChildren();
@@ -23549,7 +23935,7 @@ window.__ModuleLoader__.load({
             if (!httpOk(value) || json.ok === false) {
               directMailState.error = json.error || ('无法读取邮箱状态（HTTP ' + (value?.status || 'err') + '）');
             } else {
-              if (Array.isArray(json.presets) && json.presets.length) directMailState.presets = json.presets;
+              if (Array.isArray(json.presets) && json.presets.length) directMailState.presets = sortDirectMailPresets(json.presets);
               directMailState.accounts = Array.isArray(json.accounts) ? json.accounts : [];
               directMailState.drafts = Array.isArray(json.drafts) ? json.drafts : [];
               directMailState.loaded = true;
@@ -23718,10 +24104,12 @@ window.__ModuleLoader__.load({
 
       const DIRECT_APPS_MASTER_IDS = ['lifeButler', 'life'];
       const DIRECT_APPS_DEFS = [
+        { ids: ['mailDigest'], panelId: 'mailDigest', label: '每日邮箱巡检', desc: '定时只读巡检已绑定邮箱的未读邮件头并汇总要点。' },
         { ids: ['paper'], panelId: 'paper', label: '论文推送', desc: '按主题与关键词定期拉取 OpenAlex / arXiv 新论文。' },
-        { ids: ['github', 'githubMonitor'], panelId: 'github', label: 'GitHub 监控', desc: '关注仓库的 star、fork、issue、PR 与 release 动态。' },
+        { ids: ['github', 'githubMonitor'], panelId: 'github', label: 'GitHub 仓库监控', desc: '关注仓库的 star、fork、issue、PR 与 release 动态。' },
+        { ids: ['githubDiscover'], panelId: 'githubDiscover', label: 'GitHub 兴趣发现', desc: '按主题与语言定期发掘值得关注的新兴开源项目。' },
         { ids: ['calendar', 'calendarMorning'], panelId: 'calendar', label: '日历晨报', desc: '每日汇总日程安排、时间冲突与明日预告。' },
-        { ids: ['rss', 'rssDigest'], panelId: 'rss', label: 'RSS 摘要', desc: '订阅博客与播客源，按频率整理最新内容。' },
+        { ids: ['rss', 'rssDigest'], panelId: 'rss', label: 'RSS / 播客摘要', desc: '订阅博客与播客源，按频率整理最新内容。' },
         { ids: ['weekly', 'weeklyReview'], panelId: 'weekly', label: '每周回顾', desc: '每周汇总论文、仓库、提醒与生活动态。' },
         { ids: ['digest', 'lifeDigest'], panelId: 'digest', label: '生活日报', desc: '早晚定时汇总日程、提醒、论文与仓库变化。' },
       ];
@@ -23834,7 +24222,7 @@ window.__ModuleLoader__.load({
             if (!fold.open || mounted) return;
             mounted = true;
             const panel = cxFtCustomPanel(app.panelId, { id: appId, label: mod?.label || app.label }, {
-              life: st.life || {}, reminders: [], get: directAppsGet, act: directAppsAct, select: null, mounted: new Set(),
+              life: st.life || {}, reminders: [], get: directAppsGet, act: directAppsAct, select: null, navigate, mounted: new Set(),
             });
             if (panel) mountSlot.replaceChildren(panel);
             else mountSlot.replaceChildren(element('p', '暂无可配置参数。', 'wh-note'));
@@ -23866,7 +24254,16 @@ window.__ModuleLoader__.load({
         goCenter.className = 'wh-direct-link-btn';
         docCard.append(goCenter);
 
-        integrations.append(mailCard, docCard);
+        const cfgCard = element('article', '', 'wh-direct-card wh-direct-integration-card');
+        const cfgHead = element('div', '', 'wh-direct-card-head');
+        cfgHead.append(element('strong', '全部功能详细配置'), element('span', '运行中心', 'wh-direct-badge wh-ok'));
+        cfgCard.append(cfgHead,
+          element('p', '集中查看与调整群聊、分享、记忆、语音、提醒和生活管家的全部开关与参数。', 'wh-note'));
+        const goFeatures = button('打开运行中心 → 功能控制', () => navigate('center', 'features'));
+        goFeatures.className = 'wh-direct-link-btn';
+        cfgCard.append(goFeatures);
+
+        integrations.append(mailCard, docCard, cfgCard);
         box.append(integrations);
       }
 
@@ -27384,9 +27781,15 @@ window.__ModuleLoader__.load({
         border-radius:10px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:14px;outline:none
       }
       .wh-workspace :is(.wh-direct-mail-form,.wh-direct-draft-drawer) :is(input,textarea):focus{border-color:var(--wh-accent)}
-      .wh-workspace .wh-direct-form-actions,.wh-workspace .wh-direct-card-actions,.wh-workspace .wh-direct-app-right{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-direct-form-actions,.wh-workspace .wh-direct-card-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-direct-app-right{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;flex:0 0 auto}
+      .wh-workspace .wh-direct-app-card{justify-content:space-between}
+      .wh-workspace .wh-direct-app-card .wh-direct-card-head{align-items:flex-start;gap:10px}
       .wh-workspace .wh-direct-grid,.wh-workspace .wh-direct-apps-grid,.wh-workspace .wh-direct-integrations{
-        display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px
+        display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;align-items:start
+      }
+      .wh-workspace .wh-direct-section>.wh-note{
+        margin:0;padding:12px 14px;border:1px solid var(--wh-line);border-radius:12px;background:var(--wh-fog);color:var(--wh-muted);line-height:1.55
       }
       .wh-workspace .wh-direct-account-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 160px}
       .wh-workspace .wh-direct-account-meta span{color:var(--wh-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
@@ -27419,8 +27822,11 @@ window.__ModuleLoader__.load({
         box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow);
         backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15)
       }
-      .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail-item,.wh-direct-draft-drawer,.wh-mail-legacy,.wh-apps-legacy){
-        background:rgba(8,20,40,0.72);border-color:rgba(116,176,255,0.22);color:#eaf2ff
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail-item,.wh-direct-draft-drawer,.wh-mail-legacy,.wh-apps-legacy,.wh-direct-section>.wh-note){
+        background:rgba(8,20,40,0.78);border-color:rgba(116,176,255,0.24);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-section>.wh-note,.wh-direct-hint,.wh-direct-title-wrap small,.wh-direct-account-meta span,.wh-direct-mail-meta,.wh-direct-draft-preview,.wh-direct-card-head small,.wh-direct-mail .wh-note,.wh-direct-apps .wh-note){
+        color:#c6daf7
       }
       .wh-workspace[data-appearance="standard"] .wh-direct-badge.wh-ok{color:#6fe3ad;border-color:rgba(111,227,173,0.34);background:rgba(47,158,110,0.2)}
       .wh-workspace[data-appearance="standard"] .wh-direct-badge.wh-warn{color:#f0dcae;border-color:rgba(232,213,168,0.34);background:rgba(200,135,30,0.2)}
@@ -27432,6 +27838,8 @@ window.__ModuleLoader__.load({
           grid-template-columns:minmax(0,1fr)
         }
         .wh-workspace .wh-direct-toolbar{padding:13px}
+        .wh-workspace .wh-direct-app-card .wh-direct-card-head{flex-direction:column;align-items:stretch}
+        .wh-workspace .wh-direct-app-right{justify-content:space-between;width:100%}
       }
       `,
     ].join('');

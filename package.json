@@ -91,7 +91,7 @@
     "test:tts": "node tests/tts-busy-retry.test.mjs",
     "test:wake-bridge": "node tests/wake-bridge.test.mjs",
     "test:qoder-sessions": "node tests/qoder-sessions.test.mjs",
-    "test:life": "node --test tests/life-kernel.test.mjs tests/life-modules.test.mjs tests/life-scheduler.test.mjs",
+    "test:life": "node --test tests/life-kernel.test.mjs tests/life-modules.test.mjs tests/life-scheduler.test.mjs tests/life-proactive-v2.test.mjs",
     "test:life-bridge": "node tests/life-bridge.test.mjs",
     "test:social-memory": "node tests/social-memory.test.mjs",
     "test:social-bridge": "node tests/social-bridge.test.mjs"

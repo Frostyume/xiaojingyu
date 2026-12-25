@@ -1127,7 +1127,7 @@
                     "time": {
                       "title": "Time",
                       "type": "string",
-                      "default": "09:00"
+                      "default": "09:30"
                     },
                     "weekday": {
                       "title": "Weekday",
@@ -1137,7 +1137,7 @@
                     "enabled": {
                       "title": "GitHub 监控",
                       "type": "boolean",
-                      "default": false
+                      "default": true
                     },
                     "repos": {
                       "title": "监控仓库（owner/repo）",
@@ -1177,7 +1177,7 @@
                     "enabled": {
                       "title": "论文推送",
                       "type": "boolean",
-                      "default": false
+                      "default": true
                     },
                     "frequency": {
                       "title": "论文推送频率",
@@ -1309,6 +1309,151 @@
                       "default": 7
                     }
                   }
+                },
+                "githubDiscover": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "title": "每次推荐数量",
+                      "type": "number",
+                      "default": 4,
+                      "minimum": 1,
+                      "maximum": 15
+                    },
+                    "enabled": {
+                      "title": "GitHub 兴趣发现",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "按主题、语言和关键词只读发现近期高星开源项目"
+                    },
+                    "frequency": {
+                      "title": "发现推送频率",
+                      "type": "string",
+                      "default": "daily",
+                      "enum": [
+                        "daily",
+                        "weekly",
+                        "interval"
+                      ]
+                    },
+                    "intervalDays": {
+                      "title": "发现推送间隔（天）",
+                      "type": "number",
+                      "default": 1,
+                      "minimum": 1,
+                      "maximum": 30
+                    },
+                    "keywords": {
+                      "title": "补充关键词",
+                      "type": "array",
+                      "default": []
+                    },
+                    "languages": {
+                      "title": "偏好语言",
+                      "type": "array",
+                      "default": [
+                        "TypeScript",
+                        "Python"
+                      ]
+                    },
+                    "minStars": {
+                      "title": "最低 Star 数",
+                      "type": "number",
+                      "default": 200,
+                      "minimum": 0,
+                      "maximum": 100000
+                    },
+                    "time": {
+                      "title": "发现推送时间",
+                      "type": "string",
+                      "default": "10:00"
+                    },
+                    "topics": {
+                      "title": "发现主题标签",
+                      "type": "array",
+                      "default": [
+                        "ai-agent",
+                        "llm",
+                        "developer-tools"
+                      ]
+                    },
+                    "weekday": {
+                      "title": "发现推送星期几",
+                      "type": "number",
+                      "default": 1,
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "windowDays": {
+                      "title": "最近活跃窗口（天）",
+                      "type": "number",
+                      "default": 14,
+                      "minimum": 1,
+                      "maximum": 90
+                    }
+                  }
+                },
+                "mailDigest": {
+                  "type": "object",
+                  "properties": {
+                    "accounts": {
+                      "title": "巡检邮箱别名（留空=全部）",
+                      "type": "array",
+                      "default": []
+                    },
+                    "enabled": {
+                      "title": "每日邮箱巡检",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "只读检查已绑定的 IMAP 邮箱未读邮件并推送摘要"
+                    },
+                    "frequency": {
+                      "title": "邮箱巡检频率",
+                      "type": "string",
+                      "default": "daily",
+                      "enum": [
+                        "daily",
+                        "weekly",
+                        "interval"
+                      ]
+                    },
+                    "importantOnly": {
+                      "title": "仅推送重要邮件",
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "intervalDays": {
+                      "title": "邮箱巡检间隔（天）",
+                      "type": "number",
+                      "default": 1,
+                      "minimum": 1,
+                      "maximum": 30
+                    },
+                    "keywords": {
+                      "title": "重要邮件关键词",
+                      "type": "array",
+                      "default": []
+                    },
+                    "maxPerAccount": {
+                      "title": "每邮箱最多摘要数",
+                      "type": "number",
+                      "default": 8,
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "time": {
+                      "title": "邮箱巡检时间",
+                      "type": "string",
+                      "default": "09:15"
+                    },
+                    "weekday": {
+                      "title": "邮箱巡检星期几",
+                      "type": "number",
+                      "default": 1,
+                      "minimum": 1,
+                      "maximum": 7
+                    }
+                  }
                 }
               }
             },
@@ -1360,8 +1505,8 @@
             "enabled": {
               "title": "生活管家总闸",
               "type": "boolean",
-              "default": false,
-              "description": "默认关闭；关闭时不排任务、不读外部源、不写生活表"
+              "default": true,
+              "description": "默认开启（温和只读模块）；关闭时不排任务、不读外部源、不写生活表"
             },
             "notify": {
               "type": "object",
@@ -1376,7 +1521,7 @@
                 "maxPerHour": {
                   "title": "每小时通知上限",
                   "type": "number",
-                  "default": 6,
+                  "default": 4,
                   "minimum": 0,
                   "maximum": 60
                 }
@@ -6875,6 +7020,192 @@
       "type": "array",
       "restart": "none",
       "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.count",
+      "label": "每次推荐数量",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 15
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.enabled",
+      "label": "GitHub 兴趣发现",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.frequency",
+      "label": "发现推送频率",
+      "group": "生活管家",
+      "type": "string",
+      "restart": "none",
+      "advanced": true,
+      "enum": [
+        "daily",
+        "weekly",
+        "interval"
+      ]
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.intervalDays",
+      "label": "发现推送间隔（天）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 30
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.keywords",
+      "label": "补充关键词",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.languages",
+      "label": "偏好语言",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.minStars",
+      "label": "最低 Star 数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 0,
+      "max": 100000
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.time",
+      "label": "发现推送时间",
+      "group": "生活管家",
+      "type": "string",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.topics",
+      "label": "发现主题标签",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.weekday",
+      "label": "发现推送星期几",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 7
+    },
+    {
+      "key": "simulation.lifeButler.modules.githubDiscover.windowDays",
+      "label": "最近活跃窗口（天）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 90
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.accounts",
+      "label": "巡检邮箱别名（留空=全部）",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.enabled",
+      "label": "每日邮箱巡检",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.frequency",
+      "label": "邮箱巡检频率",
+      "group": "生活管家",
+      "type": "string",
+      "restart": "none",
+      "advanced": true,
+      "enum": [
+        "daily",
+        "weekly",
+        "interval"
+      ]
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.importantOnly",
+      "label": "仅推送重要邮件",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.intervalDays",
+      "label": "邮箱巡检间隔（天）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 30
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.keywords",
+      "label": "重要邮件关键词",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.maxPerAccount",
+      "label": "每邮箱最多摘要数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 20
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.time",
+      "label": "邮箱巡检时间",
+      "group": "生活管家",
+      "type": "string",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.weekday",
+      "label": "邮箱巡检星期几",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 7
     },
     {
       "key": "simulation.lifeButler.modules.paper.enabled",

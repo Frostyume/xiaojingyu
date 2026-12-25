@@ -77,8 +77,8 @@ test('schema 已包含 life 表，且版本号同步', () => {
 test('五个只读 manifest 合法，calendar-caldav 受 P0 写能力守卫拦截；未知字段/写能力被拒绝', () => {
   const names = fs.readdirSync(defaultAdaptersDir(), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-  const readOnlyNames = ['arxiv', 'calendar-ics', 'github', 'paper', 'rss'];
-  assert.deepEqual(names, ['arxiv', 'calendar-caldav', 'calendar-ics', 'github', 'paper', 'rss']);
+  const readOnlyNames = ['arxiv', 'calendar-ics', 'github', 'github-discover', 'paper', 'rss'];
+  assert.deepEqual(names, ['arxiv', 'calendar-caldav', 'calendar-ics', 'github', 'github-discover', 'paper', 'rss']);
   for (const dir of readOnlyNames) {
     const manifest = JSON.parse(fs.readFileSync(path.join(ADAPTERS, dir, 'manifest.json'), 'utf8'));
     const ok = validateManifest(manifest, { dirName: dir });

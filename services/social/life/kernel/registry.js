@@ -242,11 +242,11 @@ export async function loadAdapters({
       fetchImpl,
       resolve
     });
-    // paper/github 只认模块开关；calendar-ics/rss 允许「模块开或适配器单独开」。
-    const ownedByModule = manifest.id === 'paper' || manifest.id === 'github';
+    // paper/github/github-discover 只认模块开关；calendar-ics/rss 允许「模块开或适配器单独开」。
+    const ownedByModule = manifest.id === 'paper' || manifest.id === 'github' || manifest.id === 'github-discover';
     const enabled = config?.enabled === true
       && (ownedByModule
-        ? config?.modules?.[manifest.id]?.enabled === true
+        ? config?.modules?.[moduleId]?.enabled === true
         : (moduleConfig?.enabled === true || config?.adapters?.[manifest.id]?.enabled === true));
     adapters.push({
       id: manifest.id,

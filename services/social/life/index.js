@@ -22,10 +22,11 @@ import { createWatches } from './kernel/watches.js';
 import { createRetention } from './kernel/retention.js';
 import { createActions } from './kernel/actions.js';
 import { createApprovals } from './kernel/approvals.js';
-import { createScheduler } from './kernel/scheduler.js';
+import { createScheduler, githubDiscoverMessage } from './kernel/scheduler.js';
 import { createBuildReader } from './adapters/github/builds.js';
 import { buildBrief, buildPromptSection, BRIEF_MAX_TOKENS } from './kernel/brief.js';
 import { buildCalendarMorning, buildRssDigest, buildWeeklyReview } from './kernel/modules.js';
+import { filterAndDedupMailDigest } from './kernel/mail-digest.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -266,12 +267,50 @@ export function createLifeButler(port, options = {}) {
       const built = weeklyPreview(module);
       return { ok: true, module: id, text: built.text, count: built.count };
     }
+    if (id === 'mailDigest') {
+      if (typeof port.mailDigest !== 'function') {
+        return {
+          ok: true,
+          module: 'mailDigest',
+          text: '尚未绑定邮箱，请先在「邮件中心」添加 IMAP 邮箱账号。',
+          count: 0,
+          filteredSensitive: 0
+        };
+      }
+      const fetched = await port.mailDigest({
+        aliases: module.accounts,
+        maxPerAccount: module.maxPerAccount,
+        preview: true
+      });
+      const result = filterAndDedupMailDigest({
+        accountsResult: fetched?.accounts ?? [],
+        cursor: null,
+        module,
+        nowMs: Number(clock.now()),
+        timeZone: config.digest.timezone,
+        preview: true
+      });
+      return {
+        ok: true,
+        module: 'mailDigest',
+        text: result.text,
+        count: result.count,
+        filteredSensitive: result.filteredSensitive
+      };
+    }
     const adapterId = LIFE_MODULE_ADAPTERS[id];
     const adapter = adapters.find((item) => item.id === adapterId);
     if (!adapter) return { ok: false, error: `模块 ${id} 的适配器未加载（${adapterId ?? '无'}）` };
     const result = await pipeline.syncAdapter(adapter, { reason: 'preview', preview: true });
     const nowMs = Number(clock.now());
     const tz = config.digest.timezone;
+    if (id === 'githubDiscover') {
+      const items = Array.isArray(result.items) ? result.items : [];
+      const text = result.meta?.unconfigured
+        ? '尚未配置兴趣主题、语言或关键词，请先填写至少一项。'
+        : (items.length ? githubDiscoverMessage(items, module) : 'GitHub 兴趣发现预览：当前条件下暂无匹配项目。');
+      return { ok: true, adapter: adapter.id, text, count: items.length, ...result };
+    }
     if (id === 'calendarMorning') {
       const built = buildCalendarMorning({ items: result.items, module, nowMs, timeZone: tz });
       return { ok: true, adapter: adapter.id, text: built.text, count: built.count, ...result };

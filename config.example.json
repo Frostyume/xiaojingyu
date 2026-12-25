@@ -384,10 +384,10 @@
       }
     },
     "lifeButler": {
-      "enabled": false,
+      "enabled": true,
       "notify": {
         "coalesceMs": 600000,
-        "maxPerHour": 6
+        "maxPerHour": 4
       },
       "promptSection": {
         "enabled": false
@@ -405,7 +405,7 @@
       },
       "modules": {
         "paper": {
-          "enabled": false,
+          "enabled": true,
           "topics": [
             "cs.AI",
             "cs.CL",
@@ -421,8 +421,19 @@
           "source": "openalex",
           "windowDays": 7
         },
+        "mailDigest": {
+          "enabled": true,
+          "frequency": "daily",
+          "time": "09:15",
+          "weekday": 1,
+          "intervalDays": 1,
+          "maxPerAccount": 8,
+          "importantOnly": false,
+          "keywords": [],
+          "accounts": []
+        },
         "github": {
-          "enabled": false,
+          "enabled": true,
           "repos": [],
           "metrics": {
             "stars": true,
@@ -432,10 +443,30 @@
             "releases": true
           },
           "frequency": "daily",
-          "time": "09:00",
+          "time": "09:30",
           "weekday": 1,
           "intervalDays": 1,
           "notifyNoChanges": false
+        },
+        "githubDiscover": {
+          "enabled": true,
+          "topics": [
+            "ai-agent",
+            "llm",
+            "developer-tools"
+          ],
+          "languages": [
+            "TypeScript",
+            "Python"
+          ],
+          "keywords": [],
+          "minStars": 200,
+          "windowDays": 14,
+          "count": 4,
+          "frequency": "daily",
+          "time": "10:00",
+          "weekday": 1,
+          "intervalDays": 1
         },
         "calendarMorning": {
           "enabled": false,

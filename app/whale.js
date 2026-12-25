@@ -182,6 +182,8 @@ import {
 import { handleLiveRequest } from '../console/live.js';
 import { handleMobileRequest } from '../console/mobile.js';
 import { createStandaloneAppHandler } from '../console/standalone-app.js';
+import { readMailImapAccounts } from '../console/standalone-secrets.js';
+import { fetchImapUnread } from '../console/imap-reader.js';
 import { createServicesRouteHandler } from '../console/routes-services.js';
 import { createPersonalRouteHandler } from '../console/routes-personal.js';
 import { createMemoryRouteHandler } from '../console/routes-memory.js';
@@ -5280,13 +5282,17 @@ async function main() {
           ? { line: `${lifeButlerInstance.adapters?.length ?? 0} 个适配器已加载 · 调度运行中 · ${lifeNoticeStatus()}`, tone: 'ok' }
           : { line: '已开启，等待初始化', tone: 'muted' };
       }
-      if (['paper', 'github', 'calendar', 'rss', 'weekly'].includes(id)) {
+      if (['paper', 'mailDigest', 'github', 'githubDiscover', 'calendar', 'rss', 'weekly'].includes(id)) {
         if (!lifeWant()) return { line: '生活管家总闸关闭', tone: 'muted' };
         const moduleId = id === 'calendar' ? 'calendarMorning' : id === 'rss' ? 'rssDigest' : id === 'weekly' ? 'weeklyReview' : id;
         const status = lifeButlerInstance?.moduleStatus?.()?.[moduleId];
         if (!status?.enabled) return { line: '子开关未开启', tone: 'muted' };
+        if (id === 'mailDigest') {
+          const accounts = readMailImapAccounts(STATE_DIR);
+          if (!accounts.length) return { line: '尚未绑定 IMAP 邮箱，绑定后自动巡检', tone: 'muted' };
+        }
         if (status.lastError) return { line: '上次同步失败，稍后自动重试', tone: 'warn', attention: true };
-        const bits = [status.lastSuccess ? `上次成功 ${fmt(status.lastSuccess)}` : '还没有成功同步'];
+        const bits = [status.lastSuccess ? `上次成功 ${fmt(status.lastSuccess)}` : '等待下次运行'];
         if (status.nextRun) bits.push(`下次 ${fmt(status.nextRun)}`);
         if (status.itemsLast != null) bits.push(`上次 ${Number(status.itemsLast)} 条`);
         return { line: bits.join(' · '), tone: status.lastSuccess ? 'ok' : 'muted' };
@@ -10129,7 +10135,7 @@ async function main() {
           }
           if (action === 'preview') {
             const moduleId = String(body.module ?? 'paper');
-            if (!['paper', 'github', 'calendarMorning', 'rssDigest', 'weeklyReview'].includes(moduleId)) {
+            if (!['paper', 'mailDigest', 'github', 'githubDiscover', 'calendarMorning', 'rssDigest', 'weeklyReview'].includes(moduleId)) {
               sendJson({ ok: false, error: `未知模块：${moduleId}` }, 400);
               return;
             }
@@ -10148,6 +10154,10 @@ async function main() {
                   tldr: detail.tldr ?? '',
                   tldrSource: detail.tldrSource ?? '',
                   repo: detail.repo ?? '',
+                  stars: detail.stars ?? null,
+                  forks: detail.forks ?? null,
+                  language: detail.language ?? '',
+                  topics: Array.isArray(detail.topics) ? detail.topics : [],
                   number: detail.number ?? null,
                   author: detail.author ?? '',
                   state: detail.state ?? '',
@@ -11235,6 +11245,10 @@ async function main() {
               const toData = (buf) => (Buffer.isBuffer(buf) && buf.length ? `data:image/png;base64,${buf.toString('base64')}` : '');
               const imageDataUrls = (Array.isArray(images) ? images : []).filter(Buffer.isBuffer).slice(0, 3).map(toData);
               sendJson({ ok: result?.status === 'dryRun', result: { ...rest, imageDataUrls, cardDataUrl: toData(card) } });
+              return;
+            }
+            if (action === 'list') {
+              sendJson({ ok: true, status: innerLife.getShareModulesStatus?.() || null });
               return;
             }
             if (action === 'detail') {
@@ -20579,7 +20593,8 @@ async function main() {
       adapters: lifeAdapterConfig(),
       modules: {
         ...(base.modules || {}),
-        github: { ...(base.modules?.github || {}), token }
+        github: { ...(base.modules?.github || {}), token },
+        githubDiscover: { ...(base.modules?.githubDiscover || {}), token }
       }
     };
     if (forceEnabled) config.enabled = true;
@@ -20610,7 +20625,7 @@ async function main() {
     if (kind === 'life-brief-morning' || kind === 'life-brief-evening') {
       return life.digest?.enabled === true;
     }
-    const moduleId = /^life-push-(paper|github|calendarMorning|rssDigest|weeklyReview)$/.exec(kind)?.[1];
+    const moduleId = /^life-push-(paper|mailDigest|github|githubDiscover|calendarMorning|rssDigest|weeklyReview)$/.exec(kind)?.[1];
     return Boolean(moduleId && life.modules?.[moduleId]?.enabled === true);
   }
 
@@ -20662,7 +20677,59 @@ async function main() {
         }
         return { ok: ok === true, state: ok === true ? 'sent' : receipt.state };
       },
-      http: { fetch: async () => { throw new Error('生活管家只允许通过适配器 guard 抓取'); } }
+      http: { fetch: async () => { throw new Error('生活管家只允许通过适配器 guard 抓取'); } },
+      mailDigest: async ({ aliases = [], maxPerAccount = 8 } = {}) => {
+        const all = readMailImapAccounts(STATE_DIR);
+        const allowSet = new Set(
+          (Array.isArray(aliases) ? aliases : [])
+            .map((a) => String(a ?? '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const targets = allowSet.size
+          ? all.filter((acc) => allowSet.has(String(acc.alias ?? '').trim().toLowerCase()))
+          : all;
+        if (!targets.length) {
+          return { configured: false, accounts: [] };
+        }
+        const cap = Math.max(1, Math.min(20, Number(maxPerAccount) || 8));
+        const accounts = [];
+        for (const acc of targets) {
+          const { authCode: _omit, ...safeMeta } = acc;
+          try {
+            const res = await fetchImapUnread(acc, { timeoutMs: 12000 });
+            if (res && res.ok !== false) {
+              const items = Array.isArray(res.items) ? res.items.slice(0, cap) : [];
+              accounts.push({
+                alias: safeMeta.alias,
+                ok: true,
+                error: null,
+                items,
+                totalUnread: Number(res.totalUnread) || items.length,
+                more: Boolean(res.more) || (Array.isArray(res.items) && res.items.length > cap)
+              });
+            } else {
+              accounts.push({
+                alias: safeMeta.alias,
+                ok: false,
+                error: String(res?.error || '读取未读邮件失败'),
+                items: [],
+                totalUnread: 0,
+                more: false
+              });
+            }
+          } catch (error) {
+            accounts.push({
+              alias: safeMeta.alias,
+              ok: false,
+              error: String(error?.message || '读取未读邮件异常'),
+              items: [],
+              totalUnread: 0,
+              more: false
+            });
+          }
+        }
+        return { configured: true, accounts };
+      }
     });
     return port;
   }
@@ -20759,11 +20826,14 @@ async function main() {
     const modules = base.modules || {};
     const digest = base.digest || {};
     const paper = modules.paper || {};
+    const mailDigest = modules.mailDigest || {};
     const github = modules.github || {};
+    const githubDiscover = modules.githubDiscover || {};
     const calendar = modules.calendarMorning || {};
     const rss = modules.rssDigest || {};
     const weekly = modules.weeklyReview || {};
     const moduleState = lifeButlerInstance?.moduleStatus?.() || {};
+    const boundMailAccounts = readMailImapAccounts(STATE_DIR);
     const activeReminders = Array.isArray(reminderStore.reminders)
       ? reminderStore.reminders.filter((item) => item.status === 'pending').length
       : 0;
@@ -20793,6 +20863,18 @@ async function main() {
         source: paper.source || 'openalex',
         windowDays: paper.windowDays ?? 7
       },
+      mailDigest: {
+        enabled: mailDigest.enabled === true,
+        frequency: mailDigest.frequency || 'daily',
+        time: mailDigest.time || '09:15',
+        weekday: mailDigest.weekday ?? 1,
+        intervalDays: mailDigest.intervalDays ?? 1,
+        maxPerAccount: mailDigest.maxPerAccount ?? 8,
+        importantOnly: mailDigest.importantOnly === true,
+        keywords: Array.isArray(mailDigest.keywords) ? [...mailDigest.keywords] : [],
+        accounts: Array.isArray(mailDigest.accounts) ? [...mailDigest.accounts] : [],
+        configuredCount: boundMailAccounts.length
+      },
       github: {
         enabled: github.enabled === true,
         repos: Array.isArray(github.repos) ? [...github.repos] : [],
@@ -20804,10 +20886,23 @@ async function main() {
           releases: github.metrics?.releases !== false
         },
         frequency: github.frequency || 'daily',
-        time: github.time || '09:00',
+        time: github.time || '09:30',
         weekday: github.weekday ?? 1,
         intervalDays: github.intervalDays ?? 1,
         notifyNoChanges: github.notifyNoChanges === true
+      },
+      githubDiscover: {
+        enabled: githubDiscover.enabled === true,
+        topics: Array.isArray(githubDiscover.topics) ? [...githubDiscover.topics] : [],
+        languages: Array.isArray(githubDiscover.languages) ? [...githubDiscover.languages] : [],
+        keywords: Array.isArray(githubDiscover.keywords) ? [...githubDiscover.keywords] : [],
+        minStars: githubDiscover.minStars ?? 200,
+        windowDays: githubDiscover.windowDays ?? 14,
+        count: githubDiscover.count ?? 4,
+        frequency: githubDiscover.frequency || 'daily',
+        time: githubDiscover.time || '10:00',
+        weekday: githubDiscover.weekday ?? 1,
+        intervalDays: githubDiscover.intervalDays ?? 1
       },
       githubToken: lifeGithubTokenInfo(),
       calendarMorning: {
@@ -20853,7 +20948,9 @@ async function main() {
       },
       status: {
         paper: lifeStripStatus(moduleState.paper),
+        mailDigest: lifeStripStatus(moduleState.mailDigest),
         github: lifeStripStatus(moduleState.github),
+        githubDiscover: lifeStripStatus(moduleState.githubDiscover),
         calendarMorning: lifeStripStatus(moduleState.calendarMorning),
         rssDigest: lifeStripStatus(moduleState.rssDigest),
         weeklyReview: lifeStripStatus(moduleState.weeklyReview)
@@ -20873,6 +20970,15 @@ async function main() {
     'simulation.lifeButler.modules.paper.count': { type: 'int', min: 1, max: 20 },
     'simulation.lifeButler.modules.paper.source': { type: 'enum', values: ['openalex', 'arxiv'] },
     'simulation.lifeButler.modules.paper.windowDays': { type: 'int', min: 1, max: 30 },
+    'simulation.lifeButler.modules.mailDigest.enabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.mailDigest.frequency': { type: 'enum', values: ['daily', 'weekly', 'interval'] },
+    'simulation.lifeButler.modules.mailDigest.time': { type: 'time' },
+    'simulation.lifeButler.modules.mailDigest.weekday': { type: 'int', min: 1, max: 7 },
+    'simulation.lifeButler.modules.mailDigest.intervalDays': { type: 'int', min: 1, max: 30 },
+    'simulation.lifeButler.modules.mailDigest.maxPerAccount': { type: 'int', min: 1, max: 20 },
+    'simulation.lifeButler.modules.mailDigest.importantOnly': { type: 'boolean' },
+    'simulation.lifeButler.modules.mailDigest.keywords': { type: 'string-list', minItems: 0, maxItems: 16, maxChars: 60 },
+    'simulation.lifeButler.modules.mailDigest.accounts': { type: 'string-list', minItems: 0, maxItems: 12, maxChars: 24 },
     'simulation.lifeButler.modules.github.enabled': { type: 'boolean' },
     'simulation.lifeButler.modules.github.repos': { type: 'repo-list', maxItems: 20 },
     'simulation.lifeButler.modules.github.metrics.stars': { type: 'boolean' },
@@ -20885,6 +20991,17 @@ async function main() {
     'simulation.lifeButler.modules.github.weekday': { type: 'int', min: 1, max: 7 },
     'simulation.lifeButler.modules.github.intervalDays': { type: 'int', min: 1, max: 30 },
     'simulation.lifeButler.modules.github.notifyNoChanges': { type: 'boolean' },
+    'simulation.lifeButler.modules.githubDiscover.enabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.githubDiscover.topics': { type: 'string-list', minItems: 0, maxItems: 10, maxChars: 40 },
+    'simulation.lifeButler.modules.githubDiscover.languages': { type: 'string-list', minItems: 0, maxItems: 8, maxChars: 30 },
+    'simulation.lifeButler.modules.githubDiscover.keywords': { type: 'string-list', minItems: 0, maxItems: 10, maxChars: 60 },
+    'simulation.lifeButler.modules.githubDiscover.minStars': { type: 'int', min: 0, max: 100000 },
+    'simulation.lifeButler.modules.githubDiscover.windowDays': { type: 'int', min: 1, max: 90 },
+    'simulation.lifeButler.modules.githubDiscover.count': { type: 'int', min: 1, max: 15 },
+    'simulation.lifeButler.modules.githubDiscover.frequency': { type: 'enum', values: ['daily', 'weekly', 'interval'] },
+    'simulation.lifeButler.modules.githubDiscover.time': { type: 'time' },
+    'simulation.lifeButler.modules.githubDiscover.weekday': { type: 'int', min: 1, max: 7 },
+    'simulation.lifeButler.modules.githubDiscover.intervalDays': { type: 'int', min: 1, max: 30 },
     'simulation.lifeButler.modules.calendarMorning.enabled': { type: 'boolean' },
     'simulation.lifeButler.modules.calendarMorning.time': { type: 'time' },
     'simulation.lifeButler.modules.calendarMorning.weekdaysOnly': { type: 'boolean' },

@@ -162,6 +162,7 @@ const lifeFixtures = {
   arxiv: ['feed.xml'],
   'calendar-ics': ['basic.ics', 'malformed.ics'],
   github: ['issues.json', 'notifications.json', 'pulls.json', 'releases.json', 'repo.json'],
+  'github-discover': ['search.json'],
   paper: ['arxiv.xml', 'openalex.json'],
   rss: ['feed.xml', 'malformed.xml'],
 };

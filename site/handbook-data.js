@@ -13,8 +13,8 @@ window.WHALE_HB_DATA = {
       "en": "Center Views"
     },
     {
-      "num": "48",
-      "zh": "独立开关卡",
+      "num": "50",
+      "zh": "全配置开关卡",
       "en": "Feature Cards"
     },
     {
@@ -272,8 +272,8 @@ window.WHALE_HB_DATA = {
       "icon": "grid",
       "zh": "运行中心 / 13 视图",
       "en": "Control Center (13)",
-      "descZh": "13 个控制台视图、9 大板块 48 张开关卡与内嵌治理面板。",
-      "descEn": "13 console views, 9 boards / 48 feature cards, and embedded governance panel."
+      "descZh": "13 个控制台视图、9 大板块 50 张全配置开关卡与内嵌治理面板。",
+      "descEn": "13 console views, 9 boards / 50 configurable feature cards, and embedded governance panel."
     },
     {
       "id": "ops",
@@ -317,8 +317,8 @@ window.WHALE_HB_DATA = {
     },
     {
       "icon": "grid",
-      "zh": "控制台与 48 张开关",
-      "en": "Console & 48 switches",
+      "zh": "控制台与 50 张全配置开关",
+      "en": "Console & 50 configurable switches",
       "ids": [
         "cx-overview",
         "cx-features",
@@ -590,8 +590,8 @@ window.WHALE_HB_DATA = {
       "src": "./assets/screenshots/console-features.png",
       "zh": "本地控制台 · 功能控制",
       "en": "Console · Features",
-      "descZh": "9 大板块共 48 张独立开关卡",
-      "descEn": "9 boards with 48 independent switches"
+      "descZh": "9 大板块共 50 张全配置独立开关卡（零裸开关）",
+      "descEn": "9 boards with 50 fully configurable switches (zero bare toggles)"
     },
     {
       "kind": "shot",
@@ -4767,9 +4767,9 @@ window.WHALE_HB_DATA = {
       "opts": [
         [
           "板块 / 卡片规模",
-          "9 大板块 · 48 张卡",
-          "由 `runtime/control/feature-control.js` 唯一事实源驱动",
-          "9 boards · 48 cards",
+          "9 大板块 · 50 张全配置卡",
+          "由 `runtime/control/feature-control.js` 唯一事实源驱动（零裸开关）",
+          "9 boards · 50 configurable cards",
           "Driven by single source `feature-control.js`"
         ],
         [
@@ -4796,7 +4796,7 @@ window.WHALE_HB_DATA = {
       ],
       "stepsZh": [
         "在运行中心切到「功能控制」，页面并行加载 `/api/features/control`、`/api/features` 与 `/api/features/life-panel`（若已配置主人私聊，还会顺带拉取定时提醒列表）。",
-        "使用顶部筛选工具栏：在搜索框输入关键词（如「贴纸」「说说」「论文」），或在下拉框切换「全部状态 / 已开启 / 已关闭 / 需要处理」，顶部实时更新「已开启 X/48 · 显示 Y/48」。",
+        "使用顶部筛选工具栏：在搜索框输入关键词（如「贴纸」「说说」「论文」「邮箱巡检」「兴趣发现」），或在下拉框切换「全部状态 / 已开启 / 已关闭 / 需要处理」，顶部实时更新「已开启 X/50 · 显示 Y/50」。",
         "先留意工具栏下方的黄色告警框：如果某张卡已打开但硬依赖未就绪、软依赖未填或需要重启桥接，会在这里逐条点名提示。",
         "点击卡片主开关立即生效（关闭不会删除已有参数）；需要调频率、概率、时段或目标群时，再展开卡片内的「高级设置」折叠区或下方「生活管家」面板的只读预览按钮（论文/GitHub/日历晨报/RSS/每周回顾）。"
       ],

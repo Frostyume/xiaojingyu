@@ -12,6 +12,15 @@
 
 ### 新增与重磅升级
 
+- **4 项默认开启的温和主动助手（未配凭据/目标时静默降级）**：
+  - **每日邮箱巡检（`lifeButler.modules.mailDigest`，默认 `09:15`）**：复用零依赖只读 IMAPS 客户端（`console/imap-reader.js`）与 `0600` 隔离邮箱凭据库（`state/mail-imap-accounts.json`），仅拉取未读邮件头并按 `alias:uid` 去重（30 天 / 500 键游标）；内置 `isSensitiveMailHeader` 硬过滤验证码 / OTP / 登录码 / 口令 / 密码 / 2FA（含 NFKC 与零宽字符混淆），严禁原文进入推送与日志；未绑定邮箱时静默跳过。
+  - **论文推送（`lifeButler.modules.paper`，默认 `09:00`）**：默认开启 OpenAlex / arXiv，近 7 天、每次 5 篇，附中文速读。
+  - **GitHub 仓库监控（`lifeButler.modules.github`，默认 `09:30`）**：默认开启，首次只建基线不刷屏、`notifyNoChanges: false`、`repos: []` 时安全跳过。
+  - **原生 GitHub 兴趣发现（`lifeButler.modules.githubDiscover`，默认 `10:00`）**：新增 `services/social/life/adapters/github-discover/` 原生只读适配器，支持 `topics` / `languages` / `keywords` / `minStars`（默认 `200`）/ `windowDays`（默认 `14`）/ `count`（默认 `4`），`created:>=` 结果不足时自动回退一次 `pushed:>=`，token 仅放请求头，90 天去重推荐。
+- **全功能独立详细配置界面（9 大板块 / 50 张开关卡，0 裸开关）**：
+  - `runtime/control/feature-control.js` 与同源 `client.js` 为全部 50 张功能卡补齐可编辑 `advanced` 参数或专用 `customPanel`（含 `string-list` 与类型化 `select` 支持），覆盖 `mailDigest`、`githubDiscover`、写专用 HTTPS `.ics` 订阅地址、`shareModuleItem`、`ownerFeature` 与认知/安全/控制台信息面板；`应用中心` 顶部置顶 4 项主动助手卡片并提供「全部功能详细配置」直达入口。
+  - 高风险外发与隐私敏感默认保持关闭（16 项 `features.*`、`pixelSticker`、`sceneSticker`、`consoleLanAccess`、`allow.groups: []`）。
+- **UX-4 体验升级**：`本轮联网` 默认开启并跨轮保持；升级「对话历史」弹窗（图标头部、计数徽章、搜索筛选与加密归档区，320px 零横向溢出）；11 项侧栏按频率/重要性重排并加分组线；直连「邮件中心」（预设顺序 `QQ 邮箱` 置顶，测试通过才保存，本地草稿库）与「应用中心」（8 张应用卡 + 3 张快捷集成卡）。
 - **双外观模式（`标准模式（DeepSeek 深海星图）` / `简约模式（清爽纸面）`）**：
   - `标准模式`：内联 Canvas 深海星尘与网格、鲸鱼座星图、月牙声呐，海图 / 星盘 SVG（72 刻度、十二宫、双动画轨道、七相月弧），鲸尾挂饰 / 棱镜球 / 海灯 / 光斑 / 流星，右下角英雄鲸鱼 + 星盘光环，阅读纱幕与双线金框，以及磨砂玻璃卡片；全部内联渲染，零外部 CDN / 字体 / 图片请求。
   - `简约模式`：保留原版轻量留白纸面布局，隐藏星图舞台、零 canvas 重绘与零动画。

@@ -21,6 +21,7 @@
  * @property {object} [memory]            remember/search/forget（P0 未使用）
  * @property {Function} [approval]        (req) => Promise<{approved:boolean, code?:string}>（P0 未使用）
  * @property {object} [reminders]         add/list/cancel（P0 未使用）
+ * @property {({aliases?:string[], maxPerAccount?:number, preview?:boolean}) => Promise<{accounts:Array}>} [mailDigest] 邮箱巡检（仅拉取未读邮件头，不拉正文）
  * @property {(section: object) => void} [prompt] 注册按需小节（P0 未使用）
  * @property {(event: object) => void} [emit]     事件总线（可选）
  */

@@ -228,7 +228,7 @@ test('features: alerts, filters, dangerous-off confirm, advanced string options 
 
   // Advanced select string options & reset confirm wording
   const reopenedMaster = page.locator('.wh-module').filter({ has: page.locator('.wh-module-head strong', { hasText: '聊天总闸' }) });
-  await reopenedMaster.locator('summary', { hasText: '高级设置' }).click();
+  await reopenedMaster.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   assert.deepEqual(await reopenedMaster.getByLabel('回复模式').locator('option').allInnerTexts(), ['auto', 'manual']);
   await reopenedMaster.getByRole('button', { name: '保存高级设置' }).click();
   await ui.waitForCall(c => c.path === '/api/features/advanced');
@@ -241,7 +241,7 @@ test('features: alerts, filters, dangerous-off confirm, advanced string options 
 
   // Insight customPanel link button
   const qzoneCard = page.locator('.wh-module', { hasText: '空间说说' });
-  await qzoneCard.locator('summary', { hasText: '高级设置' }).click();
+  await qzoneCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   await qzoneCard.getByRole('button', { name: '前往「群聊洞察」管理 →' }).click();
   await page.waitForFunction(() => /^群聊洞察 · /.test(document.querySelector('.wh-center .wh-live-status').textContent));
   assert.deepEqual(ui.errors, []);
@@ -333,7 +333,7 @@ test('features: life-butler customPanels (paper, github token, calendar, rss, di
 
   // Paper validation + save + preview
   const paperCard = page.locator('.wh-module', { hasText: '论文推送' });
-  await paperCard.locator('summary', { hasText: '高级设置' }).click();
+  await paperCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   await paperCard.getByLabel('主题（每行一个，也可用逗号分隔）').fill('');
   await paperCard.getByRole('button', { name: '保存论文设置' }).click();
   await paperCard.getByText('至少填写一个主题（例如 cs.AI）').waitFor();
@@ -349,7 +349,7 @@ test('features: life-butler customPanels (paper, github token, calendar, rss, di
 
   // GitHub token validation (empty save must NOT post!) + save + clear
   const ghCard = page.locator('.wh-module', { hasText: 'GitHub 监控' });
-  await ghCard.locator('summary', { hasText: '高级设置' }).click();
+  await ghCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   assert.match(await ghCard.innerText(), /未配置 token：匿名接口每小时 60 次，仓库多时容易触发限流。/);
   assert.match(await ghCard.innerText(), /失败退避中/);
   await ghCard.getByRole('button', { name: '保存 token' }).click();
@@ -368,21 +368,21 @@ test('features: life-butler customPanels (paper, github token, calendar, rss, di
 
   // Calendar validation
   const calCard = page.locator('.wh-module', { hasText: '日历晨报' });
-  await calCard.locator('summary', { hasText: '高级设置' }).click();
+  await calCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   await calCard.getByLabel('查看范围（天）').fill('9');
   await calCard.getByRole('button', { name: '保存晨报设置' }).click();
   await calCard.getByText('查看范围必须是 1–7 天').waitFor();
 
   // RSS validation
   const rssCard = page.locator('.wh-module', { hasText: 'RSS 摘要' });
-  await rssCard.locator('summary', { hasText: '高级设置' }).click();
+  await rssCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   await rssCard.getByLabel('订阅源（每行一个，名称|地址）').fill('bad|ftp://example.com');
   await rssCard.getByRole('button', { name: '保存订阅设置' }).click();
   await rssCard.getByText(/订阅源必须是 http\(s\) 地址/).waitFor();
 
   // Reminder panel: list, add validation, add, cancel confirm
   const remCard = page.locator('.wh-module', { hasText: '定时提醒' });
-  await remCard.locator('summary', { hasText: '高级设置' }).click();
+  await remCard.locator('summary', { hasText: /详细配置|高级设置/ }).click();
   assert.match(await remCard.innerText(), /待触发 1\/20 · 今日已建 1\/10 · 补发窗口 2 小时/);
   assert.match(await remCard.innerText(), /夜间免打扰：23:30–08:00（到点顺延，不丢弃）/);
   assert.match(await remCard.innerText(), /#1 今天 18:30 · 续费服务器/);

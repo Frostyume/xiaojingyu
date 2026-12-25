@@ -58,6 +58,8 @@ import * as consoleMobile from '../console/mobile.js';
 import * as consoleRoutesPersonal from '../console/routes-personal.js';
 import * as consoleRoutesMemory from '../console/routes-memory.js';
 import * as consoleRoutesGovernance from '../console/routes-governance.js';
+import * as consoleStandaloneSecrets from '../console/standalone-secrets.js';
+import * as consoleImapReader from '../console/imap-reader.js';
 import * as coreActionEnvelope from '../runtime/kernel/action-envelope.js';
 import * as coreLogger from '../runtime/kernel/logger.js';
 import * as coreHealth from '../runtime/kernel/health.js';
@@ -343,7 +345,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // 离线桥接默认不唤醒任何代理，专门的路由测试可显式注入记录桩。
     requestWake: () => null,
     wakeControllerViaCli: () => ({ ok: false, skipped: true, reason: 'offline-fixture' }),
-    ...consoleAuth, ...consolePolicy, ...consoleLive, ...consoleMobile, ...consoleRoutesPersonal, ...consoleRoutesMemory, ...consoleRoutesGovernance, ...coreActionEnvelope,
+    ...consoleAuth, ...consolePolicy, ...consoleLive, ...consoleMobile, ...consoleRoutesPersonal, ...consoleRoutesMemory, ...consoleRoutesGovernance, ...consoleStandaloneSecrets, ...consoleImapReader, ...coreActionEnvelope,
     coreAtomicWriteJson: coreStateFile.atomicWriteJson,
     coreAtomicWriteText: coreStateFile.atomicWriteText,
     coreReadJsonSafe: coreStateFile.readJsonSafe,

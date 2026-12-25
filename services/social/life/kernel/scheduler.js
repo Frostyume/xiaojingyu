@@ -22,6 +22,7 @@ import {
   LIFE_MODULE_IDS, LIFE_MODULE_ADAPTERS, moduleEnabled, moduleIdForAdapter
 } from '../config.js';
 import { buildCalendarMorning, buildRssDigest, buildWeeklyReview } from './modules.js';
+import { filterAndDedupMailDigest } from './mail-digest.js';
 
 const SYNC_TYPE = 'life.sync';
 const BRIEF_TYPE = 'life.brief';
@@ -35,8 +36,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const MAX_PUSH_CHARS = 3600;
 const MAX_PUSH_ATTEMPTS = 3;
-// Collect low-priority summaries only. Calendar, weekly review and timed digests keep their deadlines.
-const WINDOW_MODULES = new Set(['paper', 'github', 'rssDigest']);
+// Collect low-priority summaries only. Calendar, mail digest, weekly review and timed digests keep their deadlines.
+const WINDOW_MODULES = new Set(['paper', 'github', 'githubDiscover', 'rssDigest']);
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -147,6 +148,26 @@ function githubMessage(meta, module, items) {
   } else {
     lines.push('本轮无新变化');
   }
+  return clipMessage(lines.join('\n'));
+}
+
+export function githubDiscoverMessage(items = [], module = {}) {
+  const maxCount = Math.max(1, Math.min(10, Number(module?.count) || 4));
+  const list = (Array.isArray(items) ? items : []).slice(0, maxCount);
+  const lines = [`GitHub 兴趣发现 · 本期推荐 ${list.length} 个项目`];
+  list.forEach((item, index) => {
+    const meta = (item?.payload && typeof item.payload === 'object')
+      ? item.payload
+      : (item?.meta && typeof item.meta === 'object' ? item.meta : {});
+    const repo = String(meta.repo || item?.title || '').trim();
+    const bits = [];
+    if (Number.isFinite(Number(meta.stars))) bits.push(`★ ${formatNum(meta.stars)}`);
+    if (meta.language) bits.push(String(meta.language));
+    lines.push(`${index + 1}. ${repo}${bits.length ? ` · ${bits.join(' · ')}` : ''}`);
+    if (item?.summary) lines.push(`   ${String(item.summary).trim()}`);
+    const url = String(meta.url || meta.htmlUrl || '').trim();
+    if (url) lines.push(`   ${url}`);
+  });
   return clipMessage(lines.join('\n'));
 }
 
@@ -459,9 +480,16 @@ export function createScheduler({
     if (moduleId === 'github') {
       if (meta.baseline) return { baseline: true, count: 0, text: '' };
       const repos = Array.isArray(meta.repos) ? meta.repos : [];
+      const items = Array.isArray(summary?.items) ? summary.items : [];
+      if (!repos.length && !items.length) return { noChange: true, forceSkip: true, count: 0, text: '' };
       const changes = repos.reduce((sum, repo) => sum + repoChangeCount(repo, module.metrics), 0);
       if (!changes && module.notifyNoChanges !== true) return { noChange: true, count: 0, text: '' };
-      return { count: changes, text: githubMessage(meta, module, summary.items || []), data: meta };
+      return { count: changes, text: githubMessage(meta, module, items), data: meta };
+    }
+    if (moduleId === 'githubDiscover') {
+      const items = Array.isArray(summary?.items) ? summary.items : [];
+      if (meta.unconfigured || !items.length) return { noChange: true, forceSkip: true, count: 0, text: '' };
+      return { count: items.length, text: githubDiscoverMessage(items, module), data: null };
     }
     if (moduleId === 'paper') {
       const items = Array.isArray(summary?.items) ? summary.items : [];
@@ -592,9 +620,62 @@ export function createScheduler({
     return { delivered: outcome.delivered, deliveryState: outcome.deliveryState, attempts, count: payload.count || 0 };
   }
 
-  /** 无适配器的模块（每周回顾）：只读本地库，构建文本后走同一套投递。 */
+  /** 无适配器的模块（邮箱巡检 / 每周回顾）：走本地逻辑或端口，构建文本后走同一套投递。 */
   async function runLocalPush(moduleId, reason = 'schedule', noticeId, recipient) {
     if (!moduleReady(moduleId)) return { skipped: 'disabled' };
+    if (moduleId === 'mailDigest') {
+      if (typeof port.mailDigest !== 'function') return { skipped: 'unconfigured', delivered: false };
+      const module = moduleSchedule('mailDigest');
+      const started = now();
+      const cursor = health.snapshot('mailDigest').cursor ?? null;
+      let fetched;
+      try {
+        fetched = await port.mailDigest({
+          aliases: module.accounts,
+          maxPerAccount: module.maxPerAccount,
+          preview: false
+        });
+      } catch (error) {
+        health.recordFailure('mailDigest', error);
+        scheduleModule('mailDigest', now());
+        return { error: '邮箱巡检拉取失败', delivered: false };
+      }
+      const latencyMs = Math.max(0, now() - started);
+      const result = filterAndDedupMailDigest({
+        accountsResult: fetched?.accounts ?? [],
+        cursor,
+        module,
+        nowMs: now(),
+        timeZone: tz,
+        preview: false
+      });
+      health.recordSuccess('mailDigest', { latencyMs, items: result.count, cursor: result.nextCursor });
+      scheduleModule('mailDigest', now());
+      if (audit) {
+        audit.record({
+          actor: 'scheduler',
+          action: 'push.local',
+          decision: result.unconfigured || result.noChange ? 'suppressed' : 'generated',
+          result: { module: 'mailDigest', reason, count: result.count, filteredSensitive: result.filteredSensitive }
+        });
+      }
+      if (result.unconfigured || result.noChange) {
+        return {
+          skipped: result.unconfigured ? 'unconfigured' : 'noChange',
+          delivered: false,
+          count: 0,
+          filteredSensitive: result.filteredSensitive
+        };
+      }
+      const delivery = await deliverStoredPush({
+        module: 'mailDigest',
+        text: result.text,
+        count: result.count,
+        noticeId,
+        recipient
+      });
+      return { ...delivery, text: result.text, count: result.count, filteredSensitive: result.filteredSensitive };
+    }
     const module = moduleSchedule(moduleId);
     const since = now() - 7 * DAY;
     const sections = module.sections && typeof module.sections === 'object' ? module.sections : {};
@@ -706,7 +787,7 @@ export function createScheduler({
       request.publish();
       return { baseline: true, sent: false, inserted: summary.inserted, updated: summary.updated };
     }
-    if (built.noChange && moduleSchedule(moduleId).notifyNoChanges !== true) {
+    if (built.noChange && (built.forceSkip || !built.text || moduleSchedule(moduleId).notifyNoChanges !== true)) {
       health.recordSuccess(adapterId, { latencyMs: summary.latencyMs, items, cursor: summary.cursor });
       scheduleNext(adapterId, now());
       request.publish();

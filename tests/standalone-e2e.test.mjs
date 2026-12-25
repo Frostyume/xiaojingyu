@@ -1723,14 +1723,14 @@ test('14. 对话历史弹窗升级（320px 零横向溢出）与直连邮件中�
   await mailPanel.locator('.wh-direct-drafts').getByRole('button', { name: '删除' }).first().click();
   await mailPanel.locator('.wh-direct-drafts').getByText('暂无草稿').waitFor({ state: 'visible' });
 
-  // 3) 直连应用中心：总闸 + 6 张应用卡 + 懒加载配置与预览 + 开关切换
+  // 3) 直连应用中心：总闸 + 8 张应用卡 + 懒加载配置与预览 + 开关切换
   await openSection(page, '应用中心');
   const appsPanel = page.locator('.wh-direct-apps');
   await appsPanel.waitFor({ state: 'visible' });
-  await page.waitForFunction(() => document.querySelectorAll('.wh-direct-apps .wh-direct-app-card').length === 6);
+  await page.waitForFunction(() => document.querySelectorAll('.wh-direct-apps .wh-direct-app-card').length === 8);
   const appCards = appsPanel.locator('.wh-direct-app-card');
-  assert.equal(await appCards.count(), 6, '应用中心应渲染 6 张生活管家卡片');
-  assert.equal(await appsPanel.locator('.wh-direct-integration-card').count(), 2, '应渲染 2 张快捷集成卡片');
+  assert.equal(await appCards.count(), 8, '应用中心应渲染 8 张生活管家卡片');
+  assert.equal(await appsPanel.locator('.wh-direct-integration-card').count(), 3, '应渲染 3 张快捷集成卡片');
   await appsPanel.getByRole('button', { name: '开启总闸' }).click();
   await appsPanel.locator('.wh-direct-toolbar .wh-direct-badge', { hasText: '总闸已开' }).waitFor({ state: 'visible' });
   const firstFold = appCards.first().locator('.wh-direct-app-config');

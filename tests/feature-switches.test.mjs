@@ -228,14 +228,14 @@ const SAFETY_CARDS = ['blacklist'];
 const COGNITION_CARDS = ['memoryStrength', 'invalidation', 'contextTiers', 'sleepConsolidation', 'reunion', 'fishMemory', 'moodDrift'];
 // B2 社交板块：白饭感知与按需手册，默认关。
 const B2_CARDS = ['rice', 'playbooks'];
-// B3 生活管家：总闸 + 7 个子卡（提醒为既有能力，默认开）。
-const LIFE_CARDS = ['lifeButler', 'paper', 'github', 'calendar', 'rss', 'weekly', 'digest', 'reminder'];
+// B3 生活管家：总闸 + 9 个子卡（含每日邮箱巡检与 GitHub 兴趣发现；提醒为既有能力）。
+const LIFE_CARDS = ['lifeButler', 'mailDigest', 'githubDiscover', 'paper', 'github', 'calendar', 'rss', 'weekly', 'digest', 'reminder'];
 // Phase A：社会记忆/注意力/收件人/语域，默认关。
 const SOCIAL_MEMORY_CARDS = ['socialMemory', 'attention', 'addressing', 'register'];
 // 生活分享：配置键 simulation.lifeShare.*，默认关、发送前必须审批。
 const LIFE_SHARE_CARDS = ['lifeShare'];
 assert.deepEqual([...new Set(FEATURE_CARDS.map((card) => card.id))].sort(), [...EXPECTED, ...CHAT_CARDS, ...CONSOLE_CARDS, ...SAFETY_CARDS, ...COGNITION_CARDS, ...B2_CARDS, ...LIFE_CARDS, ...SOCIAL_MEMORY_CARDS, ...LIFE_SHARE_CARDS].sort());
-assert.equal(FEATURE_CARDS.length, 48);
+assert.equal(FEATURE_CARDS.length, 50);
 assert.equal(FEATURE_MODULES.length, EXPECTED.length);
 assert.deepEqual(FEATURE_BOARDS.map((board) => board.id), ['chat', 'shareEngine', 'social', 'outerWorld', 'life', 'cognition', 'ops', 'owner', 'console']);
 // 认知卡片的假开关防护：配置没写时必须判成关，切换时写回严格 true/false。
@@ -341,7 +341,7 @@ assert.equal(cardEnabled('qzone', {}), false);
 assert.equal(cardEnabled('qzone', { features: { qzone: true } }), true);
 assert.deepEqual(featureEnablePatch(cardFor('groupChat')), {});
 assert.equal(featureEnablePatch(cardFor('chatProactive'))['simulation.enabled'], true);
-assert.equal(cardDefaultKeys('groupChat').length, 0);
+assert.ok(cardDefaultKeys('groupChat').length > 0, '群聊剧场总闸已提供详细可调参数');
 assert.equal(advancedFieldsFor(cardFor('chatNightQuiet'), {}).find((field) => field.key === 'simulation.nightQuiet.start').value, '23:30');
 assert.equal(evaluateDependencies(cardFor('chatStickers'), { simulation: { enabled: false } }).find((item) => item.key === 'simulation.enabled').ok, false);
 assert.equal(evaluateDependencies(cardFor('chatStickers'), {}).find((item) => item.key === 'simulation.enabled').ok, true);

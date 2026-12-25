@@ -59,7 +59,17 @@ const CARD_LIST = [
     onEffect: '群消息按各自开关进入回复、主动冒泡和表情流程。',
     offEffect: '停止群聊自动行为；主人私聊和控制台操作不受影响。',
     dangerousOff: true,
-    dependencies: []
+    dependencies: [],
+    advanced: [
+      { key: 'simulation.autoReplyCheckMs', label: '回复检查间隔（秒）', type: 'number', min: 5, max: 300, scale: 1000, default: 30000 },
+      { key: 'simulation.wake.maxWakePerMinute', label: '每分钟唤醒上限', type: 'number', min: 1, max: 20, default: 1 },
+      { key: 'simulation.wake.maxWakePerHour', label: '每小时唤醒上限', type: 'number', min: 1, max: 120, default: 12 },
+      { key: 'simulation.send.maxSendPerHour', label: '每小时发送上限', type: 'number', min: 1, max: 600, default: 120 },
+      { key: 'simulation.send.maxMessageChars', label: '单条消息字数上限', type: 'number', min: 50, max: 2000, default: 500 },
+      { key: 'simulation.send.burstEnabled', label: '允许分条发送', type: 'boolean', default: true },
+      { key: 'simulation.send.burstMaxMessages', label: '单次最多分条数', type: 'number', min: 1, max: 20, default: 8 },
+      { key: 'simulation.context.wakeBudgetTokens', label: '唤醒上下文预算（tokens）', type: 'number', min: 1000, max: 20000, default: 10000 }
+    ]
   },
   {
     id: 'chatActivity',
@@ -112,7 +122,9 @@ const CARD_LIST = [
       dep('simulation.enabled', '群聊剧场总闸', { enableValue: true })
     ],
     advanced: [
-      { key: 'simulation.sticker.collect.enabled', label: '自动收集群里的新表情', type: 'boolean', default: true }
+      { key: 'simulation.sticker.collect.enabled', label: '自动收集群里的新表情', type: 'boolean', default: true },
+      { key: 'simulation.sticker.promptMaxStickers', label: '提示词最多列出表情数', type: 'number', min: 0, max: 40, default: 8 },
+      { key: 'simulation.sticker.collect.maxPerHour', label: '每小时最多收集表情数', type: 'number', min: 0, max: 100, default: 60 }
     ]
   },
   {
@@ -217,6 +229,14 @@ const CARD_LIST = [
       'simulation.shareModules.limits.crossModuleGapMs',
       'simulation.shareModules.limits.moduleMaxPerDay',
       'simulation.shareModules.limits.globalMaxPerDay'
+    ],
+    advanced: [
+      { key: 'simulation.shareModules.natural.enabled', label: '自然分条分享', type: 'boolean', default: true },
+      { key: 'simulation.shareModules.limits.perGroupPerDay', label: '每群每天最多条数', type: 'number', min: 1, max: 50, default: 8 },
+      { key: 'simulation.shareModules.limits.perGroupPerHour', label: '每群每小时最多条数', type: 'number', min: 1, max: 20, default: 3 },
+      { key: 'simulation.shareModules.limits.crossModuleGapMs', label: '跨模块最小间隔（分钟）', type: 'number', min: 1, max: 1440, scale: 60000, default: 900000 },
+      { key: 'simulation.shareModules.limits.moduleMaxPerDay', label: '单模块每天上限', type: 'number', min: 1, max: 20, default: 3 },
+      { key: 'simulation.shareModules.limits.globalMaxPerDay', label: '全局每天上限', type: 'number', min: 0, max: 30, default: 2 }
     ]
   },
   {
@@ -243,11 +263,23 @@ const CARD_LIST = [
       'simulation.innerLife.aiTips.images',
       'simulation.innerLife.aiTips.links',
       'simulation.innerLife.aiTips.maxLinks'
+    ],
+    advanced: [
+      { key: 'simulation.innerLife.aiTips.minPerDay', label: '每天最少条数', type: 'number', min: 0, max: 20, default: 2 },
+      { key: 'simulation.innerLife.aiTips.maxPerDay', label: '每天最多条数', type: 'number', min: 1, max: 30, default: 5 },
+      { key: 'simulation.innerLife.aiTips.windowStartHour', label: '发送窗口开始（时）', type: 'number', min: 0, max: 23, default: 9 },
+      { key: 'simulation.innerLife.aiTips.windowEndHour', label: '发送窗口结束（时）', type: 'number', min: 0, max: 23, default: 22 },
+      { key: 'simulation.innerLife.aiTips.minGapMs', label: '两条最小间隔（分钟）', type: 'number', min: 1, max: 1440, scale: 60000, default: 4500000 },
+      { key: 'simulation.innerLife.aiTips.maxChars', label: '单条字数上限', type: 'number', min: 40, max: 1000, default: 320 },
+      { key: 'simulation.innerLife.aiTips.images', label: '允许配图', type: 'boolean', default: true },
+      { key: 'simulation.innerLife.aiTips.links', label: '允许附链接', type: 'boolean', default: true },
+      { key: 'simulation.innerLife.aiTips.maxLinks', label: '最多附链接数', type: 'number', min: 0, max: 10, default: 3 }
     ]
   },
   {
     id: 'lifeFun',
     board: 'shareEngine',
+    customPanel: 'shareModuleItem',
     label: '生活趣闻',
     keywords: '生活趣闻 life_fun 趣事 生活',
     description: '从生活话题里挑内容分享到群里（life_fun 模块）。',
@@ -259,6 +291,7 @@ const CARD_LIST = [
   {
     id: 'financeTips',
     board: 'shareEngine',
+    customPanel: 'shareModuleItem',
     label: '金融小知识',
     keywords: '金融 理财 finance_tips 钱',
     description: '用生活化的例子讲金融常识（finance_tips 模块）。',
@@ -270,6 +303,7 @@ const CARD_LIST = [
   {
     id: 'llmTips',
     board: 'shareEngine',
+    customPanel: 'shareModuleItem',
     label: '大模型科普',
     keywords: '大模型 LLM llm_tips AI 科普',
     description: '解释大模型怎么工作、普通人怎么用（llm_tips 模块）。',
@@ -281,6 +315,7 @@ const CARD_LIST = [
   {
     id: 's16Share',
     board: 'shareEngine',
+    customPanel: 'shareModuleItem',
     label: 'S16 分享',
     keywords: 'S16 赛事 分享 s16 赛程',
     description: '把赛事资讯和赛程分享到群里（s16 模块）；抓取本身在「赛事资讯」里控制。',
@@ -292,6 +327,7 @@ const CARD_LIST = [
   {
     id: 'customShare',
     board: 'shareEngine',
+    customPanel: 'shareModuleItem',
     label: '自定义分享模块',
     keywords: '自定义 分享模块 custom 自建',
     description: '你在控制台自建的任何分享模块，统一由这个开关控制。',
@@ -318,6 +354,11 @@ const CARD_LIST = [
       'simulation.esportsFeed.refreshMs',
       'simulation.esportsFeed.maxItems',
       'simulation.esportsFeed.summaryMaxChars'
+    ],
+    advanced: [
+      { key: 'simulation.esportsFeed.refreshMs', label: '刷新间隔（分钟）', type: 'number', min: 1, max: 1440, scale: 60000, default: 300000 },
+      { key: 'simulation.esportsFeed.maxItems', label: '最多保留条数', type: 'number', min: 1, max: 50, default: 12 },
+      { key: 'simulation.esportsFeed.summaryMaxChars', label: '摘要字数上限', type: 'number', min: 200, max: 4000, default: 1400 }
     ]
   },
   {
@@ -341,6 +382,13 @@ const CARD_LIST = [
       'simulation.innerLife.groupShare.idleMs',
       'simulation.innerLife.groupShare.maxChars',
       'simulation.innerLife.groupShare.requireApproval'
+    ],
+    advanced: [
+      { key: 'simulation.innerLife.groupShare.maxPerDay', label: '每天最多条数', type: 'number', min: 0, max: 50, default: 20 },
+      { key: 'simulation.innerLife.groupShare.minGapMs', label: '两条最小间隔（分钟）', type: 'number', min: 1, max: 1440, scale: 60000, default: 900000 },
+      { key: 'simulation.innerLife.groupShare.idleMs', label: '群安静多久后分享（分钟）', type: 'number', min: 0, max: 1440, scale: 60000, default: 120000 },
+      { key: 'simulation.innerLife.groupShare.maxChars', label: '单条字数上限', type: 'number', min: 40, max: 2000, default: 500 },
+      { key: 'simulation.innerLife.groupShare.requireApproval', label: '发送前先让我审核', type: 'boolean', default: false }
     ]
   },
 
@@ -366,6 +414,14 @@ const CARD_LIST = [
       'simulation.innerLife.qzone.minGapMs',
       'simulation.innerLife.qzone.maxChars',
       'simulation.innerLife.qzone.skipProbability'
+    ],
+    advanced: [
+      { key: 'simulation.innerLife.qzone.requireApproval', label: '发布前先让我审核', type: 'boolean', default: false },
+      { key: 'simulation.innerLife.qzone.visibility', label: '可见范围', type: 'select', options: [{ value: 1, label: '所有人' }, { value: 4, label: '好友' }, { value: 64, label: '仅自己' }], default: 4 },
+      { key: 'simulation.innerLife.qzone.maxPerDay', label: '每天最多条数', type: 'number', min: 0, max: 20, default: 2 },
+      { key: 'simulation.innerLife.qzone.minGapMs', label: '两条最小间隔（分钟）', type: 'number', min: 1, max: 1440, scale: 60000, default: 14400000 },
+      { key: 'simulation.innerLife.qzone.maxChars', label: '单条字数上限', type: 'number', min: 20, max: 1000, default: 150 },
+      { key: 'simulation.innerLife.qzone.skipProbability', label: '随机跳过概率', type: 'number', min: 0, max: 1, step: 0.05, default: 0.15 }
     ]
   },
   {
@@ -493,6 +549,7 @@ const CARD_LIST = [
   {
     id: 'addressing',
     board: 'social',
+    customPanel: 'addressingInfo',
     configKey: 'simulation.addressing.enabled',
     enabledValue: true,
     disabledValue: false,
@@ -502,11 +559,15 @@ const CARD_LIST = [
     onEffect: '每会话维护内存线程，提示词里附一条“这句话更像在对谁说”的观测。',
     offEffect: '不做归因、不写内存线程。',
     dangerousOff: false,
-    dependencies: []
+    dependencies: [],
+    advanced: [
+      { key: 'simulation.addressing.selfCallNames', label: '自称别名（逗号分隔）', type: 'string-list', maxItems: 8, default: [] }
+    ]
   },
   {
     id: 'register',
     board: 'social',
+    customPanel: 'registerInfo',
     configKey: 'simulation.register.enabled',
     enabledValue: true,
     disabledValue: false,
@@ -616,8 +677,42 @@ const CARD_LIST = [
     dependencies: [],
     advanced: [
       { key: 'simulation.lifeButler.notify.coalesceMs', label: '论文、GitHub 和 RSS 合并窗口（分钟，0 不合并）', type: 'number', min: 0, max: 1440, scale: 60000, default: 600000 },
-      { key: 'simulation.lifeButler.notify.maxPerHour', label: '每小时通知上限（0 为不限量）', type: 'number', min: 0, max: 60, default: 6 }
+      { key: 'simulation.lifeButler.notify.maxPerHour', label: '每小时通知上限（0 为不限量）', type: 'number', min: 0, max: 60, default: 4 },
+      { key: 'simulation.lifeButler.quietHours.enabled', label: '生活通知夜间静默', type: 'boolean', default: true },
+      { key: 'simulation.lifeButler.quietHours.start', label: '静默开始', type: 'time', default: '23:30' },
+      { key: 'simulation.lifeButler.quietHours.end', label: '静默结束', type: 'time', default: '08:30' },
+      { key: 'simulation.lifeButler.promptSection.enabled', label: '把日程小节写入主人私聊提示词', type: 'boolean', default: false }
     ]
+  },
+  {
+    id: 'mailDigest',
+    board: 'life',
+    customPanel: 'mailDigest',
+    configKey: 'simulation.lifeButler.modules.mailDigest.enabled',
+    enabledValue: true,
+    disabledValue: false,
+    label: '每日邮箱巡检',
+    keywords: '邮箱 邮件 mail imap 巡检 摘要 mailDigest',
+    description: '只读检查你已绑定的 IMAP 邮箱未读邮件，按计划生成摘要并私聊发给你。',
+    onEffect: '按频率只读巡检未读邮件；未绑定邮箱时安全跳过，不改动邮件已读状态。',
+    offEffect: '不再巡检邮箱或发送邮件摘要；已绑定邮箱凭证保留。',
+    dangerousOff: false,
+    dependencies: [dep('simulation.lifeButler.enabled', '生活管家总闸', { enableValue: true, fallback: false })]
+  },
+  {
+    id: 'githubDiscover',
+    board: 'life',
+    customPanel: 'githubDiscover',
+    configKey: 'simulation.lifeButler.modules.githubDiscover.enabled',
+    enabledValue: true,
+    disabledValue: false,
+    label: 'GitHub 兴趣发现',
+    keywords: 'github 发现 推荐 开源 趋势 topics languages discover',
+    description: '按你配置的主题、语言和关键词只读发现近期高星开源项目，私聊推荐给你。',
+    onEffect: '按频率检索 GitHub 公开仓库，过滤近期活跃高星项目并去重推荐。',
+    offEffect: '不再发现或推荐新仓库；已记录的推荐历史保留。',
+    dangerousOff: false,
+    dependencies: [dep('simulation.lifeButler.enabled', '生活管家总闸', { enableValue: true, fallback: false })]
   },
   {
     id: 'paper',
@@ -746,6 +841,7 @@ const CARD_LIST = [
   {
     id: 'invalidation',
     board: 'cognition',
+    customPanel: 'invalidationInfo',
     configKey: 'simulation.cognition.invalidation.enabled',
     enabledValue: true,
     disabledValue: false,
@@ -894,6 +990,7 @@ const CARD_LIST = [
   {
     id: 'consoleLanAccess',
     board: 'console',
+    customPanel: 'consoleLanInfo',
     configKey: 'consoleLanAccess',
     enabledValue: true,
     disabledValue: false,
@@ -903,7 +1000,11 @@ const CARD_LIST = [
     onEffect: '重启桥接后，同一局域网的设备可用 http://<本机IP>:端口/live 访问；数据接口一律要令牌，外部域名仍被拒绝。',
     offEffect: '只监听本机回环，局域网设备无法访问；本机使用不受影响。',
     dangerousOff: false,
-    dependencies: []
+    dependencies: [],
+    advanced: [
+      { key: 'consolePort', label: '控制台端口（重启生效）', type: 'number', min: 1024, max: 65535, default: 3100 },
+      { key: 'consoleAuth.enabled', label: '启用控制台令牌鉴权（重启生效）', type: 'boolean', default: false }
+    ]
   }
 ];
 
@@ -997,6 +1098,9 @@ export function valueAtPath(object, key, fallback = undefined) {
 }
 
 function displayValue(field, raw) {
+  if (field.type === 'string-list' && Array.isArray(raw)) {
+    return raw.join(', ');
+  }
   if (field.type === 'number' && Number.isFinite(Number(raw)) && field.scale) {
     return Number(raw) / field.scale;
   }
@@ -1024,7 +1128,35 @@ export function configValueFor(field, input) {
   if (field.type === 'select') {
     const value = String(input ?? '').trim();
     const options = Array.isArray(field.options) ? field.options : [];
-    return options.some((option) => (typeof option === 'string' ? option : option?.value) === value) ? value : null;
+    const matched = options.find((option) => {
+      const optVal = typeof option === 'string' ? option : option?.value;
+      return String(optVal) === value;
+    });
+    if (matched === undefined) return null;
+    return typeof matched === 'string' ? matched : matched.value;
+  }
+  if (field.type === 'string-list') {
+    let rawItems = null;
+    if (Array.isArray(input)) {
+      rawItems = input;
+    } else if (typeof input === 'string') {
+      rawItems = input.split(/[,\n，]+/);
+    } else {
+      return null;
+    }
+    const maxItems = Number.isInteger(field.maxItems) && field.maxItems > 0 ? field.maxItems : 20;
+    const seen = new Set();
+    const out = [];
+    for (const item of rawItems) {
+      const text = String(item ?? '').trim();
+      if (!text) continue;
+      const lower = text.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(text);
+      if (out.length >= maxItems) break;
+    }
+    return out;
   }
   if (field.type === 'boolean') return input === true || input === 'true';
   if (field.type === 'number') {
