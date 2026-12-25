@@ -254,7 +254,7 @@ test('home proactive brief: request failure and missing console port degrade gra
   if (!noPort) return;
   await noPort.page.locator('.wh-proactive-brief .wh-proactive-status').waitFor({ state: 'visible' });
   const msg = await noPort.page.locator('.wh-proactive-brief .wh-proactive-status').innerText();
-  assert.match(msg, /本机控制台未连接/);
+  assert.match(msg, /尚未核对到本机控制台端口|本机控制台未连接/);
   assert.deepEqual(await noPort.page.evaluate(() => window.briefCalls), [], '端口未核实时不得请求简报接口');
   assert.deepEqual(noPort.errors, []);
   assert.deepEqual(noPort.network, []);

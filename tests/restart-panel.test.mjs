@@ -77,6 +77,12 @@ const receipt = { ok: true, value: { state: 'pending', code: '012345abcdef', unt
 const dialog = { ok: true, value: { state: 'ready', until: Date.now() + 60000, remainingMs: 12000,
   dialog: { model: 'ready', messages: [{ role: 'assistant', text: '私有对话内容', cards: [] }] } } };
 const notice = '桥接连接已变化，本页旧连接和私有内容已清除。';
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const privateOps = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request.op);
 const settle = async (request, reply) => { request.resolve(reply); await new Promise(done => setImmediate(done)); };
 async function chatting(t, marker = oldSession) {
@@ -103,7 +109,7 @@ test('restart panel: unauthorised summaries disappear immediately on offline, in
     await ui.answer(summary(route === '任务中心' ? null : oldSession, 17, route === '任务中心'));
     ui.press(route);
     assert.ok(ui.find(old), route);
-    const late = ui.requests[1];
+    const late = rpcRequests(ui.requests)[1];
     ui.event('offline');
     assert.ok(!ui.find(old), route);
     assert.ok(ui.find('重新连接工作空间'), route);
@@ -114,11 +120,12 @@ test('restart panel: unauthorised summaries disappear immediately on offline, in
     ui.event('focus');
     ui.advance(6000);
     assert.ok(!ui.find(old), route);
-    assert.equal(ui.requests.length, late ? 2 : 1);
+    assert.equal(rpcRequests(ui.requests).length, late ? 2 : 1);
     ui.press('重新连接工作空间');
     await ui.answer(summary(newSession, 23, route === '任务中心'));
     assert.ok(ui.find(route === '我的日程' ? '日历 2 项 · 提醒 23 项' : route === '系统设置' ? '可写' : '23'), route);
-    assert.ok(ui.requests.every(r => r.method === 'snapshot'));
+    assertMountImages(ui.requests);
+    assert.ok(rpcRequests(ui.requests).every(r => r.method === 'snapshot'));
   }
 });
 
@@ -133,7 +140,7 @@ test('restart panel: connection replacement aborts initial and explicit summary 
     ui.press('任务中心');
     if (mode === 'refresh') ui.press('刷新');
     if (mode === 'visible') assert.ok(ui.find('17'));
-    const last = ui.requests.at(-1);
+    const last = rpcRequests(ui.requests).at(-1);
     id = mode === 'refresh' ? undefined : 2;
     notify();
     assert.ok(ui.find('重新连接工作空间'));
@@ -144,7 +151,7 @@ test('restart panel: connection replacement aborts initial and explicit summary 
     assert.ok(!ui.find('17') && !ui.find('连接我的委托'));
     id = 3;
     notify();
-    assert.equal(ui.requests.at(-1), last);
+    assert.equal(rpcRequests(ui.requests).at(-1), last);
     ui.press('重新连接工作空间');
     await ui.answer(summary(newSession, 23, true));
     assert.ok(ui.find('23') && !ui.find('17'));
@@ -221,17 +228,17 @@ test('restart panel: checks are single-flight snapshots, preserve input and neve
   await ui.answer(snapshot());
   ui.advance(5000);
   ui.event('focus');
-  assert.equal(ui.requests.length, 1);
+  assert.equal(rpcRequests(ui.requests).length, 1);
   ui.press('连接对话');
   await ui.answer(dialog);
   const field = ui.root.querySelector('textarea');
   field.value = '未发送的输入';
   ui.advance(4999);
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   ui.advance(1);
   ui.event('focus');
   ui.event('pageshow');
-  assert.equal(ui.requests.length, 3);
+  assert.equal(rpcRequests(ui.requests).length, 3);
   assert.equal(ui.requests.at(-1).method, 'snapshot');
   assert.deepEqual(ui.requests.at(-1).body, {});
   await ui.answer(snapshot());
@@ -261,7 +268,7 @@ test('restart panel: the first connection is bound to the observed session and n
   assert.ok(ui.find(notice));
   assert.equal(ui.root.querySelector('code'), undefined);
   ui.advance(30000);
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   ui.press('重新连接工作空间');
   await ui.answer(snapshot(newSession));
   assert.deepEqual(privateOps(ui), ['dialogConnect']);
@@ -340,7 +347,7 @@ test('restart panel: a lost channel aborts the original call, and a late receipt
   assert.deepEqual(privateOps(ui), ['dialogConnect', 'dialogSend']);
   assert.equal(ui.find('私有对话内容'), undefined);
   assert.equal(ui.root.querySelector('textarea'), undefined);
-  assert.equal(ui.requests.length, 4);
+  assert.equal(rpcRequests(ui.requests).length, 4);
 });
 
 test('restart panel: activity remains navigable when the first reconnect has no task access', async t => {
@@ -396,21 +403,21 @@ test('restart panel: an idle memory page drops stale controls and retries only t
   ui.event('offline');
   assert.ok(ui.find(notice));
   first.onclick();
-  assert.equal(ui.requests.length, 1);
+  assert.equal(rpcRequests(ui.requests).length, 1);
   const reconnect = ui.find('重新连接工作空间');
   reconnect.onclick();
   reconnect.onclick();
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   const starting = snapshot(null);
   Object.assign(starting.value, { taskAccess: false, appAccess: false });
   await ui.answer(starting);
   assert.equal(ui.find('连接私人记忆'), undefined);
   assert.ok(ui.find('重新连接工作空间'));
   reconnect.onclick();
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   ui.press('重新连接工作空间');
   await ui.answer(snapshot(newSession));
-  assert.deepEqual(ui.requests.map(r => r.method), ['snapshot', 'snapshot', 'snapshot']);
+  assert.deepEqual(rpcRequests(ui.requests).map(r => r.method), ['snapshot', 'snapshot', 'snapshot']);
   ui.press('连接私人记忆');
   const before = ui.requests.at(-1);
   assert.equal(before.body.bridgeSession, newSession);
@@ -530,30 +537,61 @@ test('restart panel: a disconnected memory write cannot leak its late receipt or
   assert.deepEqual(privateOps(ui), ['memoryConnect', 'memoryRead', 'memorySave']);
 });
 
-test('restart panel: on resume malformed, stale, disconnected and timed-out checks clear immediately', async t => {
+test('restart panel: on resume malformed, stale and disconnected checks clear immediately, timeouts abort and clear after bounded retries', async t => {
   for (const reply of [snapshot('malformed'), { ok: true, value: { state: 'offline' } },
     { ok: false, error: { code: 'forbidden' } }, null]) {
     const ui = await chatting(t);
     ui.event('blur');
     ui.advance(5100);
-    assert.equal(ui.requests.length, 2);
+    assert.equal(rpcRequests(ui.requests).length, 2);
     ui.event('focus');
-    assert.equal(ui.requests.length, 3);
-    if (reply) await ui.answer(reply);
-    else {
+    assert.equal(rpcRequests(ui.requests).length, 3);
+    if (reply) {
+      await ui.answer(reply);
+      assert.ok(ui.find(notice));
+      assert.equal(ui.find('私有对话内容'), undefined);
+      ui.advance(60000);
+      assert.equal(rpcRequests(ui.requests).length, 3);
+    } else {
+      // Commit 19af62f: probeSession retries transient timeouts twice (300ms / 800ms backoff)
+      // before bridgeChanged(), while aborting every timed-out attempt and ignoring late replies.
       ui.advance(5000);
-      assert.equal(ui.requests.at(-1).signal.aborted, true);
-      await ui.answer(snapshot());
+      const first = ui.requests.at(-1);
+      assert.equal(first.signal.aborted, true);
+      await settle(first, snapshot());
+      assert.equal(ui.find(notice), undefined);
+      ui.advance(299);
+      assert.equal(rpcRequests(ui.requests).length, 3);
+      ui.advance(1);
+      assert.equal(rpcRequests(ui.requests).length, 4);
+      const second = ui.requests.at(-1);
+      assert.equal(second.method, 'snapshot');
+      assert.equal(second.signal.aborted, false);
+      ui.advance(5000);
+      assert.equal(second.signal.aborted, true);
+      await settle(second, snapshot());
+      assert.equal(ui.find('私有对话内容'), undefined);
+      assert.equal(ui.find(notice), undefined);
+      ui.advance(799);
+      assert.equal(rpcRequests(ui.requests).length, 4);
+      ui.advance(1);
+      assert.equal(rpcRequests(ui.requests).length, 5);
+      const third = ui.requests.at(-1);
+      assert.equal(third.method, 'snapshot');
+      assert.equal(third.signal.aborted, false);
+      ui.advance(5000);
+      assert.equal(third.signal.aborted, true);
+      await settle(third, snapshot());
+      assert.ok(ui.find(notice));
+      assert.equal(ui.find('私有对话内容'), undefined);
+      ui.advance(60000);
+      assert.equal(rpcRequests(ui.requests).length, 5);
     }
-    assert.ok(ui.find(notice));
-    assert.equal(ui.find('私有对话内容'), undefined);
-    ui.advance(60000);
-    assert.equal(ui.requests.length, 3);
   }
   const hidden = await chatting(t);
   hidden.event('visibilitychange', true);
   hidden.advance(6000);
-  assert.equal(hidden.requests.length, 2);
+  assert.equal(rpcRequests(hidden.requests).length, 2);
   hidden.event('visibilitychange', false);
   await hidden.answer(snapshot(newSession));
   assert.ok(hidden.find(notice));
@@ -564,7 +602,7 @@ test('restart panel: legacy hosts do not poll, idle checks end and departing vie
   assert.deepEqual(Object.keys(legacy.requests.at(-1).body).sort(), ['request', 'view']);
   legacy.advance(6000);
   legacy.event('focus');
-  assert.equal(legacy.requests.length, 2);
+  assert.equal(rpcRequests(legacy.requests).length, 2);
   assert.ok(legacy.find('私有对话内容'));
   const idle = mounted(t);
   await idle.answer(snapshot());
@@ -574,7 +612,7 @@ test('restart panel: legacy hosts do not poll, idle checks end and departing vie
   idle.press('收起审批');
   idle.advance(120000);
   idle.event('focus');
-  assert.equal(idle.requests.length, 2);
+  assert.equal(rpcRequests(idle.requests).length, 2);
   for (const exit of ['dispose', '切回开发空间']) {
     const ui = await chatting(t);
     ui.advance(5000);
@@ -585,7 +623,7 @@ test('restart panel: legacy hosts do not poll, idle checks end and departing vie
     await settle(late, snapshot(newSession));
     ui.event('focus');
     ui.advance(30000);
-    assert.equal(ui.requests.length, 3);
+    assert.equal(rpcRequests(ui.requests).length, 3);
     assert.equal(ui.find('私有对话内容'), undefined);
     assert.equal(ui.find(notice), undefined);
   }

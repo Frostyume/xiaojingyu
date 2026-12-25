@@ -83,6 +83,12 @@ const ready = reply({ state: 'ready', until: Date.now() + 180000, remainingMs: 1
   ] } });
 const resume = '授权对话接回 123456abcdef';
 const ordinary = '授权对话 123456abcdef';
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const operations = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request);
 
 async function occupied(t, modern = false) {
@@ -99,7 +105,9 @@ test('resume panel: request a fresh view, retain handoff intent after navigation
   const trigger = ui.find('接回本次对话');
   trigger.onclick();
   trigger.onclick();
-  const first = ui.requests[1].body, second = ui.requests[2].body;
+  assertMountImages(ui.requests);
+  const nonImage = rpcRequests(ui.requests);
+  const first = nonImage[1].body, second = nonImage[2].body;
   assert.match(second.view, /^[0-9a-f]{32}$/);
   assert.notEqual(first.view, second.view);
   assert.equal(first.bridgeSession, second.bridgeSession);
@@ -125,7 +133,7 @@ test('resume panel: request a fresh view, retain handoff intent after navigation
   const text = ui.root.walk().map(el => el.textContent).join(' ');
   assert.match(text, /已接回本次对话，旧窗口已失效/);
   assert.ok(text.includes(new Date(ready.value.until).toLocaleString('zh-CN', { hour12: false })));
-  const afterResume = ui.requests.slice(2);
+  const afterResume = rpcRequests(ui.requests).slice(2);
   // Visiting the overview reads one public summary and must not replay the grant.
   assert.deepEqual(afterResume.map(r => r.method), ['tasks', 'snapshot', 'tasks', 'tasks']);
   const summary = afterResume[1];

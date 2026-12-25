@@ -1,5 +1,6 @@
 // 控制台个人助理路由（从 app/whale.js 迁出）：开箱向导 / 跨源主动简报 / 文档与图片净化 / 零显卡轻量语音。
 // 零行为变化：URL、状态码、响应体与配置读取写法与原 bridge.js 逐字一致；未命中时立即返回 false。
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   ONBOARDING_PRESETS as defaultOnboardingPresets,
@@ -33,6 +34,15 @@ const DELEGATION_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u2
 
 function asPlainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function readExampleConfigObject(root) {
+  try {
+    const raw = fs.readFileSync(path.join(root, 'config.example.json'), 'utf8').replace(/^\uFEFF/, '');
+    return asPlainObject(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 function normalizeMailRecipients(value) {
@@ -331,7 +341,9 @@ export function createPersonalRouteHandler(deps = {}) {
         return true;
       }
       const cfg = getCfg();
-      const result = validateConfigPatch(cfg, preset.patch);
+      const exampleCfg = readExampleConfigObject(getRoot());
+      const referenceCfg = deepMergeConfig(exampleCfg, cfg);
+      const result = validateConfigPatch(referenceCfg, preset.patch);
       if (!result.ok) {
         sendJson({ ok: false, code: 'preset-invalid', errors: result.errors }, 400);
         return true;

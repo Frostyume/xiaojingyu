@@ -656,7 +656,7 @@ test('console/live/package 接线：四库分区、显式 style、顶层快照�
   assert.match(fixture, /sceneAnime:\s*sceneLibrary\('anime'\)/);
   const pkg = readJson('package.json');
   const lock = readJson('package-lock.json');
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(pkg.scripts['test:anime-stickers'], 'node tests/anime-stickers.test.mjs');

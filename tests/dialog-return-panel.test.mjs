@@ -122,6 +122,8 @@ function mounted(t, sidebar = false) {
 const marker = 'a'.repeat(32), epoch = 'b'.repeat(32), revision = 'c'.repeat(32);
 const oldMessage = '仅原配对页显示', draft = '配对页未发送文字', fresh = '已重新核验的内容';
 const ok = value => ({ ok: true, value });
+const rpcRequests = target => target.filter(r => r.method !== 'consoleImage');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 const failure = code => ({ ok: false, error: { code } });
 const snapshot = (ui, bridgeSession = marker) => ok({ state: 'snapshot', taskAccess: true, taskReady: true,
   appAccess: true, delegations: { enabled: true }, bridgeSession, at: ui.now, remainingMs: 30000 });
@@ -234,7 +236,10 @@ test('return panel: a deliberate sidebar choice wins over late section restorati
     const restored = ui.root.querySelector('.wh-desktop').querySelector('textarea').value;
     assert.equal(restored, stage === 'other-owner' ? '' : '保留在桌面的普通草稿', stage);
     assert.equal(ui.tasks.length, 0);
-    assert.ok(ui.requests.slice(start).every(r => r.method === 'desktop' && r.body.op === 'read'));
+    const remountImages = ui.requests.slice(start).filter(r => r.method === 'consoleImage');
+    assert.equal(remountImages.length, 6);
+    assert.ok(remountImages.every(r => themeArtPath.test(r.body.path)));
+    assert.ok(rpcRequests(ui.requests.slice(start)).every(r => r.method === 'desktop' && r.body.op === 'read'));
     assert.ok(!JSON.stringify(ui.requests.map(r => r.body)).includes('保留在桌面的普通草稿'));
   }
 });

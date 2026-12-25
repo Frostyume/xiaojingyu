@@ -79,6 +79,8 @@ const snapshot = changes => reply({ state: 'snapshot', at, remainingMs: 30000, t
 const ready = (blocked = null, changes) => reply({ state: 'ready', revision, blocked, until, remainingMs: 30000,
   outcome: 'current', updatedAt: blocked === null ? 0 : at, ...changes });
 const ops = ui => ui.requests.filter(call => call.method === 'tasks').map(call => call.body.request);
+const taskRequests = target => target.filter(call => call.method === 'tasks');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 const panel = ui => ui.root.querySelector('.wh-companion');
 const text = node => node.walk().filter(el => el.tag !== 'style' && el.textContent).map(el => el.textContent).join(' ');
 const enter = async (t, changes) => {
@@ -124,6 +126,9 @@ test('companion panel: application access neither implies nor requires private c
   assert.equal(privateOnly.find('连接应用台'), undefined);
   assert.deepEqual(choices(privateOnly).map(c => c.checked), [true, false]);
   const ui = await enter(t);
+  const mountImages = ui.requests.filter(call => call.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(call => themeArtPath.test(call.body.path)));
   assert.ok(ui.find('连接应用台'));
   assert.match(text(panel(ui)), /主人私聊.*主动搭话.*自动追问.*群聊.*明确的私聊回复.*日程提醒.*其他通知/);
   assert.equal(choices(ui).length, 0);
@@ -203,7 +208,7 @@ test('companion panel: direct topic and followup choices, review and exact one-t
   }
   assert.equal(turns.size, 4);
   assert.ok(ui.find('两项均已恢复原规则。'));
-  assert.ok(ui.requests.slice(1).every(call => call.body.view === ui.requests[1].body.view));
+  assert.ok(taskRequests(ui.requests).every(call => call.body.view === taskRequests(ui.requests)[0].body.view));
 });
 
 test('companion panel: invalid frames, mismatches and delayed writes never claim success or trigger a retry', async t => {
@@ -245,10 +250,21 @@ test('companion panel: invalid frames, mismatches and delayed writes never claim
   ui.press('重新读取陪伴设置');
   await ui.answer({ ok: false, error: { code: 'denied' } });
   assert.ok(ui.find('连接私聊陪伴'));
+  // v232 ready-on-Connect: non-current or malformed frames on companionConnect must fail closed.
+  for (const bad of [ready('both', { outcome: 'saved' }), ready('both', { outcome: 'stale' }),
+    ready('both', { extra: 'unexpected' })]) {
+    const fresh = await enter(t);
+    fresh.press('连接私聊陪伴');
+    await fresh.answer(bad);
+    assert.equal(choices(fresh).length, 0);
+    assert.equal(panel(fresh).querySelector('.wh-companion-code'), undefined);
+    assert.doesNotMatch(text(panel(fresh)), /已暂停|unexpected|已保存私聊陪伴设置。/);
+  }
   ui.press('连接私聊陪伴');
-  assert.notEqual(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+  assert.notEqual(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
   await ui.answer(ready('both'));
-  assert.equal(choices(ui).length, 0);
+  assert.deepEqual(choices(ui).map(c => c.checked), [true, true]);
+  assert.equal(panel(ui).querySelector('.wh-companion-code'), undefined);
 });
 
 test('companion panel: suspension, navigation, restart and stale replies destroy confirmation without releasing unrelated settings', async t => {
@@ -281,7 +297,7 @@ test('companion panel: suspension, navigation, restart and stale replies destroy
     assert.equal(ops(ui).filter(r => r.op === 'companionSave').length, mode === 'late' ? 1 : 0);
     if (!['restart', 'dispose'].includes(mode)) {
       ui.press('重新读取陪伴设置');
-      assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+      assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
       await ui.answer(ready('both'));
       assert.ok(ui.find('恢复原规则'));
     }

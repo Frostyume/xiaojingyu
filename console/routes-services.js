@@ -1112,7 +1112,14 @@ export function createServicesRouteHandler({
         const existing = Array.isArray(cfg.providers)
           ? cfg.providers.filter((p) => p && typeof p === 'object' && String(p.id ?? '') !== providerId)
           : [];
-        existing.unshift({ id: providerId, kind: 'openai-compat', baseUrl, defaultModel, models: nextModels });
+        existing.unshift({
+          id: providerId,
+          kind: 'openai-compat',
+          baseUrl,
+          defaultModel,
+          models: nextModels,
+          ...(isLoopbackUrl(baseUrl, ['http:']) ? { allowLoopbackHttp: true } : {}),
+        });
         cfg.providers = existing;
       }
 

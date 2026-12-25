@@ -682,3 +682,31 @@ test('跨重启遗留的 bridge.lock 不被误判为可复用实例（mtime 早�
   const exit = await client.waitForExit();
   assert.equal(exit.code, 0);
 });
+
+test('GET /api/config/schema 在 lite 模式下要求令牌（401），鉴权后返回 200 与 fields 数组', async (t) => {
+  const box = createSandbox(t);
+  const client = box.spawn(['--engine', 'lite', '--port', '0', '--state-dir', box.stateDir, '--json-handshake']);
+  const ready = await client.waitForEvent((e) => e.event === 'ready', { label: 'ready' });
+  const port = ready.parsed.port;
+
+  const unauth = await request(port, '/api/config/schema');
+  assert.equal(unauth.status, 401);
+
+  client.send({ cmd: 'get-token' });
+  const tok = await client.waitForEvent((e) => e.event === 'token' || e.event === 'token-denied', { label: 'token' });
+  assert.equal(tok.parsed.event, 'token');
+
+  const authed = await request(port, '/api/config/schema', {
+    headers: { 'x-console-token': tok.parsed.token },
+  });
+  assert.equal(authed.status, 200);
+  const json = JSON.parse(authed.body);
+  assert.equal(json.ok, true);
+  assert.ok(Array.isArray(json.fields) && json.fields.length > 0);
+  assert.ok(json.fields.some((f) => f && f.key === 'features.voice'));
+
+  client.send({ cmd: 'shutdown' });
+  await client.waitForEvent((e) => e.event === 'stopped', { label: 'stopped' });
+  const exit = await client.waitForExit();
+  assert.equal(exit.code, 0);
+});

@@ -79,6 +79,12 @@ const snapshot = changes => reply({ state: 'snapshot', at, remainingMs: 30000, t
 const ready = (paused = null, changes) => reply({ state: 'ready', revision, paused, until, remainingMs: 30000,
   outcome: 'current', updatedAt: paused === null ? 0 : at, ...changes });
 const ops = ui => ui.requests.filter(call => call.method === 'tasks').map(call => call.body.request);
+const taskRequests = target => target.filter(call => call.method === 'tasks');
+const assertMountImages = target => {
+  const images = target.filter(call => call.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const panel = ui => ui.root.querySelector('.wh-pause');
 const text = node => node.walk().filter(el => el.tag !== 'style' && el.textContent).map(el => el.textContent).join(' ');
 const enter = async (t, changes) => {
@@ -107,6 +113,7 @@ test('pause panel: first notification control, explicit owner scope and no grant
     assert.equal(panel(ui), undefined);
   }
   const ui = await enter(t);
+  assertMountImages(ui.requests);
   const area = ui.root.querySelector('.wh-notifications');
   assert.equal(area.querySelector('.wh-notification-editor'), panel(ui));
   assert.match(text(panel(ui)), /每日待办订阅.*项目关注委托.*可选关怀.*生活管家推送.*显式提醒.*手动查询.*其他社交/);
@@ -118,7 +125,7 @@ test('pause panel: first notification control, explicit owner scope and no grant
   await ui.answer(reply({ ...pending.value, code: '4'.repeat(12) }));
   ui.press('连接主动通知');
   await ui.answer(pending);
-  assert.equal(new Set(ui.requests.slice(1).map(r => r.body.view)).size, 3);
+  assert.equal(new Set(taskRequests(ui.requests).map(r => r.body.view)).size, 3);
   assert.match(text(panel(ui)), /两分钟.*15 分钟.*授权主动通知 012345abcdef.*撤销主动通知/);
   ui.press('检查主动通知授权');
   await ui.answer(ready(true));
@@ -133,7 +140,7 @@ test('pause panel: first notification control, explicit owner scope and no grant
   assert.deepEqual(ops(ui), ['quietConnect', 'quotaConnect', 'pauseConnect', 'pauseRead', 'pauseClose'].map(op => ({ op })));
   ui.press('管理每日待办订阅');
   ui.press('连接我的委托');
-  assert.notEqual(ui.requests.at(-1).body.view, ui.requests[3].body.view);
+  assert.notEqual(ui.requests.at(-1).body.view, taskRequests(ui.requests)[2].body.view);
   ui.press('系统设置');
   assert.doesNotMatch(text(area), /已暂停主动通知|012345abcdef/);
   assert.ok(ui.find('连接主动通知'));
@@ -172,7 +179,7 @@ test('pause panel: one toggle opens full confirmation and each accepted pause or
   assert.match(text(panel(ui)), /已解除暂停.*原有限制仍然有效.*未设置暂停/);
   assert.ok(ui.find('暂停主动通知'));
   assert.equal(ops(ui).length, 4);
-  assert.ok(ui.requests.slice(1).every(r => r.body.view === ui.requests[1].body.view));
+  assert.ok(taskRequests(ui.requests).every(r => r.body.view === taskRequests(ui.requests)[0].body.view));
 });
 
 test('pause panel: unknown and malformed states never represent active service or replay writes', async t => {
@@ -211,9 +218,15 @@ test('pause panel: unknown and malformed states never represent active service o
   await ui.answer({ ok: false, error: { code: 'denied' } });
   assert.ok(ui.find('连接主动通知'));
   ui.press('连接主动通知');
-  assert.notEqual(ui.requests.at(-1).body.view, ui.requests[1].body.view);
-  await ui.answer(ready(true));
+  assert.notEqual(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
+  await ui.answer(ready(true, { outcome: 'saved' }));
   assert.equal(ui.find('已暂停主动通知'), undefined);
+  // ready-on-Connect: current outcome opens the panel directly.
+  const direct = await enter(t);
+  direct.press('连接主动通知');
+  await direct.answer(ready(true));
+  assert.ok(direct.find('已暂停主动通知'));
+  assert.ok(direct.find('恢复主动通知'));
 });
 
 test('pause panel: suspension, navigation, restart and stale replies destroy confirmation without releasing unrelated settings', async t => {
@@ -246,7 +259,7 @@ test('pause panel: suspension, navigation, restart and stale replies destroy con
     assert.equal(ops(ui).filter(r => r.op === 'pauseSave').length, mode === 'late' ? 1 : 0);
     if (!['restart', 'dispose'].includes(mode)) {
       ui.press('重新读取状态');
-      assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+      assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
       await ui.answer(ready(true));
       assert.ok(ui.find('恢复主动通知'));
     }

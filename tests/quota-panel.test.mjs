@@ -80,6 +80,12 @@ const usage = { day: '2025-05-02', at, until: at + 23 * 3600000, used: 4, reserv
 const ready = (limit = 11, changes) => reply({ state: 'ready', revision, limit, until, remainingMs: 30000,
   outcome: 'current', updatedAt: limit === null ? 0 : at, usage, ...changes });
 const ops = ui => ui.requests.filter(call => call.method === 'tasks').map(call => call.body.request);
+const taskRequests = target => target.filter(call => call.method === 'tasks');
+const assertMountImages = target => {
+  const images = target.filter(call => call.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const panel = ui => ui.root.querySelector('.wh-quota');
 const text = node => node.walk().filter(el => el.tag !== 'style' && el.textContent).map(el => el.textContent).join(' ');
 const enter = async (t, changes) => {
@@ -112,6 +118,7 @@ test('quota panel: explicit access and independent views, revisions, clocks and 
     assert.equal(panel(ui), undefined);
   }
   const ui = await enter(t);
+  assertMountImages(ui.requests);
   assert.match(text(panel(ui)), /每日待办订阅.*项目关注委托.*可选关怀.*设为 0.*手动查询/);
   assert.equal(ui.find('设置上限'), undefined);
   ui.press('连接每日打扰预算');
@@ -205,7 +212,7 @@ test('quota panel: no limit, lower than reservations, zero pause and removal req
   assert.deepEqual(remove, { op: 'quotaSave', revision: 'c'.repeat(32), turn: remove.turn, limit: null });
   await ui.answer(ready(null, { outcome: 'deleted', revision: 'd'.repeat(32) }));
   assert.match(text(panel(ui)), /已取消每日上限.*原有限制仍然有效.*已送 4 待确认 2/);
-  assert.ok(ui.requests.slice(1).every(call => call.body.view === ui.requests[1].body.view));
+  assert.ok(taskRequests(ui.requests).every(call => call.body.view === taskRequests(ui.requests)[0].body.view));
 });
 
 test('quota panel: unknown usage stays editable, stale and mismatched responses cannot claim success', async t => {
@@ -260,8 +267,14 @@ test('quota panel: reject malformed data, unbound grants and host denial without
   await ui.answer({ ok: false, error: { code: 'denied' } });
   assert.ok(ui.find('连接每日打扰预算'));
   ui.press('连接每日打扰预算');
-  await ui.answer(ready());
+  await ui.answer(ready(11, { outcome: 'saved' }));
   assert.doesNotMatch(text(panel(ui)), /已送 4|修改上限/);
+  // ready-on-Connect: current outcome opens the panel directly.
+  const direct = await enter(t);
+  direct.press('连接每日打扰预算');
+  await direct.answer(ready());
+  assert.match(text(panel(direct)), /每日上限 11 次.*已送 4 待确认 2 剩余 5/);
+  assert.ok(direct.find('修改上限'));
 });
 
 test('quota panel: dashboard expiry, midnight, hides and late writes do not restore or replay a stale budget', async t => {
@@ -303,7 +316,7 @@ test('quota panel: dashboard expiry, midnight, hides and late writes do not rest
     if (mode === 'restart') assert.match(text(ui.root), /桥接连接已变化/);
     else if (mode !== 'dispose') {
       ui.press('重新读取预算');
-      assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+      assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
       await ui.answer(ready());
       assert.ok(ui.find('修改上限'));
     }

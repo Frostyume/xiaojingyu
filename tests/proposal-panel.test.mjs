@@ -63,6 +63,12 @@ function mounted(t) {
 
 const snapshot = { ok: true, value: { state: 'snapshot', at: Date.now(), taskAccess: true, remainingMs: 30000 } };
 
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const hex = /^[a-f0-9]{32}$/;
 const until = Date.now() + 60000;
 const row = { id: 'e'.repeat(32), goal: '整理会议记录  <img src="invalid">', count: 3,
@@ -100,14 +106,15 @@ test('proposal panel: isolated grant, full plan review and one explicit decision
   press('每日审批');
   assert.equal(find('此前对话'), undefined);
   assert.equal(find('临时邮件'), undefined);
-  assert.equal(requests.length, 2);
+  assertMountImages(requests);
+  assert.equal(rpcRequests(requests).length, 2);
   press('申请单次审批');
   await answer(pending);
   assert.ok(find('授权单次审批 012345abcdef'));
   press('检查审批授权');
   await answer(ready());
   assert.ok(find(row.goal));
-  assert.equal(root.querySelector('img'), undefined);
+  assert.equal(root.querySelector('.wh-proposal-session').querySelector('img'), undefined);
   assert.equal(find('授权单次审批 012345abcdef'), undefined);
   press('核对计划');
   const review = root.querySelector('.wh-proposal-review');
@@ -120,7 +127,7 @@ test('proposal panel: isolated grant, full plan review and one explicit decision
   stale.onclick();
   press('核对计划');
   press('批准这项计划');
-  assert.equal(requests.length, 4);
+  assert.equal(rpcRequests(requests).length, 4);
   assert.equal(root.walk().filter(node => node.textContent === row.goal).length, 2);
   const final = find('确认批准');
   final.onclick();
@@ -129,10 +136,10 @@ test('proposal panel: isolated grant, full plan review and one explicit decision
   const last = requests.at(-1).body.request;
   assert.match(last.turn, hex);
   assert.deepEqual(last, { op: 'proposalDecide', id: row.id, turn: last.turn, accept: true });
-  const submitted = requests.slice(2).map(r => r.body);
+  const submitted = rpcRequests(requests).slice(2).map(r => r.body);
   assert.deepEqual(submitted.map(b => b.request), [{ op: 'proposalConnect' }, { op: 'proposalRead' }, last]);
   assert.match(submitted[0].view, hex);
-  assert.notEqual(submitted[0].view, requests[1].body.view);
+  assert.notEqual(submitted[0].view, rpcRequests(requests)[1].body.view);
   assert.equal(new Set(submitted.map(b => b.view)).size, 1);
   assert.doesNotMatch(JSON.stringify(submitted), /整理会议记录|012345abcdef|此前对话/);
   await answer(decided(true));
@@ -141,13 +148,13 @@ test('proposal panel: isolated grant, full plan review and one explicit decision
   assert.equal(open, root.querySelector('.wh-proposal-task'));
   assert.ok(open.className.includes('wh-primary'));
   assert.ok(find('申请单次审批'));
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
   assert.equal(find('断开审批'), undefined);
   advance(30000);
   assert.equal(find('已批准，委托编号 ' + taskId + '。本次授权已结束。'), undefined);
   assert.equal(find('查看新委托'), undefined);
   open.onclick();
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
 });
 
 test('proposal panel: exact refusal, pre-dispatch failure and ambiguous outcomes never replay a decision', async t => {
@@ -173,7 +180,7 @@ test('proposal panel: exact refusal, pre-dispatch failure and ambiguous outcomes
     assert.doesNotMatch(note, /已批准|123456/);
     assert.equal(root.querySelector('.wh-proposal-task'), undefined);
     advance(60000);
-    assert.equal(requests.length, 3);
+    assert.equal(rpcRequests(requests).length, 3);
   }
 });
 
@@ -202,13 +209,13 @@ test('proposal panel: malformed frames, history access, expired display and deta
   advance(30000, -5000); // Timer expiry must still hide a plan after a wall-clock rollback.
   assert.equal(find(row.goal), undefined);
   final.onclick();
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   press('重新读取审批');
   await answer(ready());
   press('断开审批');
   assert.equal(find(row.goal), undefined);
   await answer(reply({ state: 'closed' }));
-  assert.deepEqual(requests.slice(1).map(r => r.body.request), [
+  assert.deepEqual(rpcRequests(requests).slice(1).map(r => r.body.request), [
     { op: 'proposalConnect' }, { op: 'proposalRead' }, { op: 'proposalClose' },
   ]);
 });
@@ -218,7 +225,7 @@ test('proposal panel: navigation clears pending actions and ignores late results
   const stale = find('确认批准');
   press('任务中心');
   stale.onclick();
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   assert.equal(find(row.goal), undefined);
   press('与我对话');
   press('每日审批');
@@ -240,7 +247,7 @@ test('proposal panel: navigation clears pending actions and ignores late results
   press('切回开发空间');
   await answer(ready());
   assert.equal(find(row.goal), undefined);
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
 });
 
 test('proposal panel: daily brief and menu protect drafts and return to an explicit same-view read', async t => {
@@ -262,15 +269,15 @@ test('proposal panel: daily brief and menu protect drafts and return to an expli
   assert.ok(find('申请单次审批'));
   assert.equal(find('核对每日计划'), undefined);
   press('收起审批');
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   assert.equal(root.ownerDocument.activeElement, find('重新读取对话'));
   press('重新读取对话');
-  assert.deepEqual(requests[2].body.request, { op: 'dialogRead' });
-  assert.equal(requests[2].body.view, requests[1].body.view);
+  assert.deepEqual(rpcRequests(requests)[2].body.request, { op: 'dialogRead' });
+  assert.equal(rpcRequests(requests)[2].body.view, rpcRequests(requests)[1].body.view);
   await answer(reply({ state: 'denied' }));
   assert.equal(find('核对每日计划'), undefined);
   assert.ok(find('连接对话'));
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
 });
 
 test('proposal panel: no approval codes or commands are submitted through chat or sharing', async t => {
@@ -304,7 +311,7 @@ test('proposal panel: no approval codes or commands are submitted through chat o
     press('重新读取对话');
     await answer(dialog);
   }
-  assert.ok(requests.slice(2).every(r => r.body.request.op === 'dialogRead'));
+  assert.ok(rpcRequests(requests).slice(2).every(r => r.body.request.op === 'dialogRead'));
 });
 
 test('proposal panel: a legacy summary can expire while a decision is still on screen', async t => {
@@ -323,7 +330,7 @@ test('proposal panel: a legacy summary can expire while a decision is still on s
   assert.ok(find('运行状态已过期。请刷新后在任务中心按编号查看。'));
   assert.equal(find('查看新委托'), undefined);
   assert.ok(find('申请单次审批'));
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
 });
 
 test('proposal panel: an approval after summary expiry offers lookup only on a session-bound bridge', async t => {
@@ -342,7 +349,7 @@ test('proposal panel: an approval after summary expiry offers lookup only on a s
     assert.ok(find('已批准，委托编号 ' + taskId + '。本次授权已结束。'));
     assert.equal(!!find('查看新委托'), !!marker);
     assert.ok(find('申请单次审批'));
-    assert.equal(requests.length, 3);
+    assert.equal(rpcRequests(requests).length, 3);
   }
 });
 
@@ -360,10 +367,10 @@ test('proposal panel: a second plan always needs a new explicit application, eve
   await answer(decided(false));
   assert.ok(find('已拒绝，未创建委托。本次授权已结束。'));
   assert.equal(find('查看新委托'), undefined);
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
   press('申请单次审批');
   assert.deepEqual(requests.at(-1).body.request, { op: 'proposalConnect' });
-  assert.notEqual(requests.at(-1).body.view, requests[1].body.view);
+  assert.notEqual(requests.at(-1).body.view, rpcRequests(requests)[1].body.view);
 });
 
 async function browser(t) {

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1335,4 +1336,76 @@ test('routes-services + standalone-app: ui.appearanceMode defaults, persists min
   });
   assert.equal(agent.action, 'respond');
   assert.equal(agent.status, 403);
+});
+
+test('routes-services: openai preset with loopback HTTP persists allowLoopbackHttp:true and completes via local mock; RFC1918 HTTP stays 400', async (t) => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      requests.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', body: JSON.parse(raw || '{}') });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-loopback-mock',
+        object: 'chat.completion',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'loopback-ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+      }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const mockPort = server.address().port;
+
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const cfg = { snowluma: {} };
+  const persisted = [];
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    isDshReady: () => false,
+    writeConfigFile: (next) => { persisted.push(JSON.parse(JSON.stringify(next))); },
+    resetStandaloneRouter: () => {},
+    getProviderList: () => buildStandaloneProviderRouter({ cfg, env: {}, stateDir }).list(),
+  });
+
+  const fixtureKey = ['fixture', 'local', '001'].join('-');
+  const rejected = await callRoute(handle, 'POST', '/api/services/llm/save', {
+    preset: 'openai',
+    baseUrl: 'http://192.168.1.10/v1',
+    defaultModel: 'local-model',
+    apiKey: fixtureKey,
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.ok, false);
+  assert.equal(persisted.length, 0);
+
+  const saved = await callRoute(handle, 'POST', '/api/services/llm/save', {
+    preset: 'openai',
+    baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+    defaultModel: 'local-model',
+    apiKey: fixtureKey,
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.ok, true);
+  assert.equal(persisted.length, 1);
+  const entry = cfg.providers.find((p) => p.id === 'openai');
+  assert.ok(entry);
+  assert.equal(entry.allowLoopbackHttp, true);
+  assert.equal(persisted[0].providers[0].allowLoopbackHttp, true);
+
+  const router = buildStandaloneProviderRouter({ cfg, env: {}, stateDir });
+  const reply = await router.complete({
+    provider: 'openai',
+    model: 'local-model',
+    messages: [{ role: 'user', content: 'ping' }],
+  });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.text, 'loopback-ok');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/v1/chat/completions');
+  assert.equal(requests[0].auth, `Bearer ${fixtureKey}`);
 });

@@ -81,6 +81,12 @@ const allDay = { start: '12:45', end: '12:45' };
 const ready = (rule = night, changes) => reply({ state: 'ready', revision, rule, until, remainingMs: 30000,
   outcome: 'current', updatedAt: rule ? at : 0, ...changes });
 const ops = ui => ui.requests.filter(call => call.method === 'tasks').map(call => call.body.request);
+const taskRequests = target => target.filter(call => call.method === 'tasks');
+const assertMountImages = target => {
+  const images = target.filter(call => call.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const panel = ui => ui.root.querySelector('.wh-quiet');
 const text = node => node.walk().filter(el => el.tag !== 'style').map(el => el.textContent).join(' ');
 const enter = async (t, changes) => {
@@ -115,6 +121,7 @@ test('quiet panel: separate management access, pending scope and explicit close 
     assert.equal(panel(ui), undefined);
   }
   const ui = await enter(t);
+  assertMountImages(ui.requests);
   assert.match(text(panel(ui)), /每日待办订阅.*项目关注委托.*可选关怀.*手动查询.*群聊.*生活管家推送/);
   ui.press('连接私人安静时段');
   await ui.answer(pending);
@@ -129,7 +136,7 @@ test('quiet panel: separate management access, pending scope and explicit close 
   ui.press('连接私人安静时段');
   const view = ui.requests.at(-1).body.view;
   assert.match(view, /^[a-f0-9]{32}$/);
-  assert.notEqual(view, ui.requests[1].body.view);
+  assert.notEqual(view, taskRequests(ui.requests)[0].body.view);
   await ui.answer(pending);
   ui.press('管理每日待办订阅');
   ui.press('连接我的委托');
@@ -194,7 +201,7 @@ test('quiet panel: validate clock, review overnight and full day, confirm once a
   await ui.answer(ready(null, { revision: '4'.repeat(32), outcome: 'deleted' }));
   assert.match(text(panel(ui)), /已清除.*原有静默规则仍然有效.*未设置/);
   assert.equal(ops(ui).length, 5);
-  assert.ok(ui.requests.slice(1).every(r => r.body.view === ui.requests[1].body.view));
+  assert.ok(taskRequests(ui.requests).every(r => r.body.view === taskRequests(ui.requests)[0].body.view));
 });
 
 test('quiet panel: malformed, expired and denied responses never expose or silently renew a private setting', async t => {
@@ -219,11 +226,17 @@ test('quiet panel: malformed, expired and denied responses never expose or silen
   await ui.answer({ ok: false, error: { code: 'denied' } });
   assert.ok(ui.find('连接私人安静时段'));
   ui.press('连接私人安静时段');
-  await ui.answer(ready());
+  await ui.answer(ready(night, { outcome: 'saved' }));
   assert.doesNotMatch(text(panel(ui)), /23:20|07:15/);
   ui.press('重新读取时段');
   await ui.answer(reply({ state: 'denied' }));
   assert.ok(ui.find('连接私人安静时段'));
+  // ready-on-Connect: current outcome opens the panel directly.
+  const direct = await enter(t);
+  direct.press('连接私人安静时段');
+  await direct.answer(ready());
+  assert.match(text(panel(direct)), /23:20 至次日 07:15/);
+  assert.ok(direct.find('修改时段'));
 });
 
 test('quiet panel: stale, mismatched or lost writes require review and never auto-retry', async t => {
@@ -280,7 +293,7 @@ test('quiet panel: transit, background, clock jumps, restart and page changes sc
     if (mode === 'restarted') assert.match(text(ui.root), /桥接连接已变化/);
     else if (mode !== 'dispose') {
       ui.press('重新读取时段');
-      assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+      assert.equal(ui.requests.at(-1).body.view, taskRequests(ui.requests)[0].body.view);
       await ui.answer(ready());
       assert.ok(ui.find('修改时段'));
     }

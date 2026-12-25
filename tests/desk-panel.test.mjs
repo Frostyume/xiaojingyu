@@ -85,6 +85,8 @@ const user = text => ({ role: 'user', text });
 const model = text => ({ role: 'assistant', text });
 const find = (ui, cls) => ui.root.querySelector('.' + cls);
 const words = node => node.walk().filter(n => n.tag !== 'style' && n.textContent).map(n => n.textContent).join(' ');
+const rpcRequests = target => target.filter(r => r.method !== 'consoleImage');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 const enter = async (t, status = snap, data = frame()) => {
   const ui = mounted(t);
   await ui.answer(status);
@@ -110,6 +112,9 @@ function send(ui, text) {
 
 test('desktop panel: no QQ or running bridge required, manual drafts, 8192 bound and safe streamed markup', async t => {
   const ui = await enter(t, reply({ state: 'unconfigured' }));
+  const mountImages = ui.requests.filter(r => r.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(r => themeArtPath.test(r.body.path)));
   assert.ok(find(ui, 'wh-welcome'));
   assert.ok(find(ui, 'wh-desktop'));
   ui.press('理清思路');
@@ -120,7 +125,7 @@ test('desktop panel: no QQ or running bridge required, manual drafts, 8192 bound
   field.onkeydown(composing);
   field.onkeydown({ key: 'Enter', shiftKey: true });
   send(ui, '文'.repeat(8193));
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   const original = '你可以读长消息吗？' + '行'.repeat(610);
   send(ui, '  ' + original + '  ');
   const { view, turn } = ui.requests.at(-1).body;
@@ -144,7 +149,7 @@ test('desktop panel: no QQ or running bridge required, manual drafts, 8192 bound
   assert.equal(log.querySelector('img'), undefined);
   assert.match(words(log), /<img src=x/);
   assert.equal(find(ui, 'wh-stop').hidden, true);
-  assert.ok(ui.requests.slice(1).every(r => r.method === 'desktop' && r.body.view === view));
+  assert.ok(rpcRequests(ui.requests).slice(1).every(r => r.method === 'desktop' && r.body.view === view));
 });
 
 test('desktop panel: stop interrupts only the active read, no stale message or automatic retry', async t => {
@@ -163,7 +168,7 @@ test('desktop panel: stop interrupts only the active read, no stale message or a
   assert.equal(ui.find('不应显示的旧消息'), undefined);
   assert.ok(ui.find('已停止生成，可以继续提问。'));
   ui.advance(600);
-  assert.equal(ui.requests.length, 5);
+  assert.equal(rpcRequests(ui.requests).length, 5);
   ui.press('清空桌面对话');
   assert.ok(find(ui, 'wh-dialog-review').open);
   ui.press('确认清空');
@@ -177,7 +182,7 @@ test('desktop panel: protected commands, timeout, malformed response and model f
   const ui = await enter(t);
   send(ui, '授权\u200d对话 012345abcdef');
   send(ui, '我的委托');
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   const original = send(ui, '帮我解释这段文字');
   ui.advance(10000);
   assert.equal(ui.requests.at(-1).signal.aborted, true);
@@ -199,10 +204,10 @@ test('desktop panel: protected commands, timeout, malformed response and model f
 
 test('desktop panel: paired dialogue never inherits desktop history or sends as the current model', async t => {
   const ui = await enter(t, snap, frame('ready', [user('仅桌面可见'), model('独立回答')]));
-  const desktop = ui.requests[1].body.view;
+  const desktop = rpcRequests(ui.requests)[1].body.view;
   write(ui, '草稿');
   ui.press('连接对话');
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   write(ui, '');
   ui.press('连接对话');
   const task = ui.requests.at(-1);
@@ -347,14 +352,14 @@ test('desktop panel: no mutation until an owner-bound read has completed', async
   const ui = mounted(t);
   await ui.answer(snap);
   const field = send(ui, '过早提交');
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   await ui.answer(reply({ state: 'ready', messages: [user('不可信')], turn: '' }));
   assert.equal(field.disabled, true);
   assert.equal(field.value, '');
   assert.doesNotMatch(words(ui.root), /不可信/);
   assert.match(words(find(ui, 'wh-desk-notice')), /桌面连接已变化/);
   send(ui, '禁止提交');
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
 });
 
 test('desktop panel: a change of owner discards both histories and the draft without replay', async t => {

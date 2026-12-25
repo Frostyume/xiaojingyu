@@ -26,7 +26,8 @@ test('隧道掉线会定期自动重建', () => {
   assert.match(bridge, /async function ensureBreezeTunnel\(/);
   assert.match(bridge, /ensure-breeze-tunnel\.mjs/);
   assert.match(bridge, /setInterval\(\(\) => void ensureBreezeTunnel\(\), 60 \* 1000\)/);
-  assert.match(bridge, /lastTunnelSpawnAt < 5 \* 60 \* 1000/);
+  assert.match(bridge, /const backoffMs = \[5, 15, 30, 60\]\[Math\.min\(tunnelFailStreak - 2, 3\)\] \* 60 \* 1000;/);
+  assert.match(bridge, /lastTunnelSpawnAt < backoffMs/);
 });
 
 test('僵死隧道先按端口清进程再重建（记录 PID + 只杀自己的 ssh）', () => {

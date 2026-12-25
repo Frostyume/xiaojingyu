@@ -38,8 +38,11 @@ test('preference transport: verify response type, origin, timing, update receipt
     { ...active, style: 'not valid', updatedAt: now }, { ...active, updatedAt: now },
     saved, { state: 'denied', style: 'steps' }]) assert.throws(() => receive(value));
   assert.throws(() => receive(saved, save));
-  assert.throws(() => receive(active, { op: 'preferenceConnect' }));
+  assert.throws(() => receive(saved, { op: 'preferenceConnect' }));
   assert.deepEqual(link, {});
+  const directLink = {};
+  assert.deepEqual(receivePreference(active, { op: 'preferenceConnect' }, directLink, now), { ...active, remainingMs: 30000 });
+  assert.equal(directLink.authorized, true);
   assert.deepEqual(receive(active), { ...active, remainingMs: 30000 });
   assert.throws(() => receive(challenge));
   assert.throws(() => receive({ ...saved, until: until - 1 }, save));

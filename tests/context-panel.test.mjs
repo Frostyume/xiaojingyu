@@ -85,6 +85,12 @@ const history = [{ role: 'user', text: '普通对话示例' }, { role: 'assistan
 const context = (changes = {}) => receipt({ state: 'context', revision, remainingMs: 300000, persona, history, omitted: 1, ...changes });
 const draft = '  🐳整理\n草稿  ';
 const bodyText = node => node.walk().map(el => el.textContent).join(' ');
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const operations = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request);
 async function opened(t, data = dialog(), modern = false) {
   const ui = mounted(t);
@@ -116,9 +122,10 @@ test('task question: only an explicit decision sends the scoped, versioned turn 
   const decision = ui.find('确认提问');
   decision.onclick();
   decision.onclick();
+  assertMountImages(requests);
   const data = requests.at(-1).body;
-  assert.equal(data.view, requests[1].body.view);
-  assert.equal(data.bridgeSession, requests[1].body.bridgeSession);
+  assert.equal(data.view, rpcRequests(requests)[1].body.view);
+  assert.equal(data.bridgeSession, rpcRequests(requests)[1].body.bridgeSession);
   assert.match(data.request.turn, /^[0-9a-f]{32}$/);
   assert.deepEqual(data.request, { op: 'dialogSend', turn: data.request.turn, text: question, revision, taskAccess: true });
   await answer(receipt({ state: 'stale' }));
@@ -195,16 +202,16 @@ if (process.env.WHALE_TEST_REACT_DIR) test('task question: narrow keyboard previ
 test('context panel: only trimmed UTF-8 length crosses the original view, while close preserves input and reminder', async t => {
   const ui = await opened(t, dialog(), true);
   const { modal, field, requests, press, answer } = ui;
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   for (const input of ['   ', draft, '汉'.repeat(480)]) {
     field.value = input;
-    const before = requests.length;
+    const before = rpcRequests(requests).length;
     press('查看上下文');
     assert.equal(modal.open, true);
     const query = requests.at(-1).body;
-    assert.equal(requests.length, before + 1);
-    assert.equal(query.view, requests[1].body.view);
-    assert.equal(query.bridgeSession, requests[1].body.bridgeSession);
+    assert.equal(rpcRequests(requests).length, before + 1);
+    assert.equal(query.view, rpcRequests(requests)[1].body.view);
+    assert.equal(query.bridgeSession, rpcRequests(requests)[1].body.bridgeSession);
     assert.deepEqual(query.request, { op: 'dialogContext', revision, draftBytes: Buffer.byteLength(input.trim()) });
     await answer(context());
     assert.equal(modal.querySelector('.wh-context-persona').textContent, persona);
@@ -218,7 +225,7 @@ test('context panel: only trimmed UTF-8 length crosses the original view, while 
     assert.equal(modal.children.length, 0);
     assert.equal(ui.root.querySelector('textarea'), field);
     assert.equal(field.value, input);
-    assert.equal(requests.length, before + 1);
+    assert.equal(rpcRequests(requests).length, before + 1);
   }
   assert.doesNotMatch(JSON.stringify(requests), /整理|🐳|普通对话示例|人格第一行/);
   press('确认提醒');

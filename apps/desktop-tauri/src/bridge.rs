@@ -337,3 +337,114 @@ impl Drop for BridgeHandle {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle_with_token(token: Option<&str>) -> BridgeHandle {
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy cmd process");
+        #[cfg(not(windows))]
+        let mut child = Command::new("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy true process");
+        let _ = child.wait();
+        let (_tx, rx) = mpsc::channel();
+        BridgeHandle {
+            child: Mutex::new(child),
+            stdin: Mutex::new(None),
+            _rx: Mutex::new(rx),
+            port: 43210,
+            reused: false,
+            url: "http://127.0.0.1:43210/app".to_string(),
+            launch_token: Mutex::new(token.map(str::to_string)),
+        }
+    }
+
+    #[test]
+    fn parse_ready_accepts_valid_loopback_app_events() {
+        let fresh = r#"{"event":"ready","url":"http://127.0.0.1:43210/app","port":43210,"reused":false}"#;
+        assert_eq!(
+            parse_ready(fresh),
+            Some(("http://127.0.0.1:43210/app".to_string(), 43210, false))
+        );
+
+        let reused = r#"{"event":"ready","url":"http://127.0.0.1:43210/app","port":43210,"reused":true}"#;
+        assert_eq!(
+            parse_ready(reused),
+            Some(("http://127.0.0.1:43210/app".to_string(), 43210, true))
+        );
+    }
+
+    #[test]
+    fn parse_ready_rejects_invalid_events_and_urls() {
+        let rejected = [
+            r#"{"event":"starting","url":"http://127.0.0.1:43210/app","port":43210}"#,
+            r#"{"event":"ready","url":"http://localhost:43210/app","port":43210}"#,
+            r#"{"event":"ready","url":"http://192.168.1.1:43210/app","port":43210}"#,
+            r#"{"event":"ready","url":"http://example.com:43210/app","port":43210}"#,
+            r#"{"event":"ready","url":"https://127.0.0.1:43210/app","port":43210}"#,
+            r#"{"event":"ready","url":"http://127.0.0.1:43211/app","port":43210}"#,
+            r#"{"event":"ready","url":"http://127.0.0.1:0/app","port":0}"#,
+            r#"{"event":"ready","url":"http://127.0.0.1:43210/","port":43210}"#,
+            r#"{"event":"ready","url":"http://127.0.0.1:43210/admin","port":43210}"#,
+            r#"{"event":"ready","url":"http://user@127.0.0.1:43210/app","port":43210}"#,
+        ];
+        for line in rejected {
+            assert_eq!(parse_ready(line), None, "expected {line} to be rejected");
+        }
+        let with_creds = format!(
+            r#"{{"event":"ready","url":"{}{}127.0.0.1:43210/app","port":43210}}"#,
+            "http://", "u:p@"
+        );
+        assert_eq!(
+            parse_ready(&with_creds),
+            None,
+            "expected credentialed url to be rejected"
+        );
+    }
+
+    #[test]
+    fn sanitize_code_strips_controls_caps_length_and_falls_back_to_unknown() {
+        assert_eq!(sanitize_code(None), "unknown");
+        assert_eq!(sanitize_code(Some("")), "unknown");
+        assert_eq!(sanitize_code(Some("!!!\n\t\x00")), "unknown");
+        assert_eq!(sanitize_code(Some("E_AUTH-01\x07\n!bad")), "E_AUTH-01bad");
+
+        let long = "a".repeat(100);
+        let sanitized = sanitize_code(Some(&long));
+        assert_eq!(sanitized.len(), 64);
+        assert!(sanitized.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn clean_excerpt_strips_controls_joins_lines_and_caps_tail() {
+        let raw = "  first\x07 line \n\n\x00 second\tline  \n";
+        assert_eq!(clean_excerpt(raw, 100), "first line | secondline");
+
+        let long = "0123456789abcdefghij";
+        assert_eq!(clean_excerpt(long, 6), "efghij");
+
+        assert_eq!(clean_excerpt("\x00\x07  \n\t\n", 50), "");
+    }
+
+    #[test]
+    fn take_token_is_repeatable_and_preserves_none() {
+        let with_token = handle_with_token(Some("tok-reload-123"));
+        assert_eq!(with_token.take_token().as_deref(), Some("tok-reload-123"));
+        assert_eq!(with_token.take_token().as_deref(), Some("tok-reload-123"));
+        assert_eq!(with_token.take_token().as_deref(), Some("tok-reload-123"));
+
+        let without_token = handle_with_token(None);
+        assert_eq!(without_token.take_token(), None);
+        assert_eq!(without_token.take_token(), None);
+    }
+}

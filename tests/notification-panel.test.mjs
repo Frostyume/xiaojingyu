@@ -91,6 +91,13 @@ const today = (settings, changes = {}) => ready({
   ...(settings ? { notificationPolicy: settings } : {}), ...changes,
 });
 const ops = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request);
+const taskRequests = target => target.filter(r => r.method === 'tasks');
+const nonImageRequests = target => target.filter(r => r.method !== 'consoleImage');
+const assertMountImages = target => {
+  const images = target.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const text = node => node.walk().filter(el => el.tag !== 'style').map(el => el.textContent).join(' ');
 const rules = ui => ui.root.querySelector('.wh-notification-policy');
 const summary = ui => ui.root.querySelector('.wh-today-digest');
@@ -123,7 +130,8 @@ test('notification panel: settings links do not request data, authorize applicat
   assert.ok(ui.find('连接应用台'));
   ui.press('系统设置');
   ui.press('管理每日待办订阅');
-  assert.equal(ui.requests.length, 1);
+  assertMountImages(ui.requests);
+  assert.equal(nonImageRequests(ui.requests).length, 1);
   assert.equal(ui.find('通知设置'), undefined);
   ui.press('连接我的委托');
   await ui.answer(pending);
@@ -141,7 +149,7 @@ test('notification panel: settings links do not request data, authorize applicat
   assert.match(text(rules(ui)), /桥接本机时间.*委托提醒.*23:30–08:30.*静默中.*顺延.*生活管家通知.*10:00–13:00.*当前不在静默时段.*跳过或延后/);
   assert.deepEqual(ops(ui).at(-1), { op: 'today' });
   assert.equal(ops(ui).length, 3);
-  assert.equal(new Set(ui.requests.slice(1).map(r => r.body.view)).size, 1);
+  assert.equal(new Set(taskRequests(ui.requests).map(r => r.body.view)).size, 1);
 });
 
 test('notification panel: subscription pause and resume use only locate and one versioned confirmation apiece', async t => {

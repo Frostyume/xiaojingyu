@@ -7,6 +7,8 @@ import http from 'node:http';
 import { bridgeHarness } from './bridge-harness.mjs';
 import { validateField, validateConfigPatch } from '../runtime/kernel/config-schema.js';
 import * as onboarding from '../runtime/kernel/onboarding.js';
+import { createPersonalRouteHandler } from '../console/routes-personal.js';
+import { atomicWriteJson, readJsonSafe } from '../runtime/kernel/state-file.js';
 import {
   ONBOARDING_PRESETS,
   getOnboardingPreset,
@@ -528,4 +530,68 @@ test('bridge onboarding routes: status/probe/preset stay behind console auth, dr
   const after = await call('/api/onboarding/status');
   assert.equal(after.status, 200);
   assert.equal(after.json.ok, true);
+});
+
+test('POST /api/onboarding/preset works on blank cfg = {} using config.example.json and still rejects unknown keys', async (t) => {
+  const root = tempDir(t, 'onboarding-blank-');
+  const configFile = path.join(root, 'config.json');
+  fs.writeFileSync(path.join(root, 'config.example.json'), JSON.stringify(exampleCfg, null, 2));
+  const cfg = {};
+  const makeHandler = (extra = {}) => createPersonalRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => path.join(root, 'state'),
+    readConfigObject: (file) => (fs.existsSync(file) ? readJsonSafe(file, {}, true) : {}),
+    writeConfigFile: (next) => atomicWriteJson(configFile, next),
+    resyncFeatureSchedules: () => {},
+    log: () => {},
+    ...extra,
+  });
+  const callPreset = async (handler, body) => {
+    let status = 200;
+    let json = null;
+    const handled = await handler({
+      req: { method: 'POST' },
+      url: new URL('http://127.0.0.1/api/onboarding/preset'),
+      readBody: async () => body,
+      sendJson: (obj, code = 200) => { status = code; json = obj; },
+    });
+    assert.equal(handled, true);
+    return { status, json };
+  };
+
+  const handler = makeHandler();
+  const dry = await callPreset(handler, { presetId: 'desktop-only', dryRun: true });
+  assert.equal(dry.status, 200);
+  assert.equal(dry.json.ok, true);
+  assert.equal(dry.json.dryRun, true);
+  assert.equal(dry.json.presetId, 'desktop-only');
+  assert.equal(fs.existsSync(configFile), false, 'dryRun:true must not create config.json');
+
+  const typoHandler = makeHandler({
+    getOnboardingPreset: () => ({
+      id: 'typo-preset',
+      name: 'Typo',
+      cautions: [],
+      patch: { 'features.typoUnknownKey': true },
+    }),
+  });
+  const typo = await callPreset(typoHandler, { presetId: 'typo-preset', dryRun: false });
+  assert.equal(typo.status, 400);
+  assert.equal(typo.json.ok, false);
+  assert.equal(typo.json.code, 'preset-invalid');
+  assert.equal(fs.existsSync(configFile), false, 'invalid preset must not write config.json');
+
+  const applied = await callPreset(handler, { presetId: 'desktop-only', dryRun: false });
+  assert.equal(applied.status, 200);
+  assert.equal(applied.json.ok, true);
+  assert.equal(applied.json.dryRun, false);
+  assert.equal(applied.json.presetId, 'desktop-only');
+  assert.ok(fs.existsSync(configFile));
+  const disk = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  assert.equal(disk.configVersion, 2);
+  assert.equal(disk.features.voice, false);
+  assert.equal(disk.simulation.lifeButler.enabled, true);
+  assert.equal(cfg.features.voice, false);
+  assert.equal(cfg.simulation.lifeButler.enabled, true);
 });

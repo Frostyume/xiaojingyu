@@ -238,3 +238,45 @@ fn main() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_snowluma_url;
+
+    #[test]
+    fn validate_snowluma_url_accepts_loopback_root() {
+        for raw in ["http://127.0.0.1:5099", "http://127.0.0.1:5099/"] {
+            let parsed = validate_snowluma_url(raw)
+                .unwrap_or_else(|err| panic!("expected {raw} to be accepted, got: {err}"));
+            assert_eq!(parsed.scheme(), "http");
+            assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+            assert_eq!(parsed.port(), Some(5099));
+        }
+    }
+
+    #[test]
+    fn validate_snowluma_url_rejects_non_loopback_or_extra_components() {
+        let rejected = [
+            "https://127.0.0.1:5099",
+            "http://localhost:5099",
+            "http://192.168.1.1:5099",
+            "http://example.com:5099",
+            "http://127.0.0.1:5099/admin",
+            "http://127.0.0.1:5099/?a=1",
+            "http://127.0.0.1:5099/#x",
+            "http://user@127.0.0.1:5099/",
+            "http://127.0.0.1:0/",
+        ];
+        for raw in rejected {
+            assert!(
+                validate_snowluma_url(raw).is_err(),
+                "expected {raw} to be rejected"
+            );
+        }
+        let with_creds = format!("{}{}127.0.0.1:5099/", "http://", "u:p@");
+        assert!(
+            validate_snowluma_url(&with_creds).is_err(),
+            "expected credentialed url to be rejected"
+        );
+    }
+}

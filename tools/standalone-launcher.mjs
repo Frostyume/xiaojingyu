@@ -23,6 +23,8 @@ import { createMemoryRouteHandler } from '../console/routes-memory.js';
 import { createGovernanceRouteHandler } from '../console/routes-governance.js';
 import { createActionLedger } from '../runtime/kernel/action-envelope.js';
 import { requestRestart } from '../runtime/kernel/supervisor.js';
+import { buildConfigSchema, CONFIG_VERSION } from '../runtime/kernel/config-schema.js';
+import { deepMerge } from '../runtime/kernel/health.js';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -644,7 +646,14 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
     getOwnerCommitments: () => null,
     getLifeButler: () => null,
     isNightQuietNow: () => false,
-    readConfigObject: (file) => readJsonSafe(file, {}, true),
+    readConfigObject: (file) => {
+      if (!fs.existsSync(file)) return {};
+      const parsed = readJsonSafe(file, null, true);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`config.json 顶层不是对象，已拒绝改写：${file}`);
+      }
+      return parsed;
+    },
     writeConfigFile: (next) => atomicWriteJson(path.join(root, 'config.json'), next),
     resyncFeatureSchedules: () => {},
     log: () => {},
@@ -765,6 +774,22 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
       }
       if (req.method === 'GET' && url.pathname === '/api/reliability') {
         sendJson({ ok: true, queues: { outboxPending: 0, outboxDead: 0, inboxUnprocessed: 0 } });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/config/schema') {
+        const exampleRaw = readJsonSafe(path.join(root, 'config.example.json'), {});
+        const exampleCfg = exampleRaw && typeof exampleRaw === 'object' && !Array.isArray(exampleRaw) ? exampleRaw : {};
+        const fileRaw = readJsonSafe(path.join(root, 'config.json'), {});
+        const fileCfg = fileRaw && typeof fileRaw === 'object' && !Array.isArray(fileRaw) ? fileRaw : {};
+        const schema = buildConfigSchema(deepMerge(exampleCfg, cfg));
+        sendJson({
+          ok: true,
+          ...schema,
+          configVersion: CONFIG_VERSION,
+          fileVersion: Number(fileCfg.configVersion) || 1,
+          migrationNotes: [],
+          validationErrors: Array.isArray(cfg.configValidation?.errors) ? cfg.configValidation.errors : [],
+        });
         return;
       }
       if (await handlePersonalRequest({ req, url, readBody, sendJson })) return;

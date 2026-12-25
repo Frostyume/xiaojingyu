@@ -79,12 +79,18 @@ const setAccount = (root, name) => {
   choice.onchange();
 };
 const hex = /^[0-9a-f]{32}$/;
+const rpcRequests = target => target.filter(r => r.method !== 'consoleImage');
+const taskRequests = target => target.filter(r => r.method === 'tasks');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 
 test('mail panel: independent grant, explicit fetch, local save and confirmed deletion with fresh turns', async t => {
   const { press, find, root, requests, answer, advance } = mounted(t);
   await answer(snapshot);
   press('邮件中心');
-  assert.equal(requests.length, 1);
+  const mountImages = requests.filter(r => r.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(r => themeArtPath.test(r.body.path)));
+  assert.equal(rpcRequests(requests).length, 1);
   press('连接邮件');
   await answer(pending);
   assert.ok(find('授权邮件 123456abcdef'));
@@ -92,11 +98,11 @@ test('mail panel: independent grant, explicit fetch, local save and confirmed de
   await answer(ready());
   assert.equal(find('查未读').disabled, true);
   setAccount(root, 'work');
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
   press('查未读');
   await answer(ready('loading'));
   advance(1999);
-  assert.equal(requests.length, 4);
+  assert.equal(rpcRequests(requests).length, 4);
   advance(1);
   assert.deepEqual(requests.at(-1).body.request, { op: 'mailRead' });
   await answer(ready('headers', [header], {}, grant - 1000));
@@ -109,7 +115,7 @@ test('mail panel: independent grant, explicit fetch, local save and confirmed de
     assert.equal(save.disabled, true);
     save.onclick();
   }
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
   input.value = draft.body;
   input.oninput();
   save.onclick();
@@ -120,7 +126,7 @@ test('mail panel: independent grant, explicit fetch, local save and confirmed de
   press('查看草稿');
   assert.ok(find(draft.body));
   press('删除草稿');
-  assert.equal(requests.length, 6);
+  assert.equal(rpcRequests(requests).length, 6);
   press('取消');
   press('查看草稿');
   press('删除草稿');
@@ -131,10 +137,10 @@ test('mail panel: independent grant, explicit fetch, local save and confirmed de
   await answer({ ok: true, value: { state: 'closed' } });
   assert.equal(root.querySelector('select'), undefined);
   assert.equal(find('重新读取邮件'), undefined);
-  const views = requests.slice(1).map(x => x.body.view);
+  const views = taskRequests(requests).map(x => x.body.view);
   assert.equal(new Set(views).size, 1);
   assert.match(views[0], hex);
-  const actions = requests.slice(1).map(x => x.body.request);
+  const actions = taskRequests(requests).map(x => x.body.request);
   const turns = actions.filter(x => x.turn).map(x => x.turn);
   assert.equal(new Set(turns).size, 3);
   for (const turn of turns) assert.match(turn, hex);
@@ -164,7 +170,7 @@ test('mail panel: chat opens a private card locally, outgoing text and expired f
   press('连接邮件');
   await answer(ready('headers', [header]));
   const mailView = requests.at(-1).body.view;
-  assert.notEqual(mailView, requests[1].body.view);
+  assert.notEqual(mailView, taskRequests(requests)[0].body.view);
   press('草拟回复');
   const input = root.querySelector('input'), save = find('保存本地草稿');
   input.value = draft.body;
@@ -235,7 +241,7 @@ test('mail panel: reloading drafts cannot announce an earlier write as a fresh s
   press('重新读取邮件');
   await answer(ready('deleted'));
   assert.equal(find('已删除本地草稿。已查看的 QQ 消息仍保留。'), undefined);
-  assert.deepEqual(requests.slice(1).map(r => r.body.request), [{ op: 'mailConnect' }, { op: 'mailRead' }]);
+  assert.deepEqual(taskRequests(requests).map(r => r.body.request), [{ op: 'mailConnect' }, { op: 'mailRead' }]);
 });
 
 async function browser(t) {

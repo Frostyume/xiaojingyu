@@ -83,6 +83,12 @@ const ready = (style = 'default', changes = {}) => receipt({ state: 'ready', rem
 const reading = receipt({ state: 'ready', until, remainingMs: 30000, page: 0, total: 1,
   rows: [{ id: 'p_0123456789abcdef', title: '独立授权收藏', at: Date.now(), link: 'https://github.com/owner/example' }] });
 const text = ui => ui.root.querySelector('.wh-preference').walk().map(el => el.textContent).join(' ');
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const operations = ui => ui.requests.filter(r => r.method === 'tasks').map(r => r.body.request);
 async function memory(t, modern = false) {
   const ui = mounted(t);
@@ -106,7 +112,8 @@ test('preference panel: grant, list, and dialogue are separate; no implicit requ
   const ui = await connected(t, pending(), true);
   const { press, answer, requests } = ui;
   assert.ok(ui.find('授权偏好 012345abcdef'));
-  const view = requests[1].body.view;
+  assertMountImages(requests);
+  const view = rpcRequests(requests)[1].body.view;
   assert.match(view, /^[a-f0-9]{32}$/);
   press('连接阅读清单');
   await answer(reading);
@@ -130,7 +137,7 @@ test('preference panel: grant, list, and dialogue are separate; no implicit requ
   press('与我对话');
   press('连接对话');
   assert.notEqual(requests.at(-1).body.view, view);
-  assert.ok(requests.slice(1).every(item => item.body.bridgeSession === 'a'.repeat(32)));
+  assert.ok(rpcRequests(requests).slice(1).every(item => item.body.bridgeSession === 'a'.repeat(32)));
   assert.doesNotMatch(JSON.stringify(requests), /简短回答|独立授权收藏|授权偏好|当前偏好/);
 });
 
@@ -198,7 +205,7 @@ test('preference panel: selection requires a fresh second decision for save, cha
     assert.match(turn, /^[0-9a-f]{32}$/);
     assert.ok(!turns.has(turn));
     turns.add(turn);
-    assert.equal(requests.at(-1).body.view, requests[1].body.view);
+    assert.equal(requests.at(-1).body.view, rpcRequests(requests)[1].body.view);
     assert.deepEqual(rest, { op: 'preferenceSave', style, revision: last });
     const updatedAt = style === 'default' ? 0 : new Date(2026, 0, 3, 7, 4).getTime();
     await answer(ready(style, { outcome: style === 'default' ? 'deleted' : 'saved', revision: next, updatedAt }));
@@ -296,7 +303,7 @@ test('preference panel: a hidden page, navigation or a timeout cancels confirmat
     event('pageshow');
     assert.match(text(ui), /未能核实更改结果/);
     press('重新读取偏好');
-    assert.equal(requests.at(-1).body.view, requests[1].body.view);
+    assert.equal(requests.at(-1).body.view, rpcRequests(requests)[1].body.view);
     await answer(ready('default', { revision: changed }));
     assert.ok(ui.find('当前偏好 · 跟随角色'));
     assert.doesNotMatch(text(ui), /已删除对话偏好/);
@@ -329,7 +336,7 @@ test('preference panel: expiry, restart and stale controls release private mater
   restart.press('重新连接工作空间');
   await restart.answer(receipt({ ...snapshot(true).value, bridgeSession: 'f'.repeat(32) }));
   restart.press('连接对话偏好');
-  assert.notEqual(restart.requests.at(-1).body.view, restart.requests[1].body.view);
+  assert.notEqual(restart.requests.at(-1).body.view, rpcRequests(restart.requests)[1].body.view);
   assert.equal(restart.requests.at(-1).body.bridgeSession, 'f'.repeat(32));
   assert.deepEqual(operations(restart), [{ op: 'preferenceConnect' }, { op: 'preferenceRead' }, { op: 'preferenceConnect' }]);
 });
@@ -371,12 +378,18 @@ test('preference panel: a missing host link releases the view on read or close, 
   assert.equal(operations(ui).length, 6);
 });
 
-test('preference panel: only a pending grant can open a new view, expired grants stay reconnectable', async t => {
+test('preference panel: ready/current connects directly, invalid ready outcome is rejected, expired grants stay reconnectable', async t => {
+  // v2.3.2 ready-on-Connect (commit 2673ab9): preferenceConnect accepts ready/current directly
+  // while still rejecting non-current outcomes such as saved.
+  const rejected = await memory(t);
+  rejected.press('连接对话偏好');
+  await rejected.answer(ready('brief', { outcome: 'saved' }));
+  assert.equal(rejected.root.querySelector('.wh-preference-current'), undefined);
   const ui = await memory(t);
   ui.press('连接对话偏好');
   await ui.answer(ready('brief'));
-  assert.equal(ui.root.querySelector('.wh-preference-current'), undefined);
-  ui.press('重新读取偏好');
+  assert.ok(ui.root.querySelector('.wh-preference-current'));
+  ui.press('刷新偏好');
   await ui.answer(receipt({ state: 'denied' }));
   ui.press('连接对话偏好');
   await ui.answer(pending());

@@ -88,15 +88,23 @@ const dialogue = reply({ state: 'ready', until: Date.now() + 300000, remainingMs
   model: 'offline', messages: [{ role: 'user', text: '既有合成消息', cards: [] }],
 } });
 const ops = ui => ui.requests.filter(item => item.method === 'tasks').map(item => item.body.request);
+const mountImages = requests => requests.filter(r => r.method === 'consoleImage');
+const nonImageRequests = requests => requests.filter(r => r.method !== 'consoleImage');
+const assertMountImages = requests => {
+  const images = mountImages(requests);
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const text = node => node.walk().filter(el => el.tag !== 'style').map(el => el.textContent).join(' ');
 const panel = ui => ui.root.querySelector('.wh-brief');
 
 async function home(t, response = snapshot(brief)) {
   const ui = mounted(t);
   await ui.answer(response);
+  assertMountImages(ui.requests);
   assert.equal(ui.find('与我对话')['aria-current'], 'page');
   ui.press('今日概览');
-  assert.equal(ui.requests.length, 1);
+  assert.equal(nonImageRequests(ui.requests).length, 1);
   return ui;
 }
 
@@ -162,7 +170,7 @@ test('brief panel: navigation to tasks, calendar and daily approvals never reque
     assert.deepEqual(ops(ui), []);
     ui.press('今日概览');
   }
-  assert.equal(ui.requests.length, 1);
+  assert.equal(nonImageRequests(ui.requests).length, 1);
 });
 
 test('brief panel: explicit chat navigation prefills only after a grant and a shortcut will not overwrite an existing draft', async t => {
@@ -211,7 +219,7 @@ test('brief panel: elapsed snapshot lifetime, resumed page and detached controls
     assert.ok(ui.find('状态已过期，请刷新。'));
     old.onclick();
     assert.equal(ui.find('今日概览')['aria-current'], 'page');
-    assert.equal(ui.requests.length, 1);
+    assert.equal(nonImageRequests(ui.requests).length, 1);
     ui.press('刷新');
     await ui.answer(snapshot(brief));
     assert.ok(panel(ui));

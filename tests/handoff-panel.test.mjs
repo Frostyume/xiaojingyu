@@ -112,6 +112,8 @@ const pending = reply({ state: 'pending', code: 'ab0123456789', remainingMs: 120
 const paired = (model = 'offline', messages = []) => reply({ state: 'ready', remainingMs: 900000,
   until: at + 900000, dialog: { model, messages } });
 const latest = ui => ui.requests.at(-1).body;
+const rpcRequests = target => target.filter(r => r.method !== 'consoleImage');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 const desktopField = ui => find(ui, 'wh-desktop-form')?.querySelector('textarea');
 const pairedField = ui => find(ui, 'wh-paired')?.querySelector('textarea');
 const relay = ui => {
@@ -129,8 +131,11 @@ const prompt = '明天 10:00 提醒我读书';
 
 test('handoff panel: Enter only offers a transfer, pairing rechecks the original desktop and never auto-sends', async t => {
   const ui = await enter(t, snap, frame('offline'));
+  const mountImages = ui.requests.filter(r => r.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(r => themeArtPath.test(r.body.path)));
   const old = send(ui, prompt);
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   assert.equal(old.value, prompt);
   assert.equal(find(ui, 'wh-desk-notice').hidden, true);
   relay(ui);
@@ -144,7 +149,7 @@ test('handoff panel: Enter only offers a transfer, pairing rechecks the original
   assert.deepEqual(latest(ui), { view, request: { op: 'dialogRead' } });
   await ui.answer(paired());
   assert.equal(pairedField(ui), undefined);
-  assert.deepEqual(latest(ui), ui.requests[1].body);
+  assert.deepEqual(latest(ui), rpcRequests(ui.requests)[1].body);
   await ui.answer(frame('offline'));
   noText(ui);
   const field = pairedField(ui);
@@ -193,7 +198,7 @@ test('handoff panel: local reminder and query forms never route to the desktop m
     send(ui, text);
     assert.equal(field.value, '');
   }
-  assert.equal(ui.requests.length, 2);
+  assert.equal(rpcRequests(ui.requests).length, 2);
   send(ui, '聊聊你喜欢的书');
   assert.equal(latest(ui).op, 'send');
 });
@@ -205,7 +210,7 @@ test('handoff panel: unsupported, abandoned and unavailable pairing restore only
     if (mode === 'noAccess') {
       assert.equal(find(ui, 'wh-handoff-open').hidden, true);
       ui.press('转到授权对话');
-      assert.equal(ui.requests.length, 2);
+      assert.equal(rpcRequests(ui.requests).length, 2);
     } else {
       relay(ui);
       if (mode === 'cancel') {

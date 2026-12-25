@@ -18,17 +18,22 @@ const card = { kind: 'reminder', title: '整理材料', detail: '明天 10:00，
 const hex = /^[a-f0-9]{32}$/;
 
 const snapshot = { ok: true, value: { state: 'snapshot', at: Date.now(), taskAccess: true, remainingMs: 30000 } };
+const rpcRequests = target => target.filter(r => r.method !== 'consoleImage');
+const themeArtPath = /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/;
 
 test('dialog panel: the DSH view reads nothing private before consent and drops late answers on exit', async t => {
   const { press, find, answer, requests, selected } = mounted(t);
   await answer(snapshot);
-  assert.deepEqual(requests.map(r => r.method), ['snapshot']);
+  const mountImages = requests.filter(r => r.method === 'consoleImage');
+  assert.equal(mountImages.length, 6);
+  assert.ok(mountImages.every(r => themeArtPath.test(r.body.path)));
+  assert.deepEqual(rpcRequests(requests).map(r => r.method), ['snapshot']);
   press('连接对话');
   const { view } = requests.at(-1).body;
   assert.match(view, hex);
   await answer(pending);
   assert.ok(find('授权对话 12ab34cd56ef'));
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   press('检查授权');
   await answer(ready([assistant('核对本次会话')]));
   assert.ok(find('核对本次会话'));
@@ -39,7 +44,7 @@ test('dialog panel: the DSH view reads nothing private before consent and drops 
   press('与我对话');
   assert.equal(find('迟到的答复'), undefined);
   assert.equal(find('核对本次会话'), undefined);
-  assert.deepEqual(requests.slice(1).map(r => [r.channel, r.method, r.body]),
+  assert.deepEqual(rpcRequests(requests).slice(1).map(r => [r.channel, r.method, r.body]),
     ['dialogConnect', 'dialogRead', 'dialogRead'].map(op => ['/whale-workspace', 'tasks', { view, request: { op } }]));
   press('重新读取对话');
   await answer(ready([assistant('核对本次会话')]));
@@ -60,7 +65,7 @@ test('dialog panel: only the latest live reminder is actionable, foreign fields 
   const original = find('确认提醒');
   press('确认提醒');
   original.onclick();
-  assert.equal(requests.length, 4);
+  assert.equal(rpcRequests(requests).length, 4);
   const { turn } = requests.at(-1).body.request;
   assert.match(turn, hex);
   assert.deepEqual(requests.at(-1).body.request, { op: 'dialogDecide', ticket: card.ticket, turn, accept: true });
@@ -250,7 +255,7 @@ test('dialog panel: QQ access requires an explicit revision-bound choice, not a 
   press('取消');
   old.onclick();
   assert.equal(review.open, false);
-  assert.equal(requests.length, 2);
+  assert.equal(rpcRequests(requests).length, 2);
   press('共享到 QQ');
   press('确认替换');
   const { turn } = requests.at(-1).body.request;
@@ -267,7 +272,7 @@ test('dialog panel: QQ access requires an explicit revision-bound choice, not a 
   await answer(sharedFrame([first, second]));
   assert.equal(find('当前共享'), undefined);
   assert.equal(find('撤回共享'), undefined);
-  assert.equal(requests.length, 4);
+  assert.equal(rpcRequests(requests).length, 4);
 });
 
 test('dialog panel: clear while waiting is separately confirmed, stale controls and invalid shares stay inert', async t => {
@@ -281,7 +286,7 @@ test('dialog panel: clear while waiting is separately confirmed, stale controls 
   await answer(sharedFrame([first], { shared: first.shareId }, 'busy'));
   press('清空对话');
   assert.ok(find('正在等待的回复也将中止。'));
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
   const old = find('确认清空');
   press('确认清空');
   old.onclick();
@@ -289,7 +294,7 @@ test('dialog panel: clear while waiting is separately confirmed, stale controls 
   assert.match(turn, hex);
   assert.deepEqual(requests.at(-1).body.request, { op: 'dialogClear', revision, turn });
   await answer(sharedFrame([], { revision: newer }));
-  assert.equal(requests.length, 4);
+  assert.equal(rpcRequests(requests).length, 4);
   assert.equal(find(first.text), undefined);
   assert.equal(find('当前共享'), undefined);
   assert.ok(root.querySelector('textarea'));
@@ -328,14 +333,14 @@ test('dialog panel: calendar only fills a question and a slot needs a preview fo
   const old = find('明天日程');
   press('填入空档查询');
   old.onclick();
-  assert.equal(requests.length, 1);
+  assert.equal(rpcRequests(requests).length, 1);
   press('连接对话');
   await answer(pending);
   press('检查授权');
   await answer(sharedFrame([]));
   const field = root.querySelector('textarea');
   assert.equal(field.value, '帮我找今天 30 分钟空档');
-  assert.equal(requests.length, 3);
+  assert.equal(rpcRequests(requests).length, 3);
   root.querySelector('form').onsubmit({ preventDefault() {} });
   assert.equal(requests.at(-1).body.request.text, '帮我找今天 30 分钟空档');
   await answer(candidates());
@@ -348,7 +353,7 @@ test('dialog panel: calendar only fills a question and a slot needs a preview fo
     input.oninput();
     assert.equal(preview.disabled, true);
     preview.onclick();
-    assert.equal(requests.length, 4);
+    assert.equal(rpcRequests(requests).length, 4);
   }
   input.value = '  整理复盘材料  ';
   input.oninput();
@@ -359,10 +364,10 @@ test('dialog panel: calendar only fills a question and a slot needs a preview fo
   const request = requests.at(-1).body.request;
   assert.match(request.turn, hex);
   assert.deepEqual(request, { op: 'dialogSlot', turn: request.turn, slot: candidate().slot, goal: '整理复盘材料' });
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
   await answer(sharedFrame([assistant('请确认起点提醒', [card])]));
   assert.equal(find('在起点提醒我'), undefined);
-  assert.equal(requests.length, 5);
+  assert.equal(rpcRequests(requests).length, 5);
   press('确认提醒');
   assert.equal(requests.at(-1).body.request.op, 'dialogDecide');
   assert.equal(requests.at(-1).body.request.accept, true);

@@ -24,6 +24,8 @@ function mounted(t) {
     replaceChildren(...items) { this.children = items; }
     setAttribute(name, value) { this[name] = value; }
     removeAttribute(name) { delete this[name]; }
+    addEventListener() {}
+    removeEventListener() {}
     walk() { return [this, ...this.children.flatMap(item => item.walk())]; }
     focus() {}
     querySelectorAll(tag) { return this.walk().filter(node => node.tag === tag); }
@@ -68,6 +70,12 @@ function mounted(t) {
   return { root, find, press, answer, requests, advance, event, dispose, selected: () => selected };
 }
 
+const rpcRequests = list => list.filter(r => r.method !== 'consoleImage');
+const assertMountImages = list => {
+  const images = list.filter(r => r.method === 'consoleImage');
+  assert.equal(images.length, 6);
+  assert.ok(images.every(r => /^\/live-assets\/whale-theme-(hero|ribbon|pendant|hourglass|whale|lantern)\.png$/.test(r.body.path)));
+};
 const snapshot = (modern = false) => ({ ok: true, value: {
   state: 'snapshot', at: Date.now(), remainingMs: 30000, taskAccess: true, appAccess: true, writable: true,
   delegations: { enabled: true }, ...(modern ? { bridgeSession: 'a'.repeat(32) } : {}),
@@ -113,7 +121,8 @@ test('private screen: pagehide removes all pending codes without dropping their 
     assert.equal(!!ui.root.querySelector('code'), false, route[0]);
     ui.event('pageshow');
     stale.onclick();
-    assert.equal(ui.requests.length, 2);
+    assertMountImages(ui.requests);
+    assert.equal(rpcRequests(ui.requests).length, 2);
     ui.press(route[2]);
     assert.equal(ui.requests.at(-1).body.view, first.view);
     assert.equal(ui.requests.at(-1).body.request.op, route[3]);
@@ -138,7 +147,7 @@ test('private screen: visibility clears ready tasks, reading and application det
     assert.equal(!!ui.find(route[5]), false);
     assert.equal(ui.requests.filter(r => r.method === 'tasks').length, 1);
     ui.press(route[2]);
-    assert.equal(ui.requests.at(-1).body.view, ui.requests[1].body.view);
+    assert.equal(ui.requests.at(-1).body.view, rpcRequests(ui.requests)[1].body.view);
     await ui.answer(route[4]);
     assert.ok(ui.find(route[5]));
   }
@@ -155,7 +164,7 @@ test('private screen: hidden reads and in-flight changes cannot repopulate stale
     ui.event('pageshow');
     await ui.answer(route[4]);
     assert.equal(ui.find(route[5]), undefined);
-    assert.equal(ui.requests.length, 3);
+    assert.equal(rpcRequests(ui.requests).length, 3);
   }
   const ui = await opened(t, routes[2], review);
   ui.press('应用本次变更');
@@ -167,7 +176,7 @@ test('private screen: hidden reads and in-flight changes cannot repopulate stale
   ui.event('visibilitychange', false);
   assert.match(ui.root.querySelector('.wh-task-notice').textContent, /核对结果/);
   ui.press('重新读取应用');
-  assert.deepEqual(ui.requests.slice(1).map(r => r.body.request.op), ['appConnect', 'appApply', 'appRead']);
+  assert.deepEqual(rpcRequests(ui.requests).slice(1).map(r => r.body.request.op), ['appConnect', 'appApply', 'appRead']);
 });
 
 test('private screen: suspended timers cannot expose expired activities, application review or approval codes', async t => {
@@ -178,7 +187,7 @@ test('private screen: suspended timers cannot expose expired activities, applica
       ui.event('pageshow');
       assert.equal(!!ui.find(route[5]), false, route[0]);
       assert.equal(!!ui.root.querySelector('code'), false, route[0]);
-      assert.equal(ui.requests.length, 2);
+      assert.equal(rpcRequests(ui.requests).length, 2);
     }
   }
   const ui = await opened(t, routes[0], task);
@@ -193,7 +202,7 @@ test('private screen: suspended timers cannot expose expired activities, applica
   const apps = await opened(t, routes[2], review);
   apps.advance(0, 31000);
   apps.press('应用本次变更');
-  assert.equal(apps.requests.length, 2);
+  assert.equal(rpcRequests(apps.requests).length, 2);
   assert.equal(apps.find('应用本次变更'), undefined);
 });
 
@@ -206,7 +215,7 @@ test('private screen: returning after summary expiry permits only a manual read 
     ui.event('pageshow');
     assert.equal(ui.find(route[5]), undefined, route[0]);
     assert.equal(ui.find(route[1]), undefined);
-    assert.equal(ui.requests.length, 2);
+    assert.equal(rpcRequests(ui.requests).length, 2);
     ui.press(route[2]);
     const read = ui.requests.at(-1);
     assert.equal(read.body.view, first.body.view);
@@ -224,7 +233,7 @@ test('private screen: a response arriving before the visibility event is dropped
     ui.event('visibilitychange', false);
     assert.equal(ui.find(route[5]), undefined);
     assert.ok(ui.find(route[2]));
-    assert.equal(ui.requests.length, 2);
+    assert.equal(rpcRequests(ui.requests).length, 2);
   }
 });
 
