@@ -321,6 +321,10 @@ test('2. /app 静态壳与 manifest：免令牌加载、CSP/Cache-Control 兼容
   assert.equal(page.headers['x-frame-options'], 'DENY');
   assert.match(page.headers['content-security-policy'], /default-src 'self'/);
   assert.match(page.headers['content-security-policy'], /script-src 'self'/);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.match(page.headers['content-security-policy'], /frame-src http:\/\/127\.0\.0\.1:\*/);
+  assert.equal(CONSOLE_SECURITY_HEADERS['Content-Security-Policy'].includes('frame-src'), false, 'auth.js 共享 CSP 不得添加 frame-src');
+  assert.ok(page.body.includes('.wh-winbar'));
   assert.ok(page.body.includes('<div id="root" class="wh-workspace" lang="zh-CN"></div>'));
   assert.ok(page.body.includes('<link rel="manifest" href="/app/manifest.json">'));
   assert.ok(page.body.includes('<script src="/app/host-bridge.js"></script>'));
@@ -345,6 +349,9 @@ test('2. /app 静态壳与 manifest：免令牌加载、CSP/Cache-Control 兼容
     const res = await request(ctx.port, pathname);
     assert.equal(res.status, 200, pathname);
     assert.equal(res.headers['cache-control'], 'no-store', pathname);
+    if (pathname !== '/app') {
+      assert.equal(String(res.headers['content-security-policy'] || '').includes('frame-src'), false, pathname + ' 不得包含 frame-src');
+    }
   }
 });
 
@@ -383,7 +390,7 @@ test('4. /app/client.js 与磁盘插件源码字节完全一致，客户端 3 �
   assert.ok(client.includes("portraitAssets[hero ? 'hero' : mood] ?? doc.defaultView?.__WHALE_PORTRAITS__?.[hero ? 'hero' : mood]"));
   assert.ok(client.includes("if (api.standalone) dev.hidden = true;"));
   assert.ok(client.includes("if (api.standalone) dev.style.display = 'none';"));
-  assert.ok(client.includes('standalone: ctx.standalone === true,'));
+  assert.ok(client.includes("standalone: safeCtxProp('standalone') === true,"));
   assert.ok(client.includes("api.standalone ? '使用所配置的模型可能计费。对话仅在本次会话中保留，可随时导出加密归档。' : '使用 DSH 模型可能计费。对话仅在本次桌面连接中保留。'"));
   assert.match(client, /if \(typeof source !== 'string' \|\| !\/\^data:image\\\/\(\?:webp\|png\);base64,\[A-Za-z0-9\+\/\]\+=\*\$\/u\.test\(source\)\)/);
 
@@ -500,6 +507,16 @@ test('6. /app/host-bridge.js：内存令牌、极简 React shim、无禁用持�
     'useRef',
     'createElement',
     'useEffect',
+    'window_control',
+    '.wh-winbar',
+    'data-tauri-drag-region',
+    'toggle-maximize',
+    'MutationObserver',
+    'data-appearance',
+    '最小化',
+    '最大化',
+    '隐藏到托盘',
+    'openSnowlumaWebui',
   ]) {
     assert.ok(host.includes(required), 'host-bridge 缺少: ' + required);
   }

@@ -11,22 +11,44 @@ struct AppState {
     bridge: Arc<BridgeHandle>,
 }
 
+fn is_trusted_main_window(window: &tauri::WebviewWindow, port: u16) -> bool {
+    if window.label() != "main" {
+        return false;
+    }
+    window.url().map(|url| {
+        url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(port)
+    }).unwrap_or(false)
+}
+
 /// 把当前有效启动令牌交给 /app/host-bridge.js（仅本机回环主窗口可读，刷新后可重复获取）。
 #[tauri::command]
 fn take_launch_token(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Option<String> {
-    if window.label() != "main" {
-        return None;
-    }
-    let Ok(url) = window.url() else {
-        return None;
-    };
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port() != Some(state.bridge.port())
-    {
+    if !is_trusted_main_window(&window, state.bridge.port()) {
         return None;
     }
     state.bridge.take_token()
+}
+
+#[tauri::command]
+fn window_control(window: tauri::WebviewWindow, state: State<'_, AppState>, action: String) -> Result<bool, String> {
+    if !is_trusted_main_window(&window, state.bridge.port()) {
+        return Err("未授权的窗口来源".into());
+    }
+    match action.as_str() {
+        "drag" => window.start_dragging().map(|_| true).map_err(|e| e.to_string()),
+        "minimize" => window.minimize().map(|_| true).map_err(|e| e.to_string()),
+        "toggle-maximize" => {
+            if window.is_maximized().map_err(|e| e.to_string())? {
+                window.unmaximize().map_err(|e| e.to_string())?;
+            } else {
+                window.maximize().map_err(|e| e.to_string())?;
+            }
+            window.is_maximized().map_err(|e| e.to_string())
+        }
+        "is-maximized" => window.is_maximized().map_err(|e| e.to_string()),
+        "hide" => window.hide().map(|_| true).map_err(|e| e.to_string()),
+        _ => Err("不支持的窗口操作".into()),
+    }
 }
 
 #[cfg(windows)]
@@ -90,8 +112,10 @@ fn open_snowluma_window(app: &AppHandle, raw_url: Option<String>) -> Result<Stri
 }
 
 #[tauri::command]
-fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String> {
-    open_snowluma_window(&app, url)
+async fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || open_snowluma_window(&app, url))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn show_main(app: &AppHandle) {
@@ -139,7 +163,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "hide" => hide_main(app),
-            "snowluma" => { let _ = open_snowluma_window(app, None); }
+            "snowluma" => {
+                let handle = app.clone();
+                std::thread::spawn(move || { let _ = open_snowluma_window(&handle, None); });
+            }
             "quit" => {
                 shutdown_bridge(app);
                 app.exit(0);
@@ -171,7 +198,7 @@ fn main() {
             show_main(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![take_launch_token, open_snowluma_webui])
+        .invoke_handler(tauri::generate_handler![take_launch_token, open_snowluma_webui, window_control])
         .setup(|app| {
             let bridge = match BridgeHandle::launch() {
                 Ok(handle) => handle,

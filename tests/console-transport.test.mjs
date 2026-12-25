@@ -43,6 +43,7 @@ test('allowlist and payload shape decide every request before a socket is opened
     { method: 'GET', path: '/api/live/snapshot' },
     { method: 'GET', path: '/api/tokens/series?hours=24&metric=cost' },
     { method: 'POST', path: '/api/mode', body: { mode: 'reserved2' } },
+    { method: 'POST', path: '/api/services/snowluma/embed', body: {} },
     { method: 'PATCH', path: '/api/slang/abc', body: { status: 'candidate' } },
     { method: 'DELETE', path: '/api/slang/abc', body: {} },
     { method: 'POST', path: '/api/slang/abc/confirm', body: {} },

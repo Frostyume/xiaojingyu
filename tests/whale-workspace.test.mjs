@@ -230,6 +230,52 @@ test('client registers matching DSH panel and navigation, loads the initial snap
   assert.doesNotMatch(client, /innerHTML|localStorage|sessionStorage|document\.cookie|\bfetch\(/);
 });
 
+test('Cordis strict Proxy: apply(ctx) only reads injected keys and registers panels cleanly', () => {
+  let bundle;
+  vm.runInNewContext(client, {
+    window: {
+      __ModuleLoader__: { load: value => { bundle = value; } },
+      ResizeObserver: class ResizeObserver { observe() {} disconnect() {} },
+    },
+  });
+  const entry = bundle.factory(id => { assert.equal(id, 'react'); return {}; });
+  const allowed = new Set(['slots', 'connection', 'layout']);
+  const registered = new Map(), cleanups = [];
+  const rawCtx = {
+    layout: { panelInfo: {}, selectPanel: () => {} },
+    connection: { isLoopback: true, rpc: { call: () => {} } },
+    slots: {
+      inject(slot, bind) { cleanups.push(bind()); },
+      register(def, component) {
+        assert.equal(typeof component, 'function');
+        registered.set(def.name, def);
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+  const strictCtx = new Proxy(rawCtx, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && !allowed.has(key)) {
+        throw new Error('cannot get property "' + String(key) + '" without inject');
+      }
+      return Reflect.get(target, key, receiver);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (typeof key === 'string' && !allowed.has(key)) return undefined;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  assert.doesNotThrow(() => entry.apply(strictCtx));
+  assert.ok(registered.has('main'));
+  assert.equal(registered.get('sidebar.panellist')?.label, '小鲸鱼');
+  assert.ok(registered.has('sidebar.footer.action'));
+  const { workspace } = registered.get('main').inject();
+  assert.equal(workspace.standalone, false);
+  assert.equal(workspace.openSnowlumaWebui, null);
+  cleanups.reverse().forEach(fn => fn());
+  assert.equal(registered.size, 0);
+});
+
 if (process.env.WHALE_TEST_REACT_DIR) test('workspace queue: system settings separate counts and remove expired snapshots at 320px', async t => {
   const { page, button, calls, errors } = await openWorkspace(t, client);
   await page.setViewportSize({ width: 320, height: 740 });

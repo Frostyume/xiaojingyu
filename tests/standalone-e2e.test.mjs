@@ -250,6 +250,21 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
   const gov = { emergencyStop: false };
   const cfg = {};
   const services = makeServicesStatus();
+  const embedServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head><title>Mock SnowLuma</title></head><body><p>Mock SnowLuma Console</p></body></html>');
+  });
+  await new Promise((resolve, reject) => {
+    embedServer.once('error', reject);
+    embedServer.listen(0, '127.0.0.1', resolve);
+  });
+  const embedPort = embedServer.address().port;
+  const embedUrl = 'http://127.0.0.1:' + embedPort + '/';
+  t.after(() => new Promise((resolve) => {
+    embedServer.closeAllConnections?.();
+    embedServer.close(() => resolve());
+  }));
+  const embedMock = { url: embedUrl, error: null };
   const taskRpc = { inFlight: 0, maxInFlight: 0, events: [] };
   const apiCalls = [];
   const mock = mockRouter(reply);
@@ -424,6 +439,14 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
         sendJson({ ok: true, snowluma: services.snowluma, note: 'SnowLuma 配置已保存' });
         return;
       }
+      if (url.pathname === '/api/services/snowluma/embed' && req.method === 'POST') {
+        if (embedMock.error) {
+          sendJson({ ok: false, error: embedMock.error }, 502);
+          return;
+        }
+        sendJson({ ok: true, embedUrl: embedMock.url });
+        return;
+      }
       if (url.pathname === '/api/services/ui/appearance' && req.method === 'POST') {
         const mode = typeof body?.mode === 'string' ? body.mode.trim() : '';
         if (mode !== 'standard' && mode !== 'minimal') {
@@ -457,7 +480,7 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
     server.closeAllConnections?.();
     server.close(() => resolve());
   }));
-  return { root, stateDir, token, port, server, app, mock, gov, cfg, services, taskRpc, apiCalls, portraitsPath };
+  return { root, stateDir, token, port, server, embedPort, embedUrl, embedMock, app, mock, gov, cfg, services, taskRpc, apiCalls, portraitsPath };
 }
 
 async function launchChromium(t) {
@@ -498,7 +521,8 @@ async function openStandalone(t, { reply = DEFAULT_REPLY, taskAccess = false } =
   const isLocal = (raw) => {
     try {
       const parsed = new URL(raw);
-      return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && Number(parsed.port) === fixture.port;
+      return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' &&
+        (Number(parsed.port) === fixture.port || Number(parsed.port) === fixture.embedPort);
     } catch { return false; }
   };
   page.on('pageerror', (error) => errors.push(String(error?.message || error)));
@@ -1210,13 +1234,13 @@ test('10. 任务中心「+ 新建委托」表单与「运行中心 → 总览」
   assertClean(handle, '新建委托与 SnowLuma 自启');
 });
 
-test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 QQ 网关界面」的浏览器/Tauri 路径与 hookAutoLoad 提示', async (t) => {
+test('11. v233 QQ 网关入口：侧边栏与总览主点击进入内置 .wh-snowluma-page iframe，独立窗口按钮调用 open_snowluma_webui', async (t) => {
   const handle = await openStandalone(t);
   if (!handle) return;
   const { page, fixture } = handle;
   await unlockAndWait(page, fixture.token);
 
-  // 侧边栏入口：纯浏览器模式（无 __TAURI_INTERNALS__）回退提示本机地址。
+  // 侧边栏入口：主点击直接进入内置 .wh-snowluma-page，不弹独立窗口。
   const sideBtn = page.locator('.wh-side-snowluma');
   await sideBtn.waitFor({ state: 'visible' });
   assert.equal(await sideBtn.getAttribute('aria-label'), 'QQ 网关');
@@ -1224,13 +1248,27 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
   await waitFor(() => fixture.apiCalls.some((call) => call.method === 'GET' && call.path === '/api/services/status'), { message: '侧边栏未读取 /api/services/status' });
   assert.equal(await sideBtn.getAttribute('data-state'), 'off');
   assert.equal((await sideBtn.locator('.wh-side-snowluma-status').innerText()).trim(), '未启动');
+  assert.equal(await page.locator('.wh-personal-side .wh-native-items > button').count(), 11, 'snowluma 不得加入 11 项侧栏导航');
+
   await sideBtn.click();
+  const snowPage = page.locator('.wh-body .wh-snowluma-page');
+  await snowPage.waitFor({ state: 'visible' });
+  const frame = snowPage.locator('iframe.wh-snowluma-frame');
+  await frame.waitFor({ state: 'visible' });
+  assert.equal(await frame.getAttribute('src'), fixture.embedUrl);
+  const embedCall = fixture.apiCalls.find((call) => call.method === 'POST' && call.path === '/api/services/snowluma/embed');
+  assert.ok(embedCall, '应调用 POST /api/services/snowluma/embed');
+  assert.deepEqual(embedCall.body, { url: 'http://127.0.0.1:5099' });
+
+  // 浏览器模式点「独立窗口打开」显示本机地址提示。
+  const popoutBtn = snowPage.getByRole('button', { name: '独立窗口打开' });
+  await popoutBtn.click();
   await page.waitForFunction(() => {
-    const el = document.querySelector('.wh-side-snowluma-feedback');
-    return !!el && !el.hidden && (el.textContent || '').includes('当前为浏览器模式，请在本机打开 http://127.0.0.1:5099 登录或挂载 QQ');
+    const el = document.querySelector('.wh-snowluma-toolbar-note');
+    return !!el && !el.hidden && (el.textContent || '').includes('http://127.0.0.1:5099');
   });
 
-  // 注入 Tauri invoke 桩：侧边栏点击必须调用 open_snowluma_webui 并传入 http://127.0.0.1:5099。
+  // 注入 Tauri invoke 桩：主点击侧边栏仍不触发 open_snowluma_webui；仅点击「独立窗口打开」时调用。
   await page.evaluate(() => {
     window.__tauriCalls = [];
     window.__TAURI_INTERNALS__ = {
@@ -1241,13 +1279,27 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
     };
   });
   await sideBtn.click();
+  assert.equal(await page.evaluate(() => (window.__tauriCalls || []).length), 0, '主点击不得弹出独立 OS 窗口');
+  await popoutBtn.click();
   await page.waitForFunction(() => (window.__tauriCalls || []).length === 1);
+  const callsAfterPopout = await page.evaluate(() => window.__tauriCalls);
+  assert.deepEqual(callsAfterPopout[0], { cmd: 'open_snowluma_webui', args: { url: 'http://127.0.0.1:5099' } });
   await page.waitForFunction(() => {
-    const el = document.querySelector('.wh-side-snowluma-feedback');
-    return !!el && !el.hidden && (el.textContent || '').includes('已在应用内打开 SnowLuma 窗口');
+    const el = document.querySelector('.wh-snowluma-toolbar-note');
+    return !!el && !el.hidden && (el.textContent || '').includes('已在独立窗口打开 SnowLuma 控制台');
   });
-  const callsAfterSide = await page.evaluate(() => window.__tauriCalls);
-  assert.deepEqual(callsAfterSide[0], { cmd: 'open_snowluma_webui', args: { url: 'http://127.0.0.1:5099' } });
+
+  // 非回环 embedUrl 必须被拒绝且不渲染 iframe。
+  fixture.embedMock.url = 'https://evil.example/';
+  await snowPage.getByRole('button', { name: '刷新界面' }).click();
+  await snowPage.locator('.wh-snowluma-placeholder.wh-snowluma-error').waitFor({ state: 'visible' });
+  assert.equal(await snowPage.locator('iframe.wh-snowluma-frame').count(), 0, '非法 embedUrl 不得挂载 iframe');
+  fixture.embedMock.url = fixture.embedUrl;
+
+  // 返回对话会卸载 iframe。
+  await snowPage.getByRole('button', { name: '返回对话' }).click();
+  await page.locator('.wh-desktop').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('iframe').count(), 0, '离开 snowluma 页后不得残留 iframe');
 
   // 运行中心 → 总览：渲染「打开 QQ 网关界面」按钮；hookAutoLoad 未知时不显示挂载提示。
   const chips = await openCenter(page);
@@ -1273,15 +1325,12 @@ test('11. v233 QQ 网关入口：侧边栏 .wh-side-snowluma 与总览「打开 
   await page.waitForFunction(() => (document.querySelector('.wh-side-snowluma-status')?.textContent || '').trim() === '待挂载');
   assert.equal(await sideBtn.getAttribute('data-state'), 'pending');
 
-  // 总览按钮同样触发 open_snowluma_webui，并在面板内提示已在应用内打开。
+  // 总览按钮同样进入内置 .wh-snowluma-page，不触发额外 open_snowluma_webui 弹窗。
   await openGateway.click();
-  await page.waitForFunction(() => (window.__tauriCalls || []).length === 2);
-  const calls = await page.evaluate(() => window.__tauriCalls);
-  assert.deepEqual(calls[1], { cmd: 'open_snowluma_webui', args: { url: 'http://127.0.0.1:5099' } });
-  await page.waitForFunction(() => {
-    const el = document.querySelector('.wh-center-body .wh-snowluma-panel-note');
-    return !!el && !el.hidden && (el.textContent || '').includes('已在应用内打开 SnowLuma 窗口');
-  });
+  await snowPage.waitFor({ state: 'visible' });
+  await frame.waitFor({ state: 'visible' });
+  assert.equal(await frame.getAttribute('src'), fixture.embedUrl);
+  assert.equal(await page.evaluate(() => (window.__tauriCalls || []).length), 1, '总览主点击不得弹出独立 OS 窗口');
 
   // 全程零报错、零外部请求、零存储 / Cookie。
   const storage = await page.evaluate(() => ({

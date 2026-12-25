@@ -8,14 +8,14 @@
 | 文件 | 作用 |
 | --- | --- |
 | `Cargo.toml` | Tauri 2 依赖：`tray-icon`、`image-png`、`tauri-plugin-single-instance`、`tauri-plugin-global-shortcut`、`serde`、`serde_json` |
-| `build.rs` | `tauri-build` + `AppManifest::new().commands(&["take_launch_token", "open_snowluma_webui"])`，为两条应用命令生成最小 ACL 权限 `allow-take-launch-token`、`allow-open-snowluma-webui` |
-| `tauri.conf.json` | 产品名 `小鲸鱼`、标识 `io.frostyume.xiaojingyu`、主窗口 1280×820（最小 720×540）、CSP 仅放行 `127.0.0.1`、`bundle.targets: ["nsis"]`、`frontendDist: "dist"` |
-| `capabilities/default.json` | 最小权限：`core:default` + 主窗口 show/hide/set-focus/close + `allow-take-launch-token` + `allow-open-snowluma-webui`；`windows` 仅 `["main"]`，`remote.urls` 仅 `http://127.0.0.1:*`；**不含** `fs` / `shell` / `http` 等插件权限 |
+| `build.rs` | `tauri-build` + `AppManifest::new().commands(&["take_launch_token", "open_snowluma_webui", "window_control"])`，为三条应用命令生成最小 ACL 权限 `allow-take-launch-token`、`allow-open-snowluma-webui`、`allow-window-control` |
+| `tauri.conf.json` | 产品名 `小鲸鱼`、标识 `io.frostyume.xiaojingyu`、主窗口 1280×820（最小 720×540、`decorations: false` + `shadow: true` 自绘标题栏保留阴影）、CSP 仅放行 `127.0.0.1`（含 `frame-src http://127.0.0.1:*`）、`bundle.targets: ["nsis"]`、`frontendDist: "dist"` |
+| `capabilities/default.json` | 最小权限：`core:default` + 主窗口 show/hide/set-focus/close + `allow-take-launch-token` + `allow-open-snowluma-webui` + `allow-window-control`；`windows` 仅 `["main"]`，`remote.urls` 仅 `http://127.0.0.1:*`；**不含** `fs` / `shell` / `http` 等插件权限 |
 | `icons/icon.png` | 256×256 RGBA 像素鲸图标（取自仓内 `web/assets/whale-pixel-idle.png`） |
 | `icons/icon.ico` | 由同一像素鲸生成的 16/32/48/256 多尺寸 Windows 图标（`tauri-build` 生成 Windows 资源必需） |
 | `dist/index.html` | 极简本地启动过渡页（`tauri::generate_context!()` 编译期嵌入，运行时立即导航到 `/app`） |
 | `src/bridge.rs` | `BridgeHandle`：拉起启动器、硬校验 `http://127.0.0.1:<port>/app`、私有管道取一次性令牌、`shutdown()` / `Drop` 兜底 |
-| `src/main.rs` | 托盘菜单（显示小鲸鱼 / 隐藏到托盘 / 打开 QQ 网关 (SnowLuma) / 退出小鲸鱼）、`take_launch_token` 与 `open_snowluma_webui` 命令、原生 SnowLuma 子窗口（零 IPC 权限）、单实例聚焦、`Alt+Space` 切换显隐（被占用自动回退 `Ctrl+Alt+Space`，均被占用仅告警）、关闭按钮隐藏到托盘（仅 `main`） |
+| `src/main.rs` | 托盘菜单（显示小鲸鱼 / 隐藏到托盘 / 打开 QQ 网关 (SnowLuma) / 退出小鲸鱼）、`is_trusted_main_window` 回环守卫、`take_launch_token` / `window_control` / `async fn open_snowluma_webui` 命令、原生 SnowLuma 子窗口（零 IPC 权限）、单实例聚焦、`Alt+Space` 切换显隐（被占用自动回退 `Ctrl+Alt+Space`，均被占用仅告警）、关闭按钮隐藏到托盘（仅 `main`） |
 | `../../.github/workflows/desktop-build.yml` | GitHub Actions `windows-latest` 免费构建 NSIS `.exe` 安装包并上传 artifact |
 
 ## 启动流程（零命令行/零 URL 令牌）
@@ -28,14 +28,15 @@
 5. 托盘菜单：`显示小鲸鱼`（显示并聚焦）、`隐藏到托盘`、`打开 QQ 网关 (SnowLuma)`、`退出小鲸鱼`（`bridge.shutdown()` 后 `app.exit(0)`）。
    `打开 QQ 网关 (SnowLuma)` 复用/创建 label 为 `snowluma` 的原生子窗口，导航到 SnowLuma WebUI；关闭 `snowluma` 仅关闭该子窗口，不影响主窗口与桥接。
    关闭按钮只隐藏主窗口到托盘，不杀进程；`RunEvent::Exit` 与 `Drop for BridgeHandle` 双重兜底 `shutdown()`。
-6. `open_snowluma_webui` 命令接收可选 `url`（缺省回退 `http://127.0.0.1:5099`），硬校验循环回环 `http://127.0.0.1:<port>`（`http` 协议、host 恰为 `127.0.0.1`、无用户名/密码、端口 `1..65535`、无子路径/查询/片段），再打开或复用 `"snowluma"` 子窗口（1100×760，最小 720×520，居中，标题 `SnowLuma · QQ 网关`）。
+6. `async fn open_snowluma_webui` 命令接收可选 `url`（缺省回退 `http://127.0.0.1:5099`），通过 `tauri::async_runtime::spawn_blocking`（托盘菜单通过 `std::thread::spawn`）在工作线程打开或复用 `"snowluma"` 子窗口，避免 Windows WebView2 主线程 STA 死锁；硬校验回环 `http://127.0.0.1:<port>`（`http` 协议、host 恰为 `127.0.0.1`、无用户名/密码、端口 `1..65535`、无子路径/查询/片段），窗口 1100×760，最小 720×520，居中，标题 `SnowLuma · QQ 网关`。
+   `window_control` 命令经 `is_trusted_main_window` 校验后，为 `decorations: false` 自绘标题栏提供受控动作白名单：`drag`、`minimize`、`toggle-maximize`、`is-maximized`、`hide`（前端无需额外的 `core:window:*` 拖拽/最大化权限）。
 7. 全局快捷键默认 `Alt+Space`（仅响应按下事件）切换主窗口显隐与聚焦；被占用时自动回退 `Ctrl+Alt+Space`，均被占用仅告警不崩溃（仍可通过系统托盘显隐）；重复启动会由 `tauri-plugin-single-instance` 聚焦已有窗口。
 
 ## 安全边界
 
 - WebView 仅加载本机回环 `http://127.0.0.1:<port>/app`；CSP 仅放行 `'self'`、`data:`（图片）与 `http://127.0.0.1:*`。
 - 令牌只走私有 stdin/stdout 管道 + 一次性 IPC 命令，不落命令行参数、不落 URL、不落 localStorage。
-- ACL 的 `remote.urls` 只放行 `http://127.0.0.1:*`，`windows` 仅绑定 `main`，只多授 `allow-take-launch-token` 与 `allow-open-snowluma-webui`；未引入 `tauri-plugin-fs` / `shell` / `http` 等危险插件。
+- ACL 的 `remote.urls` 只放行 `http://127.0.0.1:*`，`windows` 仅绑定 `main`，只多授 `allow-take-launch-token`、`allow-open-snowluma-webui` 与 `allow-window-control`；未引入 `tauri-plugin-fs` / `shell` / `http` 等危险插件。
 - `snowluma` 子窗口不在 capabilities 的 `windows` 列表中，**零 Tauri IPC 权限**；它直接从本机回环加载 SnowLuma WebUI，壳不剥离或绕过 SnowLuma 的任何 `X-Frame-Options` / CSP 响应头。
 - 无后台截屏、无剪贴板监听、无键盘钩子、无遥测；`Alt+Space`（被占用时回退 `Ctrl+Alt+Space`，均被占用仅告警）只在用户显式按键时切换窗口显隐。
 

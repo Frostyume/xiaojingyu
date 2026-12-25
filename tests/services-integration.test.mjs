@@ -1409,3 +1409,208 @@ test('routes-services: openai preset with loopback HTTP persists allowLoopbackHt
   assert.equal(requests[0].url, '/v1/chat/completions');
   assert.equal(requests[0].auth, `Bearer ${fixtureKey}`);
 });
+
+test('routes-services: POST /api/services/snowluma/embed proxies loopback-only, strips XFO, rewrites CSP/Host/Origin/Referer, forwards upgrade and rejects invalid hosts/urls', async (t) => {
+  const received = [];
+  const createMockSnow = (label) => {
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        received.push({
+          label,
+          method: req.method,
+          url: req.url,
+          host: req.headers.host || '',
+          origin: req.headers.origin || '',
+          referer: req.headers.referer || '',
+          bodyText,
+        });
+        res.writeHead(200, {
+          'content-type': req.url.startsWith('/api/') ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+          'Set-Cookie': 'snow_sid=fixture-1; Path=/; HttpOnly; SameSite=Lax',
+        });
+        if (req.url.startsWith('/api/')) {
+          res.end(JSON.stringify({ ok: true, label, echo: JSON.parse(bodyText || '{}') }));
+        } else {
+          res.end(`<html><body>mock-${label}</body></html>`);
+        }
+      });
+    });
+    server.on('upgrade', (req, socket) => {
+      const line = JSON.stringify({
+        host: req.headers.host || '',
+        origin: req.headers.origin || '',
+        url: req.url || '',
+      });
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n'
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + '\r\n'
+        + line,
+      );
+      socket.end();
+    });
+    return server;
+  };
+
+  const snow1 = createMockSnow('one');
+  const snow2 = createMockSnow('two');
+  await new Promise((resolve) => snow1.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => snow2.listen(0, '127.0.0.1', resolve));
+  const snowPort1 = snow1.address().port;
+  const snowPort2 = snow2.address().port;
+  t.after(() => new Promise((resolve) => { snow1.closeAllConnections?.(); snow1.close(() => resolve()); }));
+  t.after(() => new Promise((resolve) => { snow2.closeAllConnections?.(); snow2.close(() => resolve()); }));
+
+  const closedProbe = net.createServer();
+  await new Promise((resolve) => closedProbe.listen(0, '127.0.0.1', resolve));
+  const closedPort = closedProbe.address().port;
+  await new Promise((resolve) => closedProbe.close(() => resolve()));
+
+  const consolePort = 43210;
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const cfg = { snowluma: { webuiUrl: `http://127.0.0.1:${snowPort1}` } };
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    getConsolePort: () => consolePort,
+    writeConfigFile: () => {},
+  });
+  t.after(() => handle.dispose());
+
+  const httpGet = (port, reqPath, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+
+  // 1) Reject non-loopback / malformed target URLs with 400.
+  for (const badUrl of [
+    `http://localhost:${snowPort1}`,
+    `http://192.168.1.5:${snowPort1}`,
+    `https://127.0.0.1:${snowPort1}`,
+    `http://127.0.0.1:${snowPort1}/path`,
+    `http://127.0.0.1:${snowPort1}?q=1`,
+    `http://127.0.0.1:${snowPort1}#frag`,
+    ['http', '://', 'u', ':', 'p', '@127.0.0.1:', snowPort1].join(''),
+    12345,
+  ]) {
+    const out = await callRoute(handle, 'POST', '/api/services/snowluma/embed', { url: badUrl });
+    assert.equal(out.status, 400, '应拒绝非法目标 URL: ' + String(badUrl));
+    assert.equal(out.body.ok, false);
+  }
+
+  // 2) Valid request defaults to cfg.snowluma.webuiUrl and reuses proxy for same port.
+  const first = await callRoute(handle, 'POST', '/api/services/snowluma/embed', {});
+  assert.equal(first.status, 200);
+  assert.equal(first.body.ok, true);
+  assert.equal(first.body.directUrl, `http://127.0.0.1:${snowPort1}/`);
+  assert.match(first.body.embedUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  const proxyPort1 = Number(new URL(first.body.embedUrl).port);
+  assert.ok(proxyPort1 > 0 && proxyPort1 !== snowPort1);
+
+  const reused = await callRoute(handle, 'POST', '/api/services/snowluma/embed', { url: `http://127.0.0.1:${snowPort1}/` });
+  assert.equal(reused.status, 200);
+  assert.equal(reused.body.embedUrl, first.body.embedUrl);
+
+  // 3) Bad Host header is rejected with 403 text/plain.
+  const badHost = await httpGet(proxyPort1, '/', { headers: { host: `evil.com:${proxyPort1}` } });
+  assert.equal(badHost.status, 403);
+  assert.match(String(badHost.headers['content-type'] || ''), /text\/plain/);
+
+  // 4) Valid Host strips X-Frame-Options, rewrites CSP frame-ancestors, keeps base-uri/object-src and Set-Cookie.
+  const page = await httpGet(proxyPort1, '/', { headers: { host: `127.0.0.1:${proxyPort1}` } });
+  assert.equal(page.status, 200);
+  assert.equal(page.body, '<html><body>mock-one</body></html>');
+  assert.equal(page.headers['x-frame-options'], undefined);
+  const csp = String(page.headers['content-security-policy'] || '');
+  assert.ok(csp.includes(`frame-ancestors http://127.0.0.1:${consolePort}`), csp);
+  assert.ok(!csp.includes("frame-ancestors 'none'"), csp);
+  assert.ok(csp.includes("base-uri 'self'"), csp);
+  assert.ok(csp.includes("object-src 'none'"), csp);
+  assert.deepEqual(page.headers['set-cookie'], ['snow_sid=fixture-1; Path=/; HttpOnly; SameSite=Lax']);
+  assert.equal(received.at(-1).host, `127.0.0.1:${snowPort1}`);
+
+  // 5) Subpath POST API JSON forwards body and rewrites Host/Origin/Referer.
+  const apiPayload = JSON.stringify({ ping: 'pong' });
+  const apiRes = await httpGet(proxyPort1, '/api/login?tab=qr', {
+    method: 'POST',
+    headers: {
+      host: `127.0.0.1:${proxyPort1}`,
+      origin: `http://127.0.0.1:${consolePort}`,
+      referer: `http://127.0.0.1:${consolePort}/app?panel=gw`,
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(apiPayload),
+    },
+    body: apiPayload,
+  });
+  assert.equal(apiRes.status, 200);
+  assert.deepEqual(JSON.parse(apiRes.body), { ok: true, label: 'one', echo: { ping: 'pong' } });
+  assert.equal(received.at(-1).method, 'POST');
+  assert.equal(received.at(-1).url, '/api/login?tab=qr');
+  assert.equal(received.at(-1).host, `127.0.0.1:${snowPort1}`);
+  assert.equal(received.at(-1).origin, `http://127.0.0.1:${snowPort1}`);
+  assert.equal(received.at(-1).referer, `http://127.0.0.1:${snowPort1}/app?panel=gw`);
+
+  // 6) WebSocket upgrade tunnel rejects bad Host and rewrites Host/Origin for valid Host.
+  const rawUpgrade = (hostHeader, originHeader) => new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port: proxyPort1 });
+    let data = '';
+    sock.on('data', (chunk) => { data += chunk.toString('utf8'); });
+    sock.on('end', () => resolve(data));
+    sock.on('error', reject);
+    sock.once('connect', () => {
+      sock.write(
+        'GET /ws?v=1 HTTP/1.1\r\n'
+        + `Host: ${hostHeader}\r\n`
+        + `Origin: ${originHeader}\r\n`
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + '\r\n',
+      );
+    });
+  });
+  const badWs = await rawUpgrade(`evil.com:${proxyPort1}`, `http://evil.com:${proxyPort1}`);
+  assert.match(badWs, /^HTTP\/1\.1 403 /);
+  const okWs = await rawUpgrade(`127.0.0.1:${proxyPort1}`, `http://127.0.0.1:${consolePort}`);
+  assert.match(okWs, /^HTTP\/1\.1 101 /);
+  const wsMeta = JSON.parse(okWs.split('\r\n\r\n')[1]);
+  assert.deepEqual(wsMeta, {
+    host: `127.0.0.1:${snowPort1}`,
+    origin: `http://127.0.0.1:${snowPort1}`,
+    url: '/ws?v=1',
+  });
+
+  // 7) Retargeting switches proxy cleanly to second target port.
+  const second = await callRoute(handle, 'POST', '/api/services/snowluma/embed', { url: `http://127.0.0.1:${snowPort2}` });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.directUrl, `http://127.0.0.1:${snowPort2}/`);
+  const proxyPort2 = Number(new URL(second.body.embedUrl).port);
+  const page2 = await httpGet(proxyPort2, '/', { headers: { host: `127.0.0.1:${proxyPort2}` } });
+  assert.equal(page2.status, 200);
+  assert.equal(page2.body, '<html><body>mock-two</body></html>');
+
+  // 8) Unreachable loopback upstream returns 502.
+  const dead = await callRoute(handle, 'POST', '/api/services/snowluma/embed', { url: `http://127.0.0.1:${closedPort}` });
+  assert.equal(dead.status, 200);
+  const deadPort = Number(new URL(dead.body.embedUrl).port);
+  const badGw = await httpGet(deadPort, '/', { headers: { host: `127.0.0.1:${deadPort}` } });
+  assert.equal(badGw.status, 502);
+  assert.match(badGw.body, /SnowLuma 网关暂不可达/);
+});

@@ -447,6 +447,17 @@ window.__ModuleLoader__.load({
       system: ['系统设置', '检查运行状态、访问权限和本机设置。'],
       activity: ['活动记录', '检查最近的委托活动和交付记录。'],
     };
+    const SNOWLUMA_ROUTE = ['QQ 网关', '内置 SnowLuma 控制台：扫码登录、挂载 QQ 与查看网关状态。'];
+    const SNOWLUMA_LOOPBACK_RE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/;
+    function safeSnowlumaLoopbackUrl(value) {
+      if (typeof value !== 'string') return '';
+      const trimmed = value.trim();
+      const match = SNOWLUMA_LOOPBACK_RE.exec(trimmed);
+      if (!match) return '';
+      const port = Number(match[1]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
+      return trimmed;
+    }
     const labels = {
       'overview': '总览', 'reliability': '投递与恢复', 'sessions': '会话', 'features': '功能控制', 'library': '资料库',
       'access': '访问权限', 'persona': '人格', 'simulation': '群聊', 'slang': '语言习惯', 'insights': '活动分析',
@@ -991,63 +1002,248 @@ window.__ModuleLoader__.load({
         if (snowlumaRuntimeLoaded) return snowlumaRuntime;
         return isObject(servicesStatus?.snowluma) ? servicesStatus.snowluma : snowlumaRuntime;
       }
-      async function openSnowlumaPanel(feedbackEl) {
-        const say = text => {
-          if (!feedbackEl) return;
-          feedbackEl.textContent = text || '';
-          feedbackEl.hidden = !text;
+      function openSnowlumaPanel(feedbackEl) {
+        if (feedbackEl) {
+          feedbackEl.textContent = '';
+          feedbackEl.hidden = true;
+        }
+        if (disposed || doc.hidden) return Promise.resolve({ ok: false, mode: 'invalid', error: '页面已关闭' });
+        navigate('snowluma');
+        return Promise.resolve({ ok: true, mode: 'embedded' });
+      }
+      let snowlumaPage = null;
+      function stopSnowlumaPage() {
+        snowlumaPage?.stop();
+        snowlumaPage = null;
+      }
+      function snowlumaPillInfo(snow, startingNow = false) {
+        const phase = cxSnowPhase(snow);
+        if (startingNow || phase === 'starting') return { state: 'starting', text: '启动中…' };
+        if (phase === 'connected' || (!phase && snow.connected === true)) return { state: 'connected', text: '已连 QQ' };
+        if (phase === 'awaiting-login' || (!phase && (snow.webuiReady === true || snow.managed === true))) {
+          return { state: 'pending', text: '待登录挂载' };
+        }
+        return { state: 'off', text: '未启动' };
+      }
+      function createSnowlumaPage() {
+        const panel = element('section', '', 'wh-snowluma-page');
+        const toolbar = element('div', '', 'wh-snowluma-toolbar');
+        const pill = element('span', '', 'wh-snowluma-pill');
+        const pillDot = element('span', '', 'wh-snowluma-pill-dot');
+        const pillText = element('span', '未启动', 'wh-snowluma-pill-text');
+        pill.append(pillDot, pillText);
+        const actions = element('div', '', 'wh-snowluma-toolbar-actions');
+        const refreshBtn = button('刷新界面', () => {
+          if (refreshBtn.disabled || stopped || disposed) return;
+          void loadEmbed({ force: true });
+        });
+        const powerBtn = button('启动网关', () => {
+          if (powerBtn.disabled || stopped || disposed) return;
+          const snow = snowlumaSnapshot();
+          const running = snow.managed === true || snow.webuiReady === true || snow.connected === true;
+          void loadEmbed({ restart: running, startNow: !running });
+        });
+        powerBtn.className = 'wh-snowluma-primary';
+        const popoutBtn = button('独立窗口打开', async () => {
+          if (popoutBtn.disabled || stopped || disposed) return;
+          const targetUrl = snowlumaSnapshot().webuiUrl || 'http://127.0.0.1:5099';
+          if (typeof api.openSnowlumaWebui === 'function') {
+            let res;
+            try {
+              res = await api.openSnowlumaWebui(targetUrl);
+            } catch (error) {
+              res = { ok: false, mode: 'invalid', error: snowlumaErrorText(error?.message || '无法打开独立窗口') };
+            }
+            if (stopped || disposed) return;
+            if (res?.ok === true && res.mode === 'tauri') {
+              setNote('已在独立窗口打开 SnowLuma 控制台。');
+            } else if (res?.mode === 'browser') {
+              setNote('当前为浏览器模式，请在本机打开 ' + (res.url || targetUrl) + '。');
+            } else {
+              setNote('未能打开独立窗口：' + snowlumaErrorText(res?.error || '未知错误'));
+            }
+          } else {
+            setNote('当前为浏览器模式，请在本机打开 ' + targetUrl + '。');
+          }
+        });
+        const backBtn = button('返回对话', () => {
+          if (!stopped && !disposed) navigate('chat');
+        });
+        actions.append(refreshBtn, powerBtn, popoutBtn, backBtn);
+        toolbar.append(pill, actions);
+        const toolNote = element('p', '', 'wh-snowluma-toolbar-note');
+        toolNote.setAttribute('role', 'status');
+        toolNote.hidden = true;
+        const bodyHost = element('div', '', 'wh-snowluma-stage');
+        panel.append(toolbar, toolNote, bodyHost);
+
+        let stopped = false, startedOnce = false, busy = false, seq = 0, flight = null;
+        const setNote = text => {
+          toolNote.textContent = text || '';
+          toolNote.hidden = !text;
         };
-        let snow = snowlumaSnapshot();
-        let targetUrl = snow.webuiUrl || 'http://127.0.0.1:5099';
-        if (!snow.webuiReady && !snow.managed && snow.launcherExists && canUseConsole()) {
-          try {
-            const started = await consoleCall({ method: 'POST', path: '/api/services/snowluma/start', body: {} });
-            const sjson = isObject(started?.json) ? started.json : {};
-            if (!httpOk(started) || sjson.ok === false) {
-              const message = snowlumaErrorText(sjson.error || sjson.message || ('HTTP ' + (started?.status || 'err')));
-              say('启动 SnowLuma 失败：' + message);
-              return { ok: false, mode: 'invalid', error: message };
+        const syncToolbar = () => {
+          const snow = snowlumaSnapshot();
+          const info = snowlumaPillInfo(snow, busy);
+          pill.dataset.state = info.state;
+          pillText.textContent = info.text;
+          const running = snow.managed === true || snow.webuiReady === true || snow.connected === true;
+          powerBtn.textContent = running ? '重启网关' : '启动网关';
+          refreshBtn.disabled = busy;
+          powerBtn.disabled = busy;
+        };
+        const showPlaceholder = (heading, detail, { error = false, showRetry = false, showStart = false } = {}) => {
+          bodyHost.replaceChildren();
+          const box = element('div', '', 'wh-snowluma-placeholder' + (error ? ' wh-snowluma-error' : ''));
+          box.append(element('h3', heading));
+          if (detail) box.append(element('p', detail));
+          if (error) {
+            box.append(element('p', '提示：可在「运行中心 → 总览 → 配置 SnowLuma 启动路径（launcher.bat）」核对启动路径，或确认网关服务已在 http://127.0.0.1:5099 运行。', 'wh-note'));
+          }
+          if (showRetry || showStart) {
+            const btns = element('div', '', 'wh-chips wh-snowluma-actions');
+            if (showStart) {
+              const startRetry = button('启动网关', () => {
+                if (!busy && !stopped && !disposed) void loadEmbed({ startNow: true });
+              });
+              startRetry.className = 'wh-snowluma-primary';
+              btns.append(startRetry);
             }
-            for (let attempt = 0; attempt < 6; attempt += 1) {
-              await new Promise(resolve => setTimeout(resolve, 400));
-              if (disposed) return { ok: false, mode: 'invalid', error: '页面已关闭' };
+            if (showRetry) {
+              btns.append(button('重试加载', () => {
+                if (!busy && !stopped && !disposed) void loadEmbed({ force: true });
+              }));
+            }
+            box.append(btns);
+          }
+          bodyHost.append(box);
+        };
+        const watch = () => { if (!stopped && !disposed) syncToolbar(); };
+        snowlumaWatchers.add(watch);
+
+        async function waitForWebuiReady(isStale, signal) {
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            await new Promise(resolve => setTimeout(resolve, 400));
+            if (isStale()) return false;
+            try {
+              const value = await consoleCall({ method: 'GET', path: '/api/services/status' }, signal);
+              if (isStale()) return false;
+              if (!httpOk(value) || !isObject(value.json)) continue;
+              if (isServicesStatus(value.json) && isObject(value.json.snowluma)) setServicesStatus(value.json);
+              else if (isObject(value.json.snowluma)) rememberSnowlumaStatus(value.json.snowluma);
+              if (snowlumaSnapshot().webuiReady === true) return true;
+            } catch { /* 继续短轮询等待 WebUI 就绪。 */ }
+          }
+          return snowlumaSnapshot().webuiReady === true;
+        }
+
+        async function loadEmbed({ restart = false, startNow = false } = {}) {
+          const mySeq = ++seq;
+          flight?.abort();
+          const controller = new AbortController();
+          flight = controller;
+          const isStale = () => stopped || disposed || page !== 'snowluma' || mySeq !== seq || controller.signal.aborted;
+          setNote('');
+          if (!canUseConsole()) {
+            busy = false;
+            syncToolbar();
+            showPlaceholder('暂无法连接本机控制台服务', '请确认本机控制台已启动，且当前工作台处于本机回环或桌面模式。', { error: true, showRetry: true });
+            return;
+          }
+          busy = true;
+          syncToolbar();
+          try {
+            let snow = snowlumaSnapshot();
+            if (restart) {
+              showPlaceholder('正在重启 SnowLuma 网关…', '正在停止当前托管进程并重新拉起，请稍候。');
               try {
-                const value = await consoleCall({ method: 'GET', path: '/api/services/status' });
-                if (!httpOk(value) || !isObject(value.json)) continue;
-                if (isServicesStatus(value.json) && isObject(value.json.snowluma)) setServicesStatus(value.json);
-                else if (isObject(value.json.snowluma)) rememberSnowlumaStatus(value.json.snowluma);
-                snow = snowlumaSnapshot();
-                targetUrl = snow.webuiUrl || targetUrl;
-                if (snow.webuiReady) break;
-              } catch { /* 继续短轮询等待 WebUI 就绪。 */ }
+                await consoleCall({ method: 'POST', path: '/api/services/snowluma/stop', body: {} }, controller.signal);
+              } catch { /* 若此前未处于托管运行态，继续尝试启动。 */ }
+              if (isStale()) return;
+              const started = await consoleCall({ method: 'POST', path: '/api/services/snowluma/start', body: {} }, controller.signal);
+              if (isStale()) return;
+              const sjson = isObject(started?.json) ? started.json : {};
+              if (!httpOk(started) || sjson.ok === false) {
+                const msg = snowlumaErrorText(sjson.error || sjson.message || ('HTTP ' + (started?.status || 'err')));
+                busy = false;
+                syncToolbar();
+                showPlaceholder('重启 SnowLuma 网关失败', msg, { error: true, showRetry: true });
+                return;
+              }
+              await waitForWebuiReady(isStale, controller.signal);
+              if (isStale()) return;
+            } else if (startNow || (!snow.webuiReady && !snow.managed && snow.launcherExists)) {
+              showPlaceholder('正在启动 SnowLuma 网关…', '等待 SnowLuma WebUI 就绪（最多约数秒），请稍候。');
+              const started = await consoleCall({ method: 'POST', path: '/api/services/snowluma/start', body: {} }, controller.signal);
+              if (isStale()) return;
+              const sjson = isObject(started?.json) ? started.json : {};
+              if (!httpOk(started) || sjson.ok === false) {
+                const msg = snowlumaErrorText(sjson.error || sjson.message || ('HTTP ' + (started?.status || 'err')));
+                busy = false;
+                syncToolbar();
+                showPlaceholder('启动 SnowLuma 网关失败', msg, { error: true, showRetry: true });
+                return;
+              }
+              await waitForWebuiReady(isStale, controller.signal);
+              if (isStale()) return;
+            } else {
+              showPlaceholder('正在加载内置 QQ 网关界面…', '正在向本机控制台申请回环内嵌地址，请稍候。');
             }
+            snow = snowlumaSnapshot();
+            const targetUrl = snow.webuiUrl || 'http://127.0.0.1:5099';
+            const embedRes = await consoleCall({ method: 'POST', path: '/api/services/snowluma/embed', body: { url: targetUrl } }, controller.signal);
+            if (isStale()) return;
+            const ejson = isObject(embedRes?.json) ? embedRes.json : {};
+            const embedUrl = safeSnowlumaLoopbackUrl(ejson.embedUrl);
+            if (!httpOk(embedRes) || ejson.ok === false || !embedUrl) {
+              const reason = (!httpOk(embedRes) || ejson.ok === false)
+                ? snowlumaErrorText(ejson.error || ejson.message || ('HTTP ' + (embedRes?.status || 'err')))
+                : '本机控制台未返回有效的 127.0.0.1 回环地址。';
+              const unconfigured = !snow.configured && !snow.launcherExists && !snow.webuiReady && !snow.managed;
+              busy = false;
+              syncToolbar();
+              showPlaceholder(
+                unconfigured ? '尚未配置 SnowLuma 启动路径' : '未能加载内置 QQ 网关界面',
+                reason,
+                { error: true, showRetry: true, showStart: snow.launcherExists === true && !snow.managed },
+              );
+              return;
+            }
+            const frame = element('iframe', '', 'wh-snowluma-frame');
+            frame.title = 'SnowLuma · QQ 网关';
+            frame.src = embedUrl;
+            bodyHost.replaceChildren(frame);
+            busy = false;
+            syncToolbar();
           } catch (error) {
-            const message = snowlumaErrorText(error?.message || '无法连接本机服务');
-            say('启动 SnowLuma 失败：' + message);
-            return { ok: false, mode: 'invalid', error: message };
+            if (isStale()) return;
+            const msg = snowlumaErrorText(cxNotices[error?.code] || error?.message || '无法连接本机服务');
+            busy = false;
+            syncToolbar();
+            showPlaceholder('未能加载内置 QQ 网关界面', msg, { error: true, showRetry: true });
+          } finally {
+            if (flight === controller) flight = null;
           }
         }
-        if (disposed) return { ok: false, mode: 'invalid', error: '页面已关闭' };
-        snow = snowlumaSnapshot();
-        targetUrl = snow.webuiUrl || targetUrl;
-        let res;
-        if (typeof api.openSnowlumaWebui === 'function') {
-          try {
-            res = await api.openSnowlumaWebui(targetUrl);
-          } catch (error) {
-            res = { ok: false, mode: 'invalid', error: snowlumaErrorText(error?.message || '无法打开界面') };
-          }
-        } else {
-          res = { ok: false, mode: 'browser', url: targetUrl };
-        }
-        if (res?.ok === true && res.mode === 'tauri') {
-          say('已在应用内打开 SnowLuma 窗口（完成 QQ 登录/挂载后桥接将自动连上）');
-        } else if (res?.mode === 'browser') {
-          say('当前为浏览器模式，请在本机打开 ' + (res.url || targetUrl) + ' 登录或挂载 QQ');
-        } else {
-          say('未能打开 QQ 网关：' + snowlumaErrorText(res?.error || '未知错误'));
-        }
-        return res;
+
+        return {
+          panel,
+          start() {
+            syncToolbar();
+            if (startedOnce) return;
+            startedOnce = true;
+            void loadEmbed();
+          },
+          stop() {
+            if (stopped) return;
+            stopped = true;
+            seq += 1;
+            flight?.abort();
+            flight = null;
+            snowlumaWatchers.delete(watch);
+            bodyHost.replaceChildren();
+          },
+        };
       }
       function snowlumaStartControl({ label = '启动 SnowLuma 连接 QQ', managedText = true, className = '' } = {}) {
         const box = element('span', '', 'wh-snowluma-connect' + (className ? ' ' + className : ''));
@@ -2098,6 +2294,7 @@ window.__ModuleLoader__.load({
         navigationRevision++;
         if (page === key) return;
         stopOverview();
+        if (key !== 'snowluma') stopSnowlumaPage();
         clearProposal();
         showProposal = false;
         forgetMail();
@@ -22929,7 +23126,7 @@ window.__ModuleLoader__.load({
           if (key === (page === 'activity' ? 'tasks' : page)) el.setAttribute('aria-current', 'page');
           else el.removeAttribute('aria-current');
         }
-        const [label, description] = routes[page];
+        const [label, description] = routes[page] || (page === 'snowluma' ? SNOWLUMA_ROUTE : routes.chat);
         const snap = current.state === 'snapshot';
         const permitted = canCallServices();
         pageCaption.textContent = label;
@@ -22945,6 +23142,24 @@ window.__ModuleLoader__.load({
           appearancePanelListener = null;
         }
         content.replaceChildren();
+        if (page === 'snowluma') {
+          stopConsolePage();
+          status.textContent = snap ? '桥接记录 · ' + new Date(current.at).toLocaleTimeString() :
+            (notices[current.state] || notices.failed);
+          if (!api.local && api.standalone !== true) {
+            stopSnowlumaPage();
+            content.append(element('p', '内置 QQ 网关控制台仅在本机回环或桌面工作台可用。', 'wh-initial'));
+            return;
+          }
+          if (!snowlumaPage || snowlumaPage.panel.ownerDocument !== doc) {
+            stopSnowlumaPage();
+            snowlumaPage = createSnowlumaPage();
+          }
+          content.append(snowlumaPage.panel);
+          snowlumaPage.start();
+          return;
+        }
+        stopSnowlumaPage();
         if (page === 'live' || page === 'center') {
           status.textContent = snap ? '桥接记录 · ' + new Date(current.at).toLocaleTimeString() :
             (notices[current.state] || notices.failed);
@@ -23590,6 +23805,8 @@ window.__ModuleLoader__.load({
         dsStage?.dispose?.();
         dsStage = null;
         releasePrivateViews();
+        stopConsolePage();
+        stopSnowlumaPage();
         pending?.abort();
         clearTimeout(timer);
         clearTimeout(expires);
@@ -23646,10 +23863,19 @@ window.__ModuleLoader__.load({
         }
         return true;
       }
-      const hostOpenSnowluma = typeof ctx.openSnowlumaWebui === 'function' ? ctx.openSnowlumaWebui
-        : typeof ctx.host?.openSnowlumaWebui === 'function' ? ctx.host.openSnowlumaWebui : null;
+      const safeCtxProp = name => {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(ctx, name);
+          return desc ? desc.value : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const ctxHost = safeCtxProp('host');
+      const rawOpenSnow = safeCtxProp('openSnowlumaWebui') ?? (ctxHost && typeof ctxHost === 'object' ? ctxHost.openSnowlumaWebui : undefined);
+      const hostOpenSnowluma = typeof rawOpenSnow === 'function' ? rawOpenSnow : null;
       const workspace = {
-        standalone: ctx.standalone === true,
+        standalone: safeCtxProp('standalone') === true,
         personal: typeof ctx.layout?.panelInfo?.getSnapshot === 'function' && typeof window.ResizeObserver === 'function',
         openSnowlumaWebui: hostOpenSnowluma ? url => hostOpenSnowluma(url) : null,
         bindSide(listener) {
@@ -25867,6 +26093,37 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-snowluma-open{box-sizing:border-box;min-height:34px;padding:5px 10px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-soft);color:var(--wh-accent);font-size:12px;font-weight:550;white-space:nowrap}
       .wh-workspace .wh-snowluma-open:hover:not(:disabled){background:var(--wh-paper);box-shadow:inset 0 0 0 1px currentColor}
       .wh-workspace .wh-snowluma-gateway-hint{margin:6px 0;padding:6px 10px;border-inline-start:3px solid #bd8634;border-radius:0 8px 8px 0;background:#bd863412;color:var(--wh-text);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+      .wh-workspace .wh-body[data-page=snowluma]{display:flex;flex-direction:column;padding:16px var(--wh-gutter) 18px;overflow:auto}
+      .wh-workspace .wh-body[data-page=snowluma]>:is(h2,.wh-note){display:none}
+      .wh-workspace .wh-body[data-page=snowluma]>section{max-width:none;width:100%;margin-inline:0}
+      .wh-workspace .wh-snowluma-page{display:flex;flex-direction:column;gap:10px;min-height:calc(100vh - 140px);min-width:0;box-sizing:border-box}
+      .wh-workspace .wh-snowluma-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-paper);box-sizing:border-box}
+      .wh-workspace .wh-snowluma-pill{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:2px 10px;border:1px solid var(--wh-line);border-radius:999px;background:var(--wh-soft);color:var(--wh-text);font-size:12px;font-weight:550;white-space:nowrap}
+      .wh-workspace .wh-snowluma-pill-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#9aa0a6}
+      .wh-workspace .wh-snowluma-pill[data-state=connected] .wh-snowluma-pill-dot{background:#2f9e6e}
+      .wh-workspace .wh-snowluma-pill[data-state=pending] .wh-snowluma-pill-dot{background:#c8871e}
+      .wh-workspace .wh-snowluma-pill[data-state=starting] .wh-snowluma-pill-dot{background:#667ec4}
+      .wh-workspace .wh-snowluma-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+      .wh-workspace .wh-snowluma-toolbar-actions button{box-sizing:border-box;min-height:34px;padding:5px 11px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-soft);color:var(--wh-text);font-size:12px;font-weight:550;white-space:nowrap}
+      .wh-workspace .wh-snowluma-toolbar-actions button:hover:not(:disabled){background:var(--wh-paper);box-shadow:inset 0 0 0 1px var(--wh-line)}
+      .wh-workspace .wh-snowluma-toolbar-actions button:disabled{opacity:.6;cursor:default}
+      .wh-workspace .wh-snowluma-toolbar-actions button.wh-snowluma-primary,.wh-workspace .wh-snowluma-placeholder .wh-snowluma-primary{background:#667ec4;border-color:#667ec4;color:#fff}
+      .wh-workspace .wh-snowluma-toolbar-actions button.wh-snowluma-primary:hover:not(:disabled),.wh-workspace .wh-snowluma-placeholder .wh-snowluma-primary:hover:not(:disabled){background:#576fb5;border-color:#576fb5}
+      .wh-workspace .wh-snowluma-toolbar-note{margin:0;padding:4px 10px;border-radius:10px;background:var(--wh-soft);color:var(--wh-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+      .wh-workspace .wh-snowluma-toolbar-note[hidden]{display:none!important}
+      .wh-workspace .wh-snowluma-stage{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
+      .wh-workspace .wh-snowluma-frame{width:100%;flex:1;min-height:calc(100vh - 200px);border:1px solid var(--wh-line);border-radius:14px;background:#fff;box-sizing:border-box}
+      .wh-workspace .wh-snowluma-placeholder{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:8px;flex:1;min-height:260px;padding:24px;border:1px solid var(--wh-line);border-radius:14px;background:var(--wh-paper);color:var(--wh-text);box-sizing:border-box}
+      .wh-workspace .wh-snowluma-placeholder h3{margin:0;font-size:16px}
+      .wh-workspace .wh-snowluma-placeholder p{margin:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+      .wh-workspace .wh-snowluma-placeholder.wh-snowluma-error{border-color:color-mix(in srgb,var(--wh-attention,#c85a32) 45%,var(--wh-line))}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-toolbar{background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border:1px solid rgba(116,176,255,0.24);box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-pill{background:rgba(9,22,44,0.72);border-color:rgba(116,176,255,0.26);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-toolbar-actions button:not(.wh-snowluma-primary){background:rgba(9,22,44,0.68);border-color:rgba(116,176,255,0.26);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-toolbar-actions button:not(.wh-snowluma-primary):hover:not(:disabled){background:rgba(77,107,254,0.26);border-color:rgba(126,200,255,0.52)}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-toolbar-note{background:rgba(11,25,48,0.78);border:1px solid rgba(116,176,255,0.22);color:#d6e6ff}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-placeholder{background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border:1px solid rgba(116,176,255,0.24);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-snowluma-frame{border-color:rgba(116,176,255,0.28)}
       @container(max-width:520px){
         .wh-workspace .wh-snowluma-inline{width:100%}
         .wh-workspace .wh-task-create-form .wh-task-tools button{flex:1 1 auto}

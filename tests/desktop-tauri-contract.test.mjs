@@ -85,6 +85,8 @@ test('2a. tauri.conf.json：产品名/标识/默认主窗口/NSIS/frontendDist �
   assert.equal(main.minWidth, 720);
   assert.equal(main.minHeight, 540);
   assert.equal(main.resizable, true);
+  assert.equal(main.decorations, false, '主窗口必须启用 decorations: false 以使用自绘标题栏');
+  assert.equal(main.shadow, true, '主窗口必须保留 shadow: true 窗口阴影');
 });
 
 test('2b. tauri.conf.json：CSP 仅放行 127.0.0.1，无危险来源', () => {
@@ -102,10 +104,11 @@ test('2b. tauri.conf.json：CSP 仅放行 127.0.0.1，无危险来源', () => {
   assert.deepEqual(map.get('connect-src'), ["'self'", 'http://127.0.0.1:*']);
   assert.deepEqual(map.get('style-src'), ["'self'", "'unsafe-inline'"]);
   assert.deepEqual(map.get('script-src'), ["'self'", "'unsafe-inline'"]);
+  assert.deepEqual(map.get('frame-src'), ['http://127.0.0.1:*']);
 
   // 任何 http(s) 来源都必须是 127.0.0.1:<port> 回环，不得出现通配主机、0.0.0.0、https 或 file:。
   const urls = csp.match(/[a-z][a-z0-9+.-]*:\/\/[^\s;]+/gi) ?? [];
-  assert.ok(urls.length >= 3, 'CSP 应显式列出回环来源');
+  assert.ok(urls.length >= 4, 'CSP 应显式列出回环来源（含 frame-src）');
   for (const url of urls) {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\*$/, `CSP 出现非回环来源：${url}`);
   }
@@ -131,6 +134,7 @@ test('2c. capabilities/default.json：最小权限，无 fs/shell/http 等危险
     'core:window:allow-close',
     'allow-take-launch-token',
     'allow-open-snowluma-webui',
+    'allow-window-control',
   ]) {
     assert.ok(cap.permissions.includes(required), `capabilities 缺少 ${required}`);
   }
@@ -142,6 +146,7 @@ test('2c. capabilities/default.json：最小权限，无 fs/shell/http 等危险
     'core:window:allow-close',
     'allow-take-launch-token',
     'allow-open-snowluma-webui',
+    'allow-window-control',
   ]);
   assert.equal(cap.permissions.length, allowlist.size, 'capabilities 只能包含最小必要权限，不得夹带插件权限');
   for (const permission of cap.permissions) {
@@ -186,6 +191,7 @@ test('3a. src/main.rs + src/bridge.rs 生产代码总行数 <= 620 且覆盖关�
   for (const marker of [
     'take_launch_token',
     'open_snowluma_webui',
+    'window_control',
     'single_instance',
     'CREATE_NO_WINDOW',
     '0x08000000',
@@ -202,23 +208,29 @@ test('3a. src/main.rs + src/bridge.rs 生产代码总行数 <= 620 且覆盖关�
   }
   assert.match(combined, /Alt\+Space|Modifiers::ALT[\s\S]{0,80}Code::Space|Code::SPACE/, '必须注册 Alt+Space 全局快捷键');
   assert.ok(
-    /commands\(&\[\s*"take_launch_token"\s*,\s*"open_snowluma_webui"\s*\]\)/.test(readApp('build.rs')),
-    'build.rs 必须为 take_launch_token 与 open_snowluma_webui 生成最小应用 ACL',
+    /commands\(&\[\s*"take_launch_token"\s*,\s*"open_snowluma_webui"\s*,\s*"window_control"\s*\]\)/.test(readApp('build.rs')),
+    'build.rs 必须为 take_launch_token、open_snowluma_webui 与 window_control 生成最小应用 ACL',
   );
 });
 
 test('3b. main.rs：托盘菜单、单实例、一次性 IPC、关闭拦截与优雅退出', () => {
   const mainRs = readApp('src/main.rs');
-  assert.match(mainRs, /#\[tauri::command\][\s\S]{0,120}fn take_launch_token\(window: tauri::WebviewWindow, state: State<'_, AppState>\) -> Option<String>/);
-  assert.ok(mainRs.includes('state.bridge.take_token()'), 'take_launch_token 必须委托 BridgeHandle::take_token');
-  assert.ok(mainRs.includes('if window.label() != "main"'), 'take_launch_token 必须拒绝非 main 窗口调用');
+  assert.ok(mainRs.includes('fn is_trusted_main_window(window: &tauri::WebviewWindow, port: u16) -> bool'),
+    'main.rs 必须提取 is_trusted_main_window 共享回环守卫');
+  assert.ok(mainRs.includes('if window.label() != "main"'), 'is_trusted_main_window 必须拒绝非 main 窗口调用');
   for (const marker of [
     'window.url()',
-    'url.scheme() != "http"',
-    'url.host_str() != Some("127.0.0.1")',
-    'url.port() != Some(state.bridge.port())',
+    'url.scheme() == "http"',
+    'url.host_str() == Some("127.0.0.1")',
+    'url.port() == Some(port)',
   ]) {
-    assert.ok(mainRs.includes(marker), 'take_launch_token 缺少本机回环来源校验：' + marker);
+    assert.ok(mainRs.includes(marker), 'is_trusted_main_window 缺少本机回环来源校验：' + marker);
+  }
+  assert.match(mainRs, /#\[tauri::command\][\s\S]{0,120}fn take_launch_token\(window: tauri::WebviewWindow, state: State<'_, AppState>\) -> Option<String>[\s\S]{0,200}is_trusted_main_window\(&window, state\.bridge\.port\(\)\)/);
+  assert.ok(mainRs.includes('state.bridge.take_token()'), 'take_launch_token 必须委托 BridgeHandle::take_token');
+  assert.match(mainRs, /#\[tauri::command\][\s\S]{0,120}fn window_control\(window: tauri::WebviewWindow, state: State<'_, AppState>, action: String\) -> Result<bool, String>[\s\S]{0,200}is_trusted_main_window\(&window, state\.bridge\.port\(\)\)/);
+  for (const action of ['"drag"', '"minimize"', '"toggle-maximize"', '"is-maximized"', '"hide"']) {
+    assert.ok(mainRs.includes(`${action} =>`), `window_control 缺少受控动作 ${action}`);
   }
   assert.ok(mainRs.includes('BridgeHandle::launch()'), 'setup 必须捕获 BridgeHandle::launch() 错误');
   assert.ok(mainRs.includes('show_fatal_dialog("小鲸鱼启动失败", &body)'), 'launch 失败必须弹出友好中文错误提示');
@@ -241,12 +253,14 @@ test('3b. main.rs：托盘菜单、单实例、一次性 IPC、关闭拦截与�
   // v233：SnowLuma 子窗口入口、托盘菜单与 invoke_handler 注册契约。
   assert.ok(mainRs.includes('MenuItem::with_id(app, "snowluma", "打开 QQ 网关 (SnowLuma)"'),
     '托盘菜单必须包含「打开 QQ 网关 (SnowLuma)」入口');
-  assert.ok(mainRs.includes('"snowluma" => { let _ = open_snowluma_window(app, None); }'),
-    '托盘 snowluma 菜单项必须调用 open_snowluma_window');
-  assert.ok(mainRs.includes('#[tauri::command]') && mainRs.includes('fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String>'),
-    'main.rs 必须定义 open_snowluma_webui 命令');
-  assert.ok(mainRs.includes('generate_handler![take_launch_token, open_snowluma_webui]'),
-    'invoke_handler 必须同时注册 take_launch_token 与 open_snowluma_webui');
+  assert.match(mainRs, /"snowluma"\s*=>\s*\{[\s\S]{0,120}std::thread::spawn\(move \|\| \{ let _ = open_snowluma_window\(&handle, None\); \}\);/,
+    '托盘 snowluma 菜单项必须在独立线程调用 open_snowluma_window 防止 WebView2 STA 死锁');
+  assert.ok(mainRs.includes('#[tauri::command]') && mainRs.includes('async fn open_snowluma_webui(app: AppHandle, url: Option<String>) -> Result<String, String>'),
+    'main.rs 必须定义 async fn open_snowluma_webui 命令防止 WebView2 STA 死锁');
+  assert.ok(mainRs.includes('tauri::async_runtime::spawn_blocking'),
+    'open_snowluma_webui 必须使用 tauri::async_runtime::spawn_blocking 执行窗口构建');
+  assert.ok(mainRs.includes('generate_handler![take_launch_token, open_snowluma_webui, window_control]'),
+    'invoke_handler 必须同时注册 take_launch_token、open_snowluma_webui 与 window_control');
   assert.ok(mainRs.includes('fn validate_snowluma_url(raw: &str) -> Result<tauri::Url, String>'),
     'main.rs 必须提供 validate_snowluma_url 回环硬校验');
   for (const marker of [
@@ -401,7 +415,7 @@ test('5. tools/audit-cases.mjs 末尾登记 test-desktop-tauri-contract.mjs', ()
 
 test('6. README 说明桌面壳边界与构建方式', () => {
   const readme = readApp('README.md');
-  for (const marker of ['take_launch_token', '127.0.0.1', 'Alt+Space', '托盘', 'nsis', 'windows-latest', 'CREATE_NO_WINDOW']) {
+  for (const marker of ['take_launch_token', 'window_control', 'open_snowluma_webui', 'decorations', '127.0.0.1', 'Alt+Space', '托盘', 'nsis', 'windows-latest', 'CREATE_NO_WINDOW']) {
     assert.ok(readme.includes(marker), `README 缺少关键说明：${marker}`);
   }
   assert.ok(/零后台监视|无后台截屏|无遥测/.test(readme), 'README 应明确零后台监视/无遥测边界');

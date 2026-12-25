@@ -3,10 +3,12 @@
 // - POST /api/services/snowluma/start
 // - POST /api/services/snowluma/stop
 // - POST /api/services/snowluma/config
+// - POST /api/services/snowluma/embed
 // - POST /api/services/llm/select
 // - POST /api/services/llm/save
 import { spawn as defaultSpawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import {
@@ -297,6 +299,26 @@ function sanitizeSnowlumaOutput(text) {
   return clampSnowlumaTail(redacted).trim();
 }
 
+function rewriteEmbedCsp(rawValue, consolePort) {
+  const ancestor = `frame-ancestors http://127.0.0.1:${consolePort}`;
+  const rewriteOne = (policy) => {
+    const text = String(policy || '').trim();
+    if (!text) return ancestor;
+    const directives = text.split(';').map((item) => item.trim()).filter(Boolean);
+    let replaced = false;
+    const next = directives.map((directive) => {
+      if (/^frame-ancestors(?:\s|$)/i.test(directive)) {
+        replaced = true;
+        return ancestor;
+      }
+      return directive;
+    });
+    if (!replaced) next.push(ancestor);
+    return next.join('; ');
+  };
+  return Array.isArray(rawValue) ? rawValue.map(rewriteOne) : rewriteOne(rawValue);
+}
+
 export function snowlumaPhase({ connected, configured, webuiReady, managedPid, lastExitCode, lastError }) {
   if (connected === true) return 'connected';
   if (!configured) return 'unconfigured';
@@ -330,6 +352,158 @@ export function createServicesRouteHandler({
   getSearchStatus = () => null,
 } = {}) {
   const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null, lastExitAt: 0 };
+  let embedProxy = null;
+  let embedProxyPending = null;
+
+  function resolveEmbedConsolePort() {
+    const raw = Number(typeof getConsolePort === 'function' ? getConsolePort() : 0);
+    if (Number.isInteger(raw) && raw >= 1 && raw <= 65535) return raw;
+    const cfgPort = Number(getCfg()?.consolePort);
+    if (Number.isInteger(cfgPort) && cfgPort >= 1 && cfgPort <= 65535) return cfgPort;
+    return 3100;
+  }
+
+  function closeEmbedProxy() {
+    const current = embedProxy;
+    embedProxy = null;
+    if (!current) return;
+    try { process.removeListener('exit', current.onExit); } catch { /* ignore */ }
+    try { current.server.closeAllConnections?.(); } catch { /* ignore */ }
+    try { current.server.close(); } catch { /* ignore */ }
+  }
+
+  async function ensureEmbedProxy(snowPort) {
+    if (embedProxy && embedProxy.targetPort === snowPort && embedProxy.server.listening) {
+      return embedProxy;
+    }
+    if (embedProxyPending) {
+      await embedProxyPending.promise.catch(() => {});
+      if (embedProxy && embedProxy.targetPort === snowPort && embedProxy.server.listening) {
+        return embedProxy;
+      }
+    }
+    if (embedProxy) closeEmbedProxy();
+    const pending = { targetPort: snowPort, promise: null };
+    pending.promise = (async () => {
+      const proxyState = { server: null, port: 0, targetPort: snowPort, onExit: null };
+      const server = http.createServer((req, res) => {
+        const expectedHost = `127.0.0.1:${proxyState.port}`;
+        if (String(req.headers.host || '') !== expectedHost) {
+          res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('Forbidden');
+          return;
+        }
+        const upHeaders = { ...req.headers, host: `127.0.0.1:${snowPort}` };
+        if (upHeaders.origin !== undefined) {
+          upHeaders.origin = `http://127.0.0.1:${snowPort}`;
+        }
+        if (typeof upHeaders.referer === 'string' && upHeaders.referer) {
+          try {
+            const refUrl = new URL(upHeaders.referer);
+            upHeaders.referer = `http://127.0.0.1:${snowPort}${refUrl.pathname}${refUrl.search}${refUrl.hash}`;
+          } catch {
+            delete upHeaders.referer;
+          }
+        }
+        const upReq = http.request({
+          host: '127.0.0.1',
+          port: snowPort,
+          method: req.method,
+          path: req.url || '/',
+          headers: upHeaders,
+        }, (upRes) => {
+          const consolePort = resolveEmbedConsolePort();
+          const outHeaders = {};
+          let hasCsp = false;
+          for (const [rawKey, rawVal] of Object.entries(upRes.headers)) {
+            const lower = rawKey.toLowerCase();
+            if (lower === 'x-frame-options') continue;
+            if (lower === 'content-security-policy') {
+              outHeaders[rawKey] = rewriteEmbedCsp(rawVal, consolePort);
+              hasCsp = true;
+              continue;
+            }
+            outHeaders[rawKey] = rawVal;
+          }
+          if (!hasCsp) {
+            outHeaders['content-security-policy'] = `frame-ancestors http://127.0.0.1:${consolePort}`;
+          }
+          res.writeHead(upRes.statusCode || 502, outHeaders);
+          upRes.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+          upRes.pipe(res);
+        });
+        upReq.on('error', () => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('SnowLuma 网关暂不可达');
+          } else {
+            try { res.destroy(); } catch { /* ignore */ }
+          }
+        });
+        req.on('error', () => { try { upReq.destroy(); } catch { /* ignore */ } });
+        res.on('close', () => { if (!res.writableEnded) try { upReq.destroy(); } catch { /* ignore */ } });
+        req.pipe(upReq);
+      });
+      server.on('upgrade', (req, socket, head) => {
+        const expectedHost = `127.0.0.1:${proxyState.port}`;
+        if (String(req.headers.host || '') !== expectedHost) {
+          try { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch { socket.destroy(); }
+          return;
+        }
+        const upstream = net.connect({ host: '127.0.0.1', port: snowPort });
+        const destroyBoth = () => {
+          try { upstream.destroy(); } catch { /* ignore */ }
+          try { socket.destroy(); } catch { /* ignore */ }
+        };
+        upstream.on('error', destroyBoth);
+        socket.on('error', destroyBoth);
+        upstream.once('connect', () => {
+          const lines = [`${req.method || 'GET'} ${req.url || '/'} HTTP/${req.httpVersion || '1.1'}`];
+          const raw = Array.isArray(req.rawHeaders) ? req.rawHeaders : [];
+          let sawHost = false;
+          for (let i = 0; i + 1 < raw.length; i += 2) {
+            const name = raw[i];
+            const value = raw[i + 1];
+            const lower = String(name).toLowerCase();
+            if (lower === 'host') {
+              lines.push(`Host: 127.0.0.1:${snowPort}`);
+              sawHost = true;
+            } else if (lower === 'origin') {
+              lines.push(`Origin: http://127.0.0.1:${snowPort}`);
+            } else {
+              lines.push(`${name}: ${value}`);
+            }
+          }
+          if (!sawHost) lines.push(`Host: 127.0.0.1:${snowPort}`);
+          upstream.write(lines.join('\r\n') + '\r\n\r\n');
+          if (head && head.length) upstream.write(head);
+          upstream.pipe(socket);
+          socket.pipe(upstream);
+        });
+      });
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      server.unref?.();
+      const addr = server.address();
+      proxyState.server = server;
+      proxyState.port = Number(addr?.port) || 0;
+      proxyState.onExit = () => {
+        try { server.closeAllConnections?.(); } catch { /* ignore */ }
+        try { server.close(); } catch { /* ignore */ }
+      };
+      process.once('exit', proxyState.onExit);
+      embedProxy = proxyState;
+      return proxyState;
+    })();
+    embedProxyPending = pending;
+    try {
+      return await pending.promise;
+    } finally {
+      if (embedProxyPending === pending) embedProxyPending = null;
+    }
+  }
 
   function stateDir() {
     const custom = typeof getStateDir === 'function' ? getStateDir() : undefined;
@@ -872,6 +1046,40 @@ export function createServicesRouteHandler({
       return true;
     }
 
+    if (method === 'POST' && pathname === '/api/services/snowluma/embed') {
+      const body = await readBody(64 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      if (body.url !== undefined && body.url !== null && typeof body.url !== 'string') {
+        sendJson({ ok: false, error: 'url 仅允许 http://127.0.0.1:<port>' }, 400);
+        return true;
+      }
+      const cfg = getCfg() || {};
+      const requested = typeof body.url === 'string' && body.url.trim()
+        ? body.url.trim()
+        : (buildBaseStatus(cfg).snowluma.webuiUrl || 'http://127.0.0.1:5099');
+      const parsed = parseSnowlumaWebuiUrl(requested, ['http']);
+      if (!parsed) {
+        sendJson({ ok: false, error: '仅允许嵌入本机回环 SnowLuma 地址（http://127.0.0.1:<port>）' }, 400);
+        return true;
+      }
+      let proxy;
+      try {
+        proxy = await ensureEmbedProxy(parsed.port);
+      } catch {
+        sendJson({ ok: false, error: '启动 SnowLuma 嵌入代理失败' }, 500);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        embedUrl: `http://127.0.0.1:${proxy.port}/`,
+        directUrl: `http://127.0.0.1:${parsed.port}/`,
+      });
+      return true;
+    }
+
     if (method === 'POST' && pathname === '/api/services/snowluma/config') {
       const body = await readBody(64 * 1024);
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1141,6 +1349,7 @@ export function createServicesRouteHandler({
 
   handle.dispose = () => {
     // 不主动强杀外部已运行的 SnowLuma；仅清理本应用托管且仍在运行的子进程。
+    try { closeEmbedProxy(); } catch { /* ignore */ }
     try { stopManagedSnowluma(); } catch { /* ignore */ }
   };
   handle.maybeAutoStartSnowluma = maybeAutoStartSnowluma;

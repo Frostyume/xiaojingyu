@@ -21,10 +21,11 @@ const APP_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#fafaf8">
+<meta name="theme-color" content="#07111f">
 <title>小鲸鱼</title>
 <link rel="manifest" href="/app/manifest.json">
-<style>html,body{margin:0;height:100%;background:#fafaf8;}#root{height:100%;}</style>
+<!-- 同步 html 背景为 #07111f（标准模式）/ #fafaf8（简约模式），匹配 .wh-winbar 消除首屏闪白 -->
+<style>html,body{margin:0;height:100%;background:#07111f;}#root{height:100%;}html[data-wh-winbar]{background:#07111f;--dsh-frame-chrome-top:34px;}html[data-wh-winbar] body{display:flex;flex-direction:column;height:100%;overflow:hidden;}html[data-wh-winbar] #root{flex:1;min-height:0;height:auto;}html[data-wh-winbar] .wh-standalone-unlock{top:34px!important;}html[data-wh-winbar="standard"],html[data-wh-winbar="standard"] body{background:#07111f;}html[data-wh-winbar="minimal"],html[data-wh-winbar="minimal"] body{background:#fafaf8;}.wh-winbar{position:relative;z-index:200;flex:0 0 34px;height:34px;display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;user-select:none;-webkit-user-select:none;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:12px;transition:background .18s ease,color .18s ease,border-color .18s ease;}.wh-winbar[data-theme="standard"]{background:linear-gradient(90deg,#07111f 0%,#0b1930 55%,#07111f 100%);border-bottom:1px solid rgba(126,200,255,0.14);color:#dbe9ff;}.wh-winbar[data-theme="minimal"]{background:#fafaf8;border-bottom:1px solid #e5e5e0;color:#25282b;}.wh-winbar-brand{display:flex;align-items:center;gap:8px;padding:0 12px;font-weight:600;letter-spacing:.02em;white-space:nowrap;flex:0 0 auto;user-select:none;-webkit-user-select:none;}.wh-winbar-drag{flex:1 1 auto;height:100%;min-width:24px;}.wh-winbar-controls{display:flex;align-items:stretch;height:100%;flex:0 0 auto;}.wh-winbar-btn{width:46px;height:34px;border:0;margin:0;padding:0;background:transparent;color:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:default;outline:none;transition:background .12s ease,color .12s ease;}.wh-winbar[data-theme="standard"] .wh-winbar-btn:hover{background:rgba(126,200,255,0.14);}.wh-winbar[data-theme="minimal"] .wh-winbar-btn:hover{background:rgba(37,40,43,0.08);}.wh-winbar[data-theme="standard"] .wh-winbar-btn:focus-visible,.wh-winbar[data-theme="minimal"] .wh-winbar-btn:focus-visible{box-shadow:inset 0 0 0 1px currentColor;}.wh-winbar .wh-winbar-btn--close:hover{background:#e81123;color:#fff;}</style>
 </head>
 <body>
 <div id="root" class="wh-workspace" lang="zh-CN"></div>
@@ -93,12 +94,178 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
   let overlayButton = null;
   let busy = false;
   let portraitsReady = null;
+  let winbar = null;
+  let winbarObserver = null;
 
   function make(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+      const keys = Object.keys(attrs);
+      for (let i = 0; i < keys.length; i += 1) {
+        node.setAttribute(keys[i], String(attrs[keys[i]]));
+      }
+    }
+    return node;
+  }
+
+  function createWhaleIcon() {
+    const svg = svgEl('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' });
+    svg.append(
+      svgEl('path', {
+        d: 'M2.2 8.8c0-2.6 2.2-4.6 5.1-4.6 2.4 0 4.3 1.4 4.8 3.4l1.7-1.1c.2 1.2-.1 2.2-1 2.9.2.3.7.7 1 .8-.8.5-1.7.6-2.4.2-.8 1.5-2.5 2.4-4.5 2.4-2.6 0-4.7-1.7-4.7-4z',
+        fill: '#5cc8ff',
+        opacity: '0.92',
+      }),
+      svgEl('circle', { cx: 6, cy: 8.2, r: 0.9, fill: '#07111f' }),
+      svgEl('path', { d: 'M5.2 11.4c1 .5 2.4.5 3.6 0', stroke: '#dbe9ff', 'stroke-width': 0.9, 'stroke-linecap': 'round', opacity: '0.7' })
+    );
+    return svg;
+  }
+
+  function createMinIcon() {
+    const svg = svgEl('svg', { width: 10, height: 10, viewBox: '0 0 10 10', fill: 'none', 'aria-hidden': 'true' });
+    svg.append(svgEl('path', { d: 'M1 5h8', stroke: 'currentColor', 'stroke-width': 1 }));
+    return svg;
+  }
+
+  function createMaxIcon(maximized) {
+    const svg = svgEl('svg', { width: 10, height: 10, viewBox: '0 0 10 10', fill: 'none', 'aria-hidden': 'true' });
+    if (maximized) {
+      svg.append(
+        svgEl('rect', { x: 1.5, y: 3, width: 5.5, height: 5.5, stroke: 'currentColor', 'stroke-width': 1 }),
+        svgEl('path', { d: 'M3.5 3V1.5h5v5H7', stroke: 'currentColor', 'stroke-width': 1 })
+      );
+    } else {
+      svg.append(svgEl('rect', { x: 1.5, y: 1.5, width: 7, height: 7, stroke: 'currentColor', 'stroke-width': 1 }));
+    }
+    return svg;
+  }
+
+  function createCloseIcon() {
+    const svg = svgEl('svg', { width: 10, height: 10, viewBox: '0 0 10 10', fill: 'none', 'aria-hidden': 'true' });
+    svg.append(svgEl('path', { d: 'M1.5 1.5l7 7M8.5 1.5l-7 7', stroke: 'currentColor', 'stroke-width': 1.1, 'stroke-linecap': 'round' }));
+    return svg;
+  }
+
+  function isInsideButton(target) {
+    return Boolean(target && typeof target.closest === 'function' && target.closest('button'));
+  }
+
+  function syncWinbarTheme(bar) {
+    const target = bar || winbar;
+    if (!target) return;
+    const rootEl = document.getElementById('root');
+    const raw = rootEl ? rootEl.getAttribute('data-appearance') : '';
+    const theme = raw === 'minimal' ? 'minimal' : 'standard';
+    target.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-wh-winbar', theme);
+    const bg = theme === 'minimal' ? '#fafaf8' : '#07111f';
+    document.documentElement.style.background = bg;
+    if (document.body) document.body.style.background = bg;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+  }
+
+  function mountTauriWinbar() {
+    const internals = window.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.invoke !== 'function') return null;
+    const existing = document.querySelector('.wh-winbar');
+    if (existing) {
+      winbar = existing;
+      syncWinbarTheme(existing);
+      return existing;
+    }
+    const bar = make('header', 'wh-winbar');
+    bar.setAttribute('data-tauri-drag-region', '');
+    bar.setAttribute('data-theme', 'standard');
+
+    const brand = make('div', 'wh-winbar-brand');
+    brand.setAttribute('data-tauri-drag-region', '');
+    brand.append(createWhaleIcon(), make('span', 'wh-winbar-title', '小鲸鱼'));
+
+    const drag = make('div', 'wh-winbar-drag');
+    drag.setAttribute('data-tauri-drag-region', '');
+
+    const controls = make('div', 'wh-winbar-controls');
+
+    const minBtn = make('button', 'wh-winbar-btn wh-winbar-btn--min');
+    minBtn.type = 'button';
+    minBtn.setAttribute('aria-label', '最小化');
+    minBtn.setAttribute('title', '最小化');
+    minBtn.append(createMinIcon());
+    minBtn.addEventListener('click', function () {
+      internals.invoke('window_control', { action: 'minimize' }).catch(function () {});
+    });
+
+    const maxBtn = make('button', 'wh-winbar-btn wh-winbar-btn--max');
+    maxBtn.type = 'button';
+    maxBtn.setAttribute('aria-label', '最大化');
+    maxBtn.setAttribute('title', '最大化');
+    maxBtn.append(createMaxIcon(false));
+
+    function updateMaxState(maximized) {
+      if (typeof maximized !== 'boolean') return;
+      maxBtn.setAttribute('aria-label', maximized ? '还原' : '最大化');
+      maxBtn.setAttribute('title', maximized ? '还原' : '最大化');
+      maxBtn.replaceChildren(createMaxIcon(maximized));
+    }
+
+    function toggleMaximize() {
+      internals.invoke('window_control', { action: 'toggle-maximize' })
+        .then(updateMaxState)
+        .catch(function () {});
+    }
+
+    maxBtn.addEventListener('click', toggleMaximize);
+
+    const closeBtn = make('button', 'wh-winbar-btn wh-winbar-btn--close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '隐藏到托盘');
+    closeBtn.setAttribute('title', '隐藏到托盘');
+    closeBtn.append(createCloseIcon());
+    closeBtn.addEventListener('click', function () {
+      internals.invoke('window_control', { action: 'hide' }).catch(function () {});
+    });
+
+    controls.append(minBtn, maxBtn, closeBtn);
+    bar.append(brand, drag, controls);
+
+    bar.addEventListener('mousedown', function (event) {
+      if (event.button !== 0 || isInsideButton(event.target)) return;
+      event.preventDefault();
+      internals.invoke('window_control', { action: 'drag' }).catch(function () {});
+    });
+    bar.addEventListener('dblclick', function (event) {
+      if (isInsideButton(event.target)) return;
+      toggleMaximize();
+    });
+
+    const rootEl = document.getElementById('root');
+    if (document.body) {
+      document.body.style.display = 'flex';
+      document.body.style.flexDirection = 'column';
+      document.body.style.height = '100%';
+      document.body.style.overflow = 'hidden';
+      document.body.insertBefore(bar, document.body.firstChild);
+    }
+    if (rootEl) {
+      rootEl.style.flex = '1';
+      rootEl.style.minHeight = '0';
+      if (typeof MutationObserver === 'function' && !winbarObserver) {
+        winbarObserver = new MutationObserver(function () { syncWinbarTheme(bar); });
+        winbarObserver.observe(rootEl, { attributes: true, attributeFilter: ['data-appearance'] });
+      }
+    }
+    winbar = bar;
+    syncWinbarTheme(bar);
+    return bar;
   }
 
   function buildOverlay() {
@@ -108,7 +275,8 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
     mask.setAttribute('aria-modal', 'true');
     mask.setAttribute('aria-label', '输入访问令牌');
     mask.style.cssText = [
-      'position:fixed', 'inset:0', 'z-index:1000', 'display:flex', 'align-items:center', 'justify-content:center',
+      'position:fixed', 'top:' + (winbar ? '34px' : '0'), 'right:0', 'bottom:0', 'left:0',
+      'z-index:1000', 'display:flex', 'align-items:center', 'justify-content:center',
       'padding:24px', 'background:rgba(11,18,32,.72)', 'backdrop-filter:blur(8px)',
       'font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif', 'color:#e6edf7'
     ].join(';');
@@ -288,6 +456,7 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
       const main = slots.get('main');
       if (!main) throw new Error('main-slot-missing');
       main[1](main[0].inject());
+      syncWinbarTheme(winbar);
       mounted = true;
     } catch (err) {
       if (typeof console !== 'undefined' && console.error) console.error('standalone workspace mount failed', err);
@@ -371,6 +540,7 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
   }
 
   async function boot() {
+    mountTauriWinbar();
     window.__WHALE_PORTRAITS__ = window.__WHALE_PORTRAITS__ || {};
     portraitsReady = loadPortraits();
     await takeLaunchToken();
@@ -572,7 +742,16 @@ export function createStandaloneAppHandler({
 
     if (isStandaloneShell(method, pathname)) {
       if (pathname === '/app') {
-        res.writeHead(200, staticHeaders(headers, { 'content-type': 'text/html; charset=utf-8' }));
+        const appHeaders = staticHeaders(headers, {
+          'content-type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': `${CONSOLE_SECURITY_HEADERS['Content-Security-Policy']}; frame-src http://127.0.0.1:*`,
+        });
+        for (const key of Object.keys(appHeaders)) {
+          if (key !== 'Content-Security-Policy' && key.toLowerCase() === 'content-security-policy') {
+            delete appHeaders[key];
+          }
+        }
+        res.writeHead(200, appHeaders);
         res.end(APP_HTML);
         return true;
       }

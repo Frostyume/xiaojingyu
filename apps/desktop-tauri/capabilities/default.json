@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "小鲸鱼主窗口最小权限：仅核心默认能力、主窗口显隐聚焦，以及本机回环 /app 页面的一次性启动令牌与打开本机 SnowLuma 子窗口命令；不启用 fs / shell / http 等插件权限",
+  "description": "小鲸鱼主窗口最小权限：仅核心默认能力、主窗口显隐聚焦，以及本机回环 /app 页面的启动令牌、打开本机 SnowLuma 子窗口与受控窗口操作命令；不启用 fs / shell / http 等插件权限",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:*"]
@@ -12,6 +12,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-close",
     "allow-take-launch-token",
-    "allow-open-snowluma-webui"
+    "allow-open-snowluma-webui",
+    "allow-window-control"
   ]
 }
