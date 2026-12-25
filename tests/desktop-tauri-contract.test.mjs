@@ -177,7 +177,7 @@ test('2d. Cargo.toml：Tauri 2 依赖与特性契约', () => {
 test('3a. src/main.rs + src/bridge.rs 生产代码总行数 <= 620 且覆盖关键契约', () => {
   const mainRs = readApp('src/main.rs');
   const bridgeRs = readApp('src/bridge.rs');
-  const prodOnly = (src) => src.split('\n#[cfg(test)]\n')[0];
+  const prodOnly = (src) => src.split(/\r?\n#\[cfg\(test\)\]\r?\n/)[0];
   const total = countLines(prodOnly(mainRs)) + countLines(prodOnly(bridgeRs));
   assert.ok(total > 80, `Rust 壳生产源码过短（${total} 行），疑似被截断`);
   assert.ok(total <= 620, `src/main.rs + src/bridge.rs 生产代码共 ${total} 行，超过 620 行上限`);
