@@ -400,11 +400,46 @@ async function fetchArxiv({ topics, keywords, count, http, nowMs, selection }) {
   }).filter(Boolean);
 }
 
+const SEEN_PAPER_TTL_MS = 90 * DAY;
+const SEEN_PAPER_MAX_KEYS = 1500;
+
+function parseSeenPaperCursor(rawCursor, nowMs) {
+  const seen = new Map();
+  let parsed = rawCursor;
+  if (typeof rawCursor === 'string' && rawCursor.trim()) {
+    try { parsed = JSON.parse(rawCursor); } catch { parsed = null; }
+  }
+  const cutoff = nowMs - SEEN_PAPER_TTL_MS;
+  const rawSeen = parsed && typeof parsed === 'object' ? parsed.seenPaperKeys : null;
+  if (Array.isArray(rawSeen)) {
+    for (const k of rawSeen) {
+      const key = String(k ?? '').trim();
+      if (key) seen.set(key, nowMs);
+    }
+  } else if (rawSeen && typeof rawSeen === 'object') {
+    for (const [k, ts] of Object.entries(rawSeen)) {
+      const key = String(k ?? '').trim();
+      const at = Number(ts);
+      if (key && Number.isFinite(at) && at >= cutoff) seen.set(key, at);
+    }
+  }
+  return seen;
+}
+
+function serializeSeenPaperCursor(seenMap, nowMs) {
+  const cutoff = nowMs - SEEN_PAPER_TTL_MS;
+  const entries = [...seenMap.entries()]
+    .filter(([k, ts]) => k && Number.isFinite(ts) && ts >= cutoff)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SEEN_PAPER_MAX_KEYS);
+  return { v: 1, seenPaperKeys: Object.fromEntries(entries) };
+}
+
 export default {
   id: 'paper',
   maxBytes: 2 * 1024 * 1024,
   allowedHosts,
-  async sync({ config, http, now, limit = 20, summarizer = null, log = null, preview = false, recordPapers }) {
+  async sync({ config, http, now, cursor = null, limit = 20, summarizer = null, log = null, preview = false, reason = 'schedule', recordPapers }) {
     const nowMs = now();
     const source = String(config?.source ?? '') === 'arxiv' ? 'arxiv' : 'openalex';
     const topics = stringList(config?.topics, MAX_TOPICS, 40);
@@ -414,30 +449,60 @@ export default {
     const windowDays = clamp(config?.windowDays, 1, 30, 7);
     const maxItems = Math.min(count, Math.max(1, Number(limit) || 20));
     const selection = !preview && recordPapers ? { valid: true } : null;
+    // 项目论文采样（recordPapers）与首轮建样（reason === 'initial'）必须保留完整候选列表，
+    // 不能在正式投递前就写入 seenPaperKeys 导致首日推送或 paperSelection() 被清空。
+    const useSeenDedup = !preview && !selection && reason !== 'initial';
     const raw = source === 'arxiv'
       ? await fetchArxiv({ topics: effectiveTopics, keywords, count, http, nowMs, selection })
       : await fetchOpenAlex({ topics: effectiveTopics, keywords, count: Math.max(count, 5), windowDays, http, nowMs, selection });
     const since = nowMs - windowDays * DAY;
-    const papers = dedupePapers(raw.filter((paper) => paper.published >= since))
-      .sort((a, b) => b.published - a.published)
-      .slice(0, maxItems);
+    const seenMap = useSeenDedup ? parseSeenPaperCursor(cursor, nowMs) : new Map();
+    const deduped = dedupePapers(raw.filter((paper) => paper.published >= since))
+      .sort((a, b) => b.published - a.published);
+    // 先过滤已见论文再调用 summarizer，避免对旧论文重复消耗 LLM Token。
+    const freshPapers = [];
+    let skippedSeen = 0;
+    for (const paper of deduped) {
+      if (useSeenDedup) {
+        const key = paperKey(paper);
+        const altKeys = [
+          paper.doi ? `doi:${String(paper.doi).toLowerCase()}` : '',
+          paper.arxivId ? `arxiv:${String(paper.arxivId).toLowerCase()}` : '',
+          paper.url ? `url:${String(paper.url).trim()}` : '',
+        ].filter(Boolean);
+        if (seenMap.has(key) || altKeys.some((k) => seenMap.has(k))) {
+          skippedSeen += 1;
+          continue;
+        }
+      }
+      freshPapers.push(paper);
+      if (freshPapers.length >= maxItems) break;
+    }
     const items = [];
-    for (const paper of papers) {
+    for (const paper of freshPapers) {
       const tldr = await summarizePaper(paper, summarizer, log);
       items.push(paperDraft(paper, { tldr: tldr.text, tldrSource: tldr.source }));
+      if (useSeenDedup) {
+        const key = paperKey(paper);
+        seenMap.set(key, nowMs);
+        if (paper.arxivId) seenMap.set(`arxiv:${String(paper.arxivId).toLowerCase()}`, nowMs);
+        if (paper.doi) seenMap.set(`doi:${String(paper.doi).toLowerCase()}`, nowMs);
+      }
     }
     // Preserve the winning row's evidence through dedupe, never a model
     // summary or another candidate's links. Do not add it to drafts or meta.
-    if (selection?.valid) recordPapers(papers.map(paper => paper[evidence] || null));
+    if (selection?.valid) recordPapers(freshPapers.map(paper => paper[evidence] || null));
+    const nextCursor = useSeenDedup ? serializeSeenPaperCursor(seenMap, nowMs) : cursor;
     return {
       items,
-      cursor: null,
+      cursor: nextCursor,
       meta: {
         source,
         topics: effectiveTopics,
         keywords,
         windowDays,
         fetched: raw.length,
+        skippedSeen,
         shown: items.length,
         preview: preview === true
       }

@@ -111,6 +111,11 @@ import * as outerWorldNovel from '../services/social/outer-world/sources/novel.j
 import * as outerWorldPolicy from '../services/social/outer-world/policy.js';
 import * as outerWorldRatelimit from '../services/social/outer-world/ratelimit.js';
 import * as outerWorldSubtitle from '../services/social/outer-world/media/subtitle.js';
+import * as coreTokenGovernor from '../runtime/kernel/token-governor.js';
+import * as cognitionCuriosityLoop from '../runtime/persona/cognition/curiosity-loop.js';
+import * as universalControl from '../runtime/control/universal-control.js';
+import * as ownerRuntime from '../runtime/control/owner-runtime.js';
+import calendarIcsAdapter from '../services/social/life/adapters/calendar-ics/index.js';
 import { whaleCore } from '../integrations/dsh/whale-workspace/lib/whale-persona.js';
 import { workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector } from '../channels/dsh/client.js';
 
@@ -355,6 +360,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fishConversationAnchor: cognitionFish.conversationAnchor,
     fishHintForTurn: cognitionFish.hintForTurn,
     ...cognitionSleep,
+    readDreamStatus: cognitionSleep.getDreamStatus,
+    ...coreTokenGovernor,
+    ...cognitionCuriosityLoop,
+    ...universalControl,
+    ...ownerRuntime,
+    calendarIcsAdapter,
     ...coreRice,
     loadPlaybook: corePromptRegistry.loadPlaybook,
     promptCatalog: corePromptRegistry.catalog,

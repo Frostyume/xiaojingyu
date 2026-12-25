@@ -2254,7 +2254,7 @@ test('imap-reader: mock TLS IMAP literal LOGIN, NetEase ID, read-only EXAMINE, C
   const idIdx = mock.commands.findIndex((c) => c.startsWith('ID ('));
   const exIdx = mock.commands.findIndex((c) => c === 'EXAMINE INBOX');
   assert.ok(idIdx >= 0 && exIdx > idIdx, '163 预设必须在 EXAMINE INBOX 之前发送 ID');
-  assert.ok(mock.commands.some((c) => c === 'UID SEARCH 21:120 UNSEEN NOT DELETED'));
+  assert.ok(mock.commands.some((c) => c === 'UID SEARCH UNSEEN NOT DELETED'));
   assert.equal(mock.commands.some((c) => /^(SELECT|STORE|EXPUNGE|DELETE)\b/i.test(c)), false, '必须严格只读');
 
   // Verify literal byte lengths used for LOGIN

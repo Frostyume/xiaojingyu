@@ -317,6 +317,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
       ...(refresh && { recordCalendar: value => { window = value; } }),
       ...(samples && { recordPulls: (repo, page) => samples.set(repo, page) }),
       ...(papers && { recordPapers: rows => { evidence = rows; } }),
+      reason,
       preview
     });
     const drafts = Array.isArray(result?.items) ? result.items : [];

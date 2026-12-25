@@ -118,14 +118,48 @@ export function createPersonalRouteHandler(deps = {}) {
   const resyncFeatureSchedules = callback('resyncFeatureSchedules', () => {});
   const log = callback('log', () => {});
   const getProcessEnv = callback('getProcessEnv', () => process.env);
+  const getLiveMailHeaders = typeof source.getLiveMailHeaders === 'function' ? source.getLiveMailHeaders : null;
+  const getLiveCalendarEvents = typeof source.getLiveCalendarEvents === 'function' ? source.getLiveCalendarEvents : null;
+  let liveMailCache = { at: 0, value: null };
+  let liveCalCache = { at: 0, value: null };
+  const LIVE_CACHE_MS = 120_000;
 
   // ── 跨源主动简报：只读采集。每路独立 try/catch，未开启/报错降级为 null → unconfigured ──
   function collectProactiveAgenda(now) {
     const cfg = getCfg();
     const summary = getOwnerCommitments()?.summary?.() ?? null;
     const counts = summary?.agenda;
-    if (!counts || !counts.today) return null;
     let intervals = [];
+    if (getLiveCalendarEvents) {
+      if (now - liveCalCache.at >= LIVE_CACHE_MS || liveCalCache.value === null) {
+        try { liveCalCache = { at: now, value: getLiveCalendarEvents(now) }; } catch { liveCalCache = { at: now, value: [] }; }
+      }
+      if (Array.isArray(liveCalCache.value) && liveCalCache.value.length > 0) {
+        const shNow = new Date(now + 8 * 3600_000);
+        const dayStart = Date.UTC(shNow.getUTCFullYear(), shNow.getUTCMonth(), shNow.getUTCDate()) - 8 * 3600_000;
+        const dayEnd = dayStart + 86_400_000;
+        const todayEvents = liveCalCache.value.filter(e => {
+          if (!e || e.status === 'dismissed') return false;
+          const s = e.start ?? e.startsAt;
+          const en = e.end ?? e.endsAt;
+          if (!Number.isSafeInteger(s)) return false;
+          const endMs = Number.isSafeInteger(en) && en > s ? en : s + 3600_000;
+          return s < dayEnd && endMs > dayStart;
+        }).slice(0, 20);
+        const dayIntervals = todayEvents
+          .filter(e => Number.isSafeInteger(e?.start ?? e?.startsAt) && Number.isSafeInteger(e?.end ?? e?.endsAt) && (e.end ?? e.endsAt) > (e.start ?? e.startsAt))
+          .map(e => ({ start: Math.max(e.start ?? e.startsAt, dayStart), end: Math.min(e.end ?? e.endsAt, dayEnd), title: e.title }));
+        let conflictCount = 0;
+        const sorted = [...dayIntervals].sort((a, b) => a.start - b.start);
+        for (let i = 0; i < sorted.length - 1; i++) if (sorted[i].end > sorted[i + 1].start) conflictCount += 1;
+        const delegationOverlaps = Math.max(0, Number(counts?.today?.overlaps) || 0);
+        conflictCount += delegationOverlaps;
+        const busyCount = todayEvents.length;
+        const freeHint = conflictCount > 0 ? '今日日程存在时间冲突，建议核对调整' : busyCount > 0 ? '已从实时日历同步今日安排' : '今日暂无日程安排';
+        return { enabled: true, busyCount, conflictCount, freeHint, intervals: dayIntervals, source: 'live-calendar' };
+      }
+    }
+    if (!counts || !counts.today) return null;
     try {
       const life = getLifeButler();
       const lifeCfg = cfg.simulation?.lifeButler;
@@ -179,6 +213,24 @@ export function createPersonalRouteHandler(deps = {}) {
 
   function collectProactiveMail(now) {
     const cfg = getCfg();
+    if (getLiveMailHeaders) {
+      if (now - liveMailCache.at >= LIVE_CACHE_MS || liveMailCache.value === null) {
+        try { liveMailCache = { at: now, value: getLiveMailHeaders(now) }; } catch { liveMailCache = { at: now, value: null }; }
+      }
+      if (Array.isArray(liveMailCache.value) && liveMailCache.value.length > 0) {
+        const brief = mailBrief(liveMailCache.value.slice(0, 5), liveMailCache.value.length > 5, now);
+        const priority = Array.isArray(brief?.priority)
+          ? brief.priority.slice(0, 5).map(entry => ({
+            subject: entry?.row?.subject ?? entry?.subject ?? '',
+            from: entry?.row?.from ?? entry?.from ?? '',
+            at: entry?.row?.at ?? entry?.at ?? null,
+            time: entry?.time ?? '',
+            reason: entry?.reason ?? '',
+          }))
+          : liveMailCache.value.slice(0, 5).map(m => ({ subject: m.subject ?? '', from: m.from ?? '', at: m.at ?? null }));
+        return { enabled: true, priority, source: 'live-imap' };
+      }
+    }
     const db = getDb();
     if (!db || !isStorageReady()) return null;
     const ownerKey = /^[1-9]\d*$/.test(String(cfg.ownerQQ)) ? 'owner:' + cfg.ownerQQ : '';

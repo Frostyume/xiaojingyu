@@ -24,6 +24,7 @@ export function createGovernanceRouteHandler(deps = {}) {
   const getProviderSummary = callback('getProviderSummary', () => []);
   const getInstanceLockInfo = callback('getInstanceLockInfo', () => null);
   const getDailyTokenCost = callback('getDailyTokenCost', () => 0);
+  const getTokenGovernor = callback('getTokenGovernor', () => null);
   const skillToolRunner = typeof source.skillToolRunner === 'function' ? source.skillToolRunner : null;
 
   // 台账实例闭包内懒创建：优先用宿主注入；否则建内存台账（绝不往 state/ 写任何文件）。
@@ -81,12 +82,15 @@ export function createGovernanceRouteHandler(deps = {}) {
       } catch { providers = []; }
       let instanceLock = null;
       try { instanceLock = getInstanceLockInfo(); } catch { instanceLock = null; }
+      let tokenGovernor = null;
+      try { tokenGovernor = getTokenGovernor() ?? null; } catch { tokenGovernor = null; }
       sendJson({
         ok: true,
         feishu: feishuStatusFor(),
         providers,
         emergencyStop,
         instanceLock: instanceLock ?? null,
+        tokenGovernor,
       });
       return true;
     }

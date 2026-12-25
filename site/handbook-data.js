@@ -898,8 +898,8 @@ window.WHALE_HB_DATA = {
         "诊断中心",
         "LaTeX"
       ],
-      "sumZh": "在 DSH 左侧打开小鲸鱼后的默认主入口，提供与开发会话严格隔离的个人生活与工作对话空间，内置 LaTeX 公式渲染与执行路径诊断。",
-      "sumEn": "The default personal chat surface inside DSH, strictly isolated from coding sessions, with built-in LaTeX math rendering and an execution diagnostics drawer.",
+      "sumZh": "在 DSH 左侧打开小鲸鱼后的默认主入口，提供与开发会话严格隔离的个人生活与工作对话空间；支持双端万能控制平面（0-Token 开关功能/调参数/调数据源/设必达 QQ 提醒）与 OpenAI Dot 主动认知追问，内置 LaTeX 公式渲染与执行路径诊断。",
+      "sumEn": "The default personal chat surface inside DSH, strictly isolated from coding sessions; supports the dual-surface 0-token control plane (toggle features, tune params, pull sources, schedule QQ-guaranteed reminders) and OpenAI Dot proactive follow-ups, with built-in LaTeX math and diagnostics.",
       "useZh": "想在不污染开发上下文的前提下，直接用电脑向小鲸鱼日常提问、理清思路、写草稿、查当前时间或检索公开资料时使用。它不需要先连接 QQ 即可开启普通文字对话，同时会在权限边界内把私人委托、QQ 历史和开发记录全部隔开，让你聊得放心、用得顺手。",
       "useEn": "Use Desktop Chat for everyday Q&A, brainstorming, drafting, clock checks, and public web lookups without polluting your coding workspace or needing QQ. It strictly separates personal commitments, QQ messages, and dev transcripts so conversations stay clean and predictable.",
       "sampleLabel": "桌面对话提问与公式预览",
@@ -926,6 +926,11 @@ window.WHALE_HB_DATA = {
           "诊断中心轻量核验",
           "问完时间后可在诊断中心对照本轮回答里的时分和星期字段与本机时钟采样；缺少字段、出现多个时间或表达有歧义时会标明“未核实”，且核对过程不会再次调用模型计费。",
           "Diagnostics compares reported clock time and weekday against the local sample from that turn, marking ambiguous replies as unverified without triggering an extra model call."
+        ],
+        [
+          "双端万能控制平面 & 主动认知追问",
+          "与 QQ 主人私聊互通：一句话 0-Token 开关任意功能、调整高级参数、即时调用数据源或创建必达主人私人 QQ 的提醒。遇到邮件异常、日程冲突或模糊待办时会主动追问澄清，若未获明确答复则记起并在后续合适时机再次追问。",
+          "Paired with the owner QQ DM: one sentence executes 0-token toggles, parameter updates, source pulls, or reminders guaranteed to reach your private QQ. On mail anomalies or ambiguous items, it asks proactively and follows up later if left unanswered."
         ]
       ],
       "opts": [
@@ -2779,22 +2784,30 @@ window.WHALE_HB_DATA = {
       "id": "lf-butler",
       "cat": "life",
       "surface": "qq",
-      "defaultState": "off",
+      "defaultState": "on",
       "core": true,
-      "titleZh": "生活管家（7 个外部源模块）",
-      "titleEn": "Life Butler (7 Modules)",
+      "titleZh": "生活管家（全天候增量感知 · 10 张全配置卡）",
+      "titleEn": "Life Butler (Incremental Sensing · 10 Cards)",
       "code": "lifeButler",
       "aliases": [
         "arXiv",
         "论文推送",
         "GitHub监控",
+        "GitHub CLI",
+        "邮箱巡检",
+        "mailDigest",
+        "githubDiscover",
+        "飞书CalDAV",
+        "高水位",
+        "OTP",
+        "TL;DR",
         "RSS",
         "播客",
         "早晚简报",
         "每周回顾"
       ],
-      "sumZh": "把学术论文（OpenAlex/arXiv）、GitHub 仓库与 CI 证据、ICS/CalDAV 日历、RSS/播客订阅和纯本地每周回顾收口成一套出厂默认关闭、全链路只读审计的生活管家系统。",
-      "sumEn": "Brings OpenAlex/arXiv papers, GitHub repos and CI checks, ICS/CalDAV calendars, RSS/podcasts, and local weekly reviews into one quiet, audited, default-off personal butler.",
+      "sumZh": "整合 QQ 邮箱 IMAP 增量巡检（高水位基线 + OTP 硬过滤）、飞书只读 CalDAV 日程同步与临近/变更提醒、GitHub CLI 免 Token 仓库监控、原生兴趣发现与论文个性化增量速递（原生标题【来源】第一单位 通讯作者 + 中文 TL;DR + 已推去重）；未配凭据或无新变化时静默跳过。",
+      "sumEn": "Consolidates QQ Mail IMAP incremental alerts (high-water baseline + hard OTP redaction), read-only Feishu CalDAV sync with upcoming/change alerts, token-free GitHub CLI repo watch, native repo discovery, and personalized paper digests (Original Title [Source] First Affiliation · Corresponding Author + Chinese TL;DR + dedup); silent no-op when unconfigured.",
       "pits": [
         "把 `simulation.lifeButler.enabled` 改为 `true` 后，除了重启桥接进程，还必须重启 DSH 才能让 `mcp/life-safe.js` 在注册期把 5 个 `life_*` 工具暴露出来。",
         "所有外部抓取内容（论文摘要、RSS 标题、GitHub Issue、日历备注）一律视为不可信只读数据，绝不要指望它们自动触发发群或改文件动作；`actions.l3Enabled` 在代码层被硬锁为 `false`。",
@@ -2849,6 +2862,11 @@ window.WHALE_HB_DATA = {
           "7. 出厂关闭、P0 只读契约与审批安全闸门（approvals / actions）",
           "【能干什么】确保外部订阅内容永远不能暗中指挥小鲸鱼干坏事。总开关 `simulation.lifeButler.enabled=false` 时直接返回禁用桩：不建表（`life_items`/`life_watch`/`life_sync_state`/`life_health`）、不读库、不注册定时器；`mcp/life-safe.js` 在关闭态连 5 个 `life_*` 工具都不会暴露，开启后也仅限主人私聊 `private:<ownerQQ>` 并携带会话令牌调用。【怎么配】`actions.l3Enabled` 在归一化函数里被**硬编码强制为 `false`**，无法通过改 JSON 开启；`rawDays` 强制为 `0`，`concurrency.perAdapter` 强制为 `1`。【会看到什么】当前 P0 内核中 `actions.propose/approve/execute` 与 `approvals.request` 全部处于只读拒绝态并记录审计日志；任何外部写能力（如可选 `calendar-caldav`）都独立默认关闭并需明确确认。",
           "What it does: prevents untrusted external feeds from ever triggering hidden actions. With `simulation.lifeButler.enabled=false`, the butler returns a stub that creates no tables (`life_items`, `life_watch`, `life_sync_state`, `life_health`), runs no queries, and registers no timers. `mcp/life-safe.js` hides all 5 `life_*` tools when off, and when on restricts every call to owner DM `private:<ownerQQ>` with a session token. How to configure: `normalizeLifeConfig` hard-forces `actions.l3Enabled = false`, `retention.rawDays = 0`, and `concurrency.perAdapter = 1` regardless of JSON edits. What you see: P0 `actions`/`approvals` remain read-only and audited; optional write adapters like `calendar-caldav` stay separately gated off behind L2 confirmation."
+        ],
+        [
+          "8. 2.0 增量变化感知：QQ 邮箱高水位、飞书只读 CalDAV、GitHub CLI 与论文模板",
+          "【QQ 邮箱 IMAP 增量巡检（mailDigest）】默认 `09:15`，零依赖只读 IMAPS，首次建立高水位基线防历史刷屏；内置 OTP / 验证码 / 登录码 / 密码硬过滤，仅推脱敏标题。【飞书只读 CalDAV 日程同步】零远端写入，自动同步日程并在临近开始或事件变更时提醒。【GitHub CLI 免 Token 监控 & 兴趣发现（githubDiscover）】可选复用本机 `gh` CLI 登录态（仅内存读取，不落盘）盯住仓库更新与 CI 变化，并每日按主题/语言/星标去重推荐新项目。【论文个性化增量速递】统一展示 `原生标题【来源】第一单位 通讯作者` + `中文 TL;DR` 并做已推去重，绝不重复轰炸。",
+          "QQ Mail IMAP incremental digest (`mailDigest`, default `09:15`) uses a high-water baseline to avoid history floods and hard-filters OTP/verification codes/passwords. Read-only Feishu CalDAV sync delivers upcoming-event and change alerts with zero remote writes. GitHub CLI token-free watch reads local `gh` auth in memory only alongside daily deduped `githubDiscover` picks. Paper digests render `Original Title [Source] First Affiliation · Corresponding Author` + `Chinese TL;DR` with push deduplication."
         ]
       ],
       "opts": [
@@ -2923,10 +2941,12 @@ window.WHALE_HB_DATA = {
       "surface": "qq",
       "defaultState": "guard",
       "core": true,
-      "titleZh": "主人私聊控制台与常用指令",
-      "titleEn": "Owner DM Console & Commands",
+      "titleZh": "双端万能控制平面与主人私聊常用指令",
+      "titleEn": "Dual-Surface Control Plane & Owner DM",
       "code": "/确认 <6 位码>",
       "aliases": [
+        "控制平面",
+        "0-Token",
         "内心状态",
         "跑一次说说",
         "关说说",
@@ -2934,8 +2954,8 @@ window.WHALE_HB_DATA = {
         "你能做什么",
         "规则"
       ],
-      "sumZh": "无需打开网页控制台，直接在主人 QQ 私聊里用自然语言或短指令查看状态、审批草稿、控制分享模块、切换功能开关并完成高危操作 `/确认 <6 位码>`。",
-      "sumEn": "Control status, draft reviews, share modules, feature toggles, and guarded `/确认 <6-digit code>` approvals straight from the owner's QQ DM without opening a browser.",
+      "sumZh": "无需打开网页控制台，在桌面端「与我对话」或主人 QQ 私聊里用一句话 0-Token 开关任意功能、调整高级参数、即时调用数据源、设必达主人 QQ 的提醒，并完成高危操作 `/确认 <6 位码>`。",
+      "sumEn": "In desktop Talk to Me or the owner's QQ DM, use one sentence for 0-token toggles, advanced parameter tweaks, on-demand source pulls, QQ-guaranteed reminders, and guarded `/确认 <6-digit code>` approvals.",
       "sampleLabel": "主人私聊常用指令速查（仅私聊生效）",
       "sample": "内心状态                     # 查看心情 / 精力 / 兴趣\n发 / 不发                    # 审批当前 QQ 空间说说草稿\n跑一次说说 / 跑一次分享 / 反思一下\n发分享 <id> / 暂停分享 <id> / 恢复分享 <id> / 验证通过 <id>\n关说说 / 开说说 / 关AI分享 / 开AI分享 / 删说说 / 改签名\n你能做什么 / 规则是多少      # 查询真实配置（修改需确认）\n/确认 <6 位码>               # 高危或跨会话操作二次确认",
       "sampleOutBanner": "安全边界：仅认 allow.ownerQQ 且仅在私聊生效",
@@ -3335,12 +3355,18 @@ window.WHALE_HB_DATA = {
         "事实失效",
         "水层召回",
         "睡眠巩固",
+        "Dream",
+        "梦境记忆",
+        "NREM",
+        "REM",
+        "Dot",
+        "主动认知追问",
         "重逢唤醒",
         "鱼的记忆",
         "心情漂移"
       ],
-      "sumZh": "7 个彼此独立、出厂全关的认知升级开关（记忆强度、事实失效、水层召回、睡眠巩固、重逢唤醒、鱼的记忆、心情漂移）；开哪个只动哪个，删记忆强制人工审批。",
-      "sumEn": "Seven independent, default-off cognitive upgrade switches; enabling one leaves the others untouched, and memory deletions always require owner approval.",
+      "sumZh": "7 个彼此独立、出厂全关的认知升级开关（记忆强度、事实失效、水层召回、睡眠巩固/Claude Dream 4 阶段梦境记忆引擎、重逢唤醒、鱼的记忆、心情漂移）；并配合 OpenAI Dot 主动认知追问处理邮件异常与模糊事项，删记忆强制人工审批。",
+      "sumEn": "Seven independent, default-off cognitive upgrade switches including sleepConsolidation (Claude Dream 4-stage memory engine: NREM replay/clustering, distillation, proposal-gated pruning, REM cross-source association), paired with OpenAI Dot proactive follow-ups; deletions always require owner approval.",
       "opts": [
         [
           "memoryStrength.minEffective",
@@ -3392,7 +3418,7 @@ window.WHALE_HB_DATA = {
           "Max hourly mood rise / fall velocity toward target valence."
         ]
       ],
-      "useZh": "想让小鲸鱼更像「有记忆厚度、懂分寸、心情有惯性」的长期伙伴，但又怕一次改太多搞崩体验？这 7 项认知升级就是按「单点灰度、零耦合、可随时回退」设计的。全关状态下数据库不建多余表或列，提示词逐字保持原样。推荐先开 `memoryStrength`（让重要经历更耐忘）和 `sleepConsolidation`（夜里空闲整理记忆，只增不删、删除必须人工点确认），观察 1–2 天没问题再逐步打开其余项。",
+      "useZh": "想让小鲸鱼更像「有记忆厚度、懂分寸、心情有惯性」的长期伙伴，但又怕一次改太多搞崩体验？这 7 项认知升级就是按「单点灰度、零耦合、可随时回退」设计的。全关状态下数据库不建多余表或列，提示词逐字保持原样。推荐先开 `memoryStrength`（让重要经历更耐忘）和 `sleepConsolidation`——它对应 **Claude Dream 4 阶段梦境记忆引擎**：夜间空闲执行 **NREM 碎片重放聚类** → **规律蒸馏** → **提案制安全清理**（删除与合并永远需人工点确认）→ **REM 跨源联想**；再配合 **OpenAI Dot 主动认知追问**，遇到邮件异常或模糊事项会主动提问并在未获答复时后续再追问。",
       "useEn": "Use these 7 cognitive switches to gradually give your companion realistic memory depth, smoother mood inertia, and playful recall—without risking an all-or-nothing overhaul. When all 7 are off, no extra tables or columns are created and prompts remain byte-identical. Start safely with `memoryStrength` (importance-based decay) and `sleepConsolidation` (overnight idle consolidation that never silently deletes), observe for 1–2 days, then enable others one by one.",
       "how": [
         [
@@ -4708,23 +4734,25 @@ window.WHALE_HB_DATA = {
       "defaultState": "on",
       "core": true,
       "deep": true,
-      "titleZh": "功能控制 · 9 大板块 48 张开关卡（视图 2/13）",
-      "titleEn": "Center: 48 Feature Cards (2/13)",
+      "titleZh": "功能控制 · 9 大板块 50 张开关卡（视图 2/13）",
+      "titleEn": "Center: 50 Feature Cards (2/13)",
       "code": "features",
       "aliases": [
         "功能控制",
         "开关卡",
-        "48",
+        "50",
+        "mailDigest",
+        "githubDiscover",
         "groupChat",
         "dailyReport",
         "consoleLanAccess"
       ],
-      "sumZh": "运行中心核心开关面板（视图 2/13）：把全项目能力收拢进 9 大板块、48 张独立开关卡，每张卡只有一个总开关、依赖校验、高级设置折叠区与一键恢复默认。",
-      "sumEn": "Core toggle hub of the Operations Center (2/13): organizes every capability into 9 boards and 48 single-master switch cards with dependency checks, collapsible advanced fields, and safe reset.",
-      "sampleLabel": "9 大板块 48 张开关卡完整清册（与 runtime/control/feature-control.js 一致）",
-      "sample": "1. chat（群聊剧场 · 8 张，总闸 groupChat）\n   groupChat / chatActivity / chatProactive / chatStickers /\n   chatPixelSticker / chatSceneSticker / chatMoodVoice / chatNightQuiet\n2. shareEngine（分享引擎 · 9 张，总闸 shareModule）\n   shareModule / aiTips / lifeFun / financeTips / llmTips /\n   s16Share / customShare / esportsFeed / share(旧链路)\n3. social（聊天与社交 · 12 张）\n   qzone / qzoneCommentReply / signature / voice / socialMemory /\n   attention / addressing / register / rice / playbooks / blacklist / lifeShare\n4. outerWorld（出门见闻 · 1 张）：outerWorld\n5. life（生活管家 · 8 张，总闸 lifeButler）\n   lifeButler / paper / github / calendar / rss / weekly / digest / reminder\n6. cognition（认知升级 · 7 张，默认全关彼此独立）\n   memoryStrength / invalidation / contextTiers / sleepConsolidation /\n   reunion / fishMemory / moodDrift\n7. ops（群运营 · 1 张）：dailyReport\n8. owner（主人能力 · 1 张）：ownerFeature\n9. console（控制台访问 · 1 张）：consoleLanAccess",
+      "sumZh": "运行中心核心开关面板（视图 2/13）：把全项目能力收拢进 9 大板块、50 张独立全配置开关卡（0 裸开关），每张卡只有一个总开关、依赖校验、高级设置折叠区与一键恢复默认。",
+      "sumEn": "Core toggle hub of the Operations Center (2/13): organizes every capability into 9 boards and 50 single-master configurable switch cards (zero bare switches) with dependency checks, collapsible advanced fields, and safe reset.",
+      "sampleLabel": "9 大板块 50 张开关卡完整清册（与 runtime/control/feature-control.js 一致）",
+      "sample": "1. chat（群聊剧场 · 8 张，总闸 groupChat）\n   groupChat / chatActivity / chatProactive / chatStickers /\n   chatPixelSticker / chatSceneSticker / chatMoodVoice / chatNightQuiet\n2. shareEngine（分享引擎 · 9 张，总闸 shareModule）\n   shareModule / aiTips / lifeFun / financeTips / llmTips /\n   s16Share / customShare / esportsFeed / share(旧链路)\n3. social（聊天与社交 · 12 张）\n   qzone / qzoneCommentReply / signature / voice / socialMemory /\n   attention / addressing / register / rice / playbooks / blacklist / lifeShare\n4. outerWorld（出门见闻 · 1 张）：outerWorld\n5. life（生活管家 · 10 张，总闸 lifeButler）\n   lifeButler / mailDigest / paper / github / githubDiscover / calendar / rss / weekly / digest / reminder\n6. cognition（认知升级 · 7 张，默认全关彼此独立）\n   memoryStrength / invalidation / contextTiers / sleepConsolidation /\n   reunion / fishMemory / moodDrift\n7. ops（群运营 · 1 张）：dailyReport\n8. owner（主人能力 · 1 张）：ownerFeature\n9. console（控制台访问 · 1 张）：consoleLanAccess",
       "sampleOutBanner": "静态死开关校验与页面顶部汇总状态",
-      "sampleOut": "总计：9 大板块 · 48 张开关卡（8+9+12+1+8+7+1+1+1 = 48）\n依赖规则：开启子卡时自动补齐 featureEnablePatch(card) 声明的子开关（如内心生活总开关、总闸）\n页面底部另附：「运行时概览」折叠区（只读，显示角色/模型/群聊/边界）与「生活管家」总览面板（含 5 个只读预览按钮与 GitHub token 配置框）",
+      "sampleOut": "总计：9 大板块 · 50 张开关卡（8+9+12+1+10+7+1+1+1 = 50）\n依赖规则：开启子卡时自动补齐 featureEnablePatch(card) 声明的子开关（如内心生活总开关、总闸）\n页面底部另附：「运行时概览」折叠区（只读，显示角色/模型/群聊/边界）与「生活管家」总览面板（含只读预览按钮与 GitHub token / CLI 配置提示）",
       "how": [
         [
           "板块 1–2：群聊剧场（8）与分享引擎（9）",
@@ -5353,12 +5381,14 @@ window.WHALE_HB_DATA = {
       "code": "usage",
       "aliases": [
         "令牌与花费",
+        "省 Token 调控器",
+        "Token-Saving Governor",
         "峰谷价目",
         "缓存命中",
         "Token"
       ],
-      "sumZh": "令牌与花费账本看板（视图 9/13）：按 DeepSeek 北京时间峰谷价目实时折算成本，含 4 格能耗仪表、24h–30d 峰谷分色柱状图、按会话占比与逐轮下钻、最近 40 条调用流水和生效价目表。",
-      "sumEn": "Usage & Cost ledger (9/13): converts token usage into live CNY costs using Beijing peak/off-peak pricing, featuring 4 KPI tiles, 24h–30d color-coded bar charts, per-chat share and per-turn drilldowns, last 40 call samples, and the active price table.",
+      "sumZh": "令牌与花费账本看板（视图 9/13）：内置省 Token 确定性调控器（Token-Saving Governor：确定性程序优先、空闲反思自动短路、省流统计可视化），并按 DeepSeek 北京时间峰谷价目实时折算成本，含 4 格能耗仪表、24h–30d 分色柱状图、会话与逐轮下钻。",
+      "sumEn": "Usage & Cost ledger (9/13): pairs the Token-Saving Governor (deterministic-first 0-token routing, idle reflection short-circuit, savings visualization) with live Beijing peak/off-peak cost accounting, 4 KPI tiles, 24h–30d charts, and per-turn drilldowns.",
       "useZh": "想搞清楚「到底烧了多少钱？」「哪几个小时最贵？」「哪个群最吃 token？」「这一轮为什么花了这么多？」，切到「令牌与花费」一目了然。每 5 秒自动同步（只在停留本页时轮询），并明确区分可归属的逐轮明细与更早的累计历史，避免数字对不上让人发懵。",
       "useEn": "Answers the four cost questions instantly: total spend and current peak/off-peak rate, which hours cost the most, which group drives usage, and which exact turn spiked. Polls every 5s only while this view is open, and separates attributed per-turn samples from older unattributed history so totals always reconcile.",
       "how": [

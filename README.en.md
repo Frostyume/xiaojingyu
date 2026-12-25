@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Xiaojingyu 2.2 · Local-first Personal Agent and QQ companion AI" width="100%">
+  <img src="assets/banner.png" alt="Xiaojingyu 2.0 · Local-first Personal Agent and QQ companion AI" width="100%">
 </p>
 
-<h1 align="center">Xiaojingyu 2.2</h1>
+<h1 align="center">Xiaojingyu 2.0</h1>
 
 <p align="center">
   <b>A local-first, human-gated Personal Agent: manage schedules, notes, drafts and approvals inside DeepSeek Harness on desktop, and live in QQ as a long-term companion with persistent memory and a life of her own.</b>
@@ -107,6 +107,19 @@ Drive **11 built-in tools** in natural language inside **Talk to Me**:
 - **Two-stage wake & audited exit**: Deterministic gate (0 tokens) → 8s coalesced window wakes the model to reply, wait or lurk → single audited exit re-checks allowlist and sanitizes errors before splitting into natural turns.
 - **Inner life & two-layer personas**: Scheduled reflection updates mood/energy inertia, curiosity reading (RSS/arXiv/GitHub/books) and relationship graphs; persona cards stay decoupled from simulation protocols with per-group tuning and owner DM `/role <name>` ([INNER_LIFE.md](docs/guides/INNER_LIFE.md), [personas/README.md](personas/README.md)).
 - **DM code proposal loop**: Describe an issue in an owner DM → generates a content-hashed proposal for your coding agent (built-in Qoder adapter; works with Codex, Claude Code, Cursor, etc.) in an isolated worktree → reply `合并 <id>` to back up, apply and verify with automatic rollback on failure ([CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md)).
+
+### 4. Core 2.0 Upgrades (Local-First Personal Agent)
+
+- **Dual-Surface Universal Control Plane**: In either desktop **Talk to Me** or the **owner QQ DM**, use a single sentence for **0-token deterministic** toggles of any feature, advanced parameter edits, on-demand data-source pulls, or reminders **guaranteed to reach your private QQ**—no manual `config.json` edits or wasted LLM calls (high-risk and cross-session changes still require preview and confirmation).
+- **All-Day Incremental Change Sensing & Anti-Noise Push**:
+  - **QQ Mail IMAP Incremental Alerts**: Zero-dependency read-only IMAPS with a **high-water baseline** to prevent historical floods and **hard OTP/verification-code/password redaction** (headers only, never sensitive bodies).
+  - **Read-Only Feishu CalDAV Sync**: Safely syncs Feishu calendars read-only for **upcoming-event and change alerts** (zero remote writes; silent no-op when unconfigured).
+  - **GitHub CLI Token-Free Repo Watch**: Optionally reuses your local `gh` CLI login in memory (never written to disk) to track repo deltas and CI failures, staying quiet when nothing changed.
+  - **Personalized Incremental Paper Digest**: Curates papers daily with the standard template **`Original Title [Source] First Affiliation · Corresponding Author` + `Chinese TL;DR`** and **push deduplication** so papers are never repeated.
+- **Token-Saving Governor**: Deterministic routines handle filtering, status queries, and common switches first (**0 tokens**); idle reflection loops are **automatically short-circuited** when nothing warrants thought; **savings visualizations** live inside Control Center → Usage & Cost.
+- **Claude Dream 4-Stage Memory Engine & OpenAI Dot Proactive Follow-Up**:
+  - **4-Stage Dream Memory**: Nightly idle runs perform **NREM replay & clustering** → **pattern distillation** → **proposal-gated safe pruning** (deletions/merges always await owner approval) → **REM cross-source association**, keeping memory sharper over time.
+  - **Proactive Cognitive Follow-Up**: When encountering mail anomalies, schedule conflicts, or ambiguous items, Xiaojingyu **proactively asks for clarification**; unanswered items are remembered and **followed up later** instead of silently dropped.
 
 ---
 

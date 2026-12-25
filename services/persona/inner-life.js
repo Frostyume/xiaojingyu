@@ -205,7 +205,10 @@ export function createInnerLife(deps) {
       curiosity,
       groupShare: merge(DEFAULTS.groupShare, raw.groupShare),
       aiTips: merge(DEFAULTS.aiTips, raw.aiTips),
-      qzone: merge(DEFAULTS.qzone, raw.qzone),
+      qzone: {
+        ...merge(DEFAULTS.qzone, raw.qzone),
+        commentReply: merge(DEFAULTS.qzone.commentReply, raw.qzone?.commentReply),
+      },
       mood
     };
   }
@@ -477,7 +480,8 @@ export function createInnerLife(deps) {
       lastShareByTarget: raw.lastShareByTarget && typeof raw.lastShareByTarget === 'object' && !Array.isArray(raw.lastShareByTarget)
         ? Object.fromEntries(Object.entries(raw.lastShareByTarget).map(([k, v]) => [k, Number(v) || 0]))
         : {},
-      lastQzoneAt: Number(raw.lastQzoneAt) || 0
+      lastQzoneAt: Number(raw.lastQzoneAt) || 0,
+      lastReflectionAt: Number(raw.lastReflectionAt) || 0
     };
     if (state.day !== day) {
       state.day = day;
@@ -3835,7 +3839,27 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
         rested: false
       };
     const inner = loadInner();
-    if (!md.text && inner.history.groupShares.length === 0 && inner.history.qzonePosts.length === 0) {
+    const lastReflectionAt = Number(inner.lastReflectionAt || 0);
+    const hasNewMessages = Boolean(md.text);
+    const isAfterLastReflection = (entry) => Number(entry?.at || entry?.createdAt || entry?.time || 0) > lastReflectionAt;
+    const hasNewEvents = (Array.isArray(inner.history?.groupShares) && inner.history.groupShares.some(isAfterLastReflection))
+      || (Array.isArray(inner.history?.qzonePosts) && inner.history.qzonePosts.some(isAfterLastReflection));
+    const governor = typeof deps.getTokenGovernor === 'function' ? deps.getTokenGovernor() : (deps.tokenGovernor || null);
+    if (governor && typeof governor.shouldSkipIdleReflection === 'function') {
+      const decision = governor.shouldSkipIdleReflection({
+        hasNewMessages,
+        hasNewEvents,
+        lastReflectionAt,
+        nowMs: now,
+      });
+      if (decision?.skip) {
+        governor.recordSkippedIdle?.(decision.reason || 'idle-reflection', 1800);
+        log(`[inner] 反思跳过（省 Token 调控器：${decision.reason}）`);
+        return { status: 'skip', reason: decision.reason };
+      }
+      governor.recordLlmAllowed?.('inner-reflection');
+    }
+    if (!hasNewMessages && !hasNewEvents) {
       log('[inner] 反思跳过：今天没有群聊也没有分享');
       return { status: 'skip' };
     }
@@ -3852,6 +3876,11 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       ? applyReflectionV3(before, reflection, { now, cfg: il.mood, rested: md.rested })
       : applyReflection(before, reflection, now);
     savePersona(result.state);
+    try {
+      const freshInner = loadInner();
+      freshInner.lastReflectionAt = now;
+      saveInner(freshInner);
+    } catch { /* fail-soft */ }
     if (moodOn && il.mood?.history?.enabled !== false) {
       const meta = result.meta || {};
       const delta = meta.delta || {};

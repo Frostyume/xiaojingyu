@@ -192,19 +192,22 @@ export function filterAndDedupMailDigest({
       const uid = String(item.uid ?? '').trim();
       const key = `${rawAlias}:${uid}`;
       if (!preview && prevSeen[key]) continue;
-      nextSeen[key] = nowMs;
 
       if (isSensitiveMailHeader(item)) {
+        nextSeen[key] = nowMs;
         filteredSensitive += 1;
         continue;
       }
 
       const priority = classifyMailPriority(item, keywords);
-      if (importantOnly && !priority.important) continue;
+      if (importantOnly && !priority.important) {
+        nextSeen[key] = nowMs;
+        continue;
+      }
 
       const safeSubject = sanitizeTitle(item.subject || '(无主题)', 80) || '(无主题)';
       const safeFrom = sanitizeTitle(item.from || '', 40);
-      const entry = { safeSubject, safeFrom, important: priority.important, reason: priority.reason };
+      const entry = { _seenKey: key, safeSubject, safeFrom, important: priority.important, reason: priority.reason };
       if (priority.important) priorityItems.push(entry);
       else ordinaryItems.push(entry);
     }
@@ -212,6 +215,7 @@ export function filterAndDedupMailDigest({
     const ordered = [...priorityItems, ...ordinaryItems];
     const shown = ordered.slice(0, maxPerAccount);
     if (!shown.length) continue;
+    for (const entry of shown) nextSeen[entry._seenKey] = nowMs;
 
     totalShown += shown.length;
     const lines = [`【${safeAlias}】`];

@@ -69,6 +69,17 @@ function deltaText(value) {
   return `（${n > 0 ? '+' : ''}${Math.round(n)}）`;
 }
 
+function formatPaperVenueTag(payload = {}) {
+  const venue = String(payload.venue || '').trim();
+  const dateStr = String(payload.publicationDate || '').trim();
+  const ym = /^(\d{4})-(\d{2})/.exec(dateStr);
+  if (!venue || /^arxiv$/i.test(venue)) {
+    if (ym) return `Arxiv ${ym[1]}.${ym[2]}`;
+    return payload.year ? `Arxiv ${payload.year}` : 'Arxiv';
+  }
+  return payload.year && !venue.includes(String(payload.year)) ? `${venue} ${payload.year}` : venue;
+}
+
 function paperMessage(items, module) {
   const count = Math.max(1, Math.min(20, Number(module.count) || 5));
   const list = items.slice(0, count);
@@ -79,25 +90,21 @@ function paperMessage(items, module) {
     const payload = item.payload || {};
     const url = String(payload.url || payload.htmlUrl || '');
     const title = String(item.title || '');
-    lines.push(`${index + 1}. ${url ? `[${title}](${url})` : title}`);
-    const institutions = Array.isArray(payload.institutions) && payload.institutions.length
-      ? payload.institutions.slice(0, 2).join('、')
-      : '—';
-    const venue = [payload.venue, payload.year].filter(Boolean).join(' · ') || '—';
-    lines.push(`   ${institutions}｜${venue}｜${payload.publicationDate || '—'}`);
+    const venueTag = formatPaperVenueTag(payload);
+    const authors = Array.isArray(payload.authors) ? payload.authors.filter(Boolean) : [];
+    const affiliation = Array.isArray(payload.institutions) && payload.institutions.length
+      ? payload.institutions[0]
+      : (authors[0] ? `${authors[0]} 团队` : '—');
+    const lastAuthor = authors.length ? authors[authors.length - 1] : '';
+    const credit = [affiliation, lastAuthor && lastAuthor !== affiliation ? lastAuthor : ''].filter(Boolean).join(' ');
+    lines.push(`${index + 1}. ${title}【${venueTag}】${credit || '—'}`);
     const tldr = payload.tldrSource === 'title-only'
       ? '仅标题'
-      : payload.tldrSource === 'abstract-compress'
-        ? `摘要压缩：${item.summary || '仅标题'}`
-        : (item.summary || '仅标题');
-    lines.push(`   TLDR：${tldr}`);
+      : (item.summary || '仅标题');
+    lines.push(`TL;DR：${tldr}`);
+    if (url) lines.push(url);
   });
   if (items.length > list.length) lines.push(`其余 ${items.length - list.length} 篇可在生活库查看`);
-  lines.push('参考：');
-  list.forEach((item, index) => {
-    const url = String(item.payload?.url || item.payload?.htmlUrl || '');
-    lines.push(`[${index + 1}] ${url || item.title || ''}`);
-  });
   return clipMessage(lines.join('\n'));
 }
 
@@ -649,8 +656,6 @@ export function createScheduler({
         timeZone: tz,
         preview: false
       });
-      health.recordSuccess('mailDigest', { latencyMs, items: result.count, cursor: result.nextCursor });
-      scheduleModule('mailDigest', now());
       if (audit) {
         audit.record({
           actor: 'scheduler',
@@ -660,6 +665,8 @@ export function createScheduler({
         });
       }
       if (result.unconfigured || result.noChange) {
+        health.recordSuccess('mailDigest', { latencyMs, items: 0, cursor: result.nextCursor });
+        scheduleModule('mailDigest', now());
         return {
           skipped: result.unconfigured ? 'unconfigured' : 'noChange',
           delivered: false,
@@ -674,6 +681,11 @@ export function createScheduler({
         noticeId,
         recipient
       });
+      // 仅在投递成功后推进游标，静默/失败时保留未读待下次重试。
+      if (delivery?.delivered === true || delivery?.deliveryState === 'sent') {
+        health.recordSuccess('mailDigest', { latencyMs, items: result.count, cursor: result.nextCursor });
+      }
+      scheduleModule('mailDigest', now());
       return { ...delivery, text: result.text, count: result.count, filteredSensitive: result.filteredSensitive };
     }
     const module = moduleSchedule(moduleId);
@@ -817,9 +829,12 @@ export function createScheduler({
       request.publish();
       delivery = { delivered: false, deliveryState: 'coalescing', ...window };
     } else {
-      health.recordSuccess(adapterId, progress);
       if (moduleId !== 'paper') request.publish();
       delivery = await deliverStoredPush(input);
+      // 仅在确认投递成功（或非可重试的静默期/限流交由 outbox 托管外）才推进适配器游标，避免发送失败永久漏报。
+      if (delivery?.delivered === true || delivery?.deliveryState === 'sent' || delivery?.deliveryState === 'deferred') {
+        health.recordSuccess(adapterId, progress);
+      }
       if (moduleId === 'paper') request.publish();
     }
     return {

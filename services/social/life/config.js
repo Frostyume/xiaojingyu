@@ -168,6 +168,8 @@ function normalizeGithubModule(raw) {
     weekday: weekday(src.weekday, 1),
     intervalDays: int(src.intervalDays, 1, 1, 30),
     notifyNoChanges: src.notifyNoChanges === true,
+    watchEnabled: bool(src.watchEnabled, true),
+    watchIntervalMinutes: int(src.watchIntervalMinutes, 30, 5, 240),
     // 只由桥接在运行时从 state/life-secrets.json 注入；不写入 config.json。
     token: typeof src.token === 'string' ? src.token.trim().slice(0, 255) : ''
   };
@@ -213,7 +215,11 @@ function normalizeCalendarMorningModule(raw) {
     weekdaysOnly: bool(src.weekdaysOnly, false),
     lookaheadDays: int(src.lookaheadDays, 1, 1, 7),
     showConflicts: bool(src.showConflicts, true),
-    tomorrowPreview: bool(src.tomorrowPreview, true)
+    tomorrowPreview: bool(src.tomorrowPreview, true),
+    eventReminderEnabled: bool(src.eventReminderEnabled, true),
+    reminderLeadMinutes: int(src.reminderLeadMinutes, 20, 5, 180),
+    changeAlertEnabled: bool(src.changeAlertEnabled, true),
+    syncIntervalMinutes: int(src.syncIntervalMinutes, 15, 5, 120)
   };
 }
 
@@ -258,6 +264,10 @@ function normalizeMailDigestModule(raw) {
     intervalDays: int(src.intervalDays, 1, 1, 30),
     maxPerAccount: int(src.maxPerAccount, 8, 1, 20),
     importantOnly: bool(src.importantOnly, false),
+    watchEnabled: bool(src.watchEnabled, true),
+    watchIntervalMinutes: int(src.watchIntervalMinutes, 10, 2, 120),
+    freshnessHours: int(src.freshnessHours, 24, 1, 168),
+    maxAlertItems: int(src.maxAlertItems, 5, 1, 20),
     keywords: stringList(src.keywords, { max: 12, maxChars: 40, fallback: [], allowEmpty: true }),
     accounts: stringList(src.accounts, { max: 10, maxChars: 40, fallback: [], allowEmpty: true })
   };

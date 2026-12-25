@@ -164,14 +164,15 @@ test('论文推送：编号、机构/会议/日期、TLDR 退化与参考链接�
   assert.equal(env.notified.length, 1);
   const text = env.notified[0].text;
   assert.match(text, /^论文推送 · 近 7 天 · cs\.AI/);
-  assert.match(text, /1\. \[Sparse Retrieval for Tool Agents\]\(https:\/\/example\.org\/sparse\)/);
-  assert.match(text, /MIT、Tsinghua｜NeurIPS · 2026｜2026-10-30/);
-  assert.match(text, /TLDR：用稀疏检索把候选压到三分之一，端到端延迟下降 40%。/);
-  assert.match(text, /摘要压缩：This paper studies retrieval\. It is a fixture\./);
-  assert.match(text, /TLDR：仅标题/);
-  assert.match(text, /\n   —｜—｜—/);
-  assert.match(text, /参考：/);
-  assert.match(text, /\[2\] https:\/\/example\.org\/abstract/);
+  assert.match(text, /1\. Sparse Retrieval for Tool Agents【NeurIPS 2026】MIT/);
+  assert.match(text, /TL;DR：用稀疏检索把候选压到三分之一，端到端延迟下降 40%。/);
+  assert.match(text, /https:\/\/example\.org\/sparse/);
+  assert.match(text, /2\. Abstract Only Paper【/);
+  assert.match(text, /TL;DR：This paper studies retrieval\. It is a fixture\./);
+  assert.match(text, /https:\/\/example\.org\/abstract/);
+  assert.match(text, /3\. Title Only Paper【/);
+  assert.match(text, /TL;DR：仅标题/);
+  assert.doesNotMatch(text, /参考：/);
   assert.doesNotMatch(text, /其余 \d+ 篇/);
 });
 

@@ -584,3 +584,13 @@ export function sleepSchemaExists(db) {
     return false;
   }
 }
+
+export {
+  DREAM_DEFAULTS,
+  normalizeDreamConfig,
+  dreamSchemaExists,
+  ensureDreamSchema,
+  runDreamCycle,
+  getDreamStatus,
+  decideMemoryProposal,
+} from './dream-cycle.js';

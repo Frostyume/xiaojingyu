@@ -585,8 +585,8 @@ test('notice window: never merge or release content for a changed recipient or d
 
 test('notice window: a full batch opens another window without clipping or reordering formatted text', async t => {
   const f = windowFixture(t);
-  const a = await f.publish('one', 'A'.repeat(1300));
-  const b = await f.publish('two', 'B'.repeat(970));
+  const a = await f.publish('one', 'A'.repeat(2100));
+  const b = await f.publish('two', 'B'.repeat(2000));
   const c = await f.publish('three', 'small');
   assert.equal(f.windows().length, 2);
   f.advance(10 * MINUTE);

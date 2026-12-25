@@ -42,12 +42,21 @@
   - `search_papers`：检索近期论文追踪列表与阅读进度；
   - `list_mail_headers`：列出授权邮件账户的近期邮件头（不擅自拉取正文与附件）；
   - `search_pkm`：通过 SQLite FTS5 只读检索本地笔记 / 知识库索引（`pkm.enabled` 默认关闭，只读不写原文）。
-- **5 项二次确认写提案工具**（一律先生成草稿卡片，等待主人点击确认或二次批准后才落盘/发送，不经模型静默执行）：
-  - `propose_reminder`：创建/修改定时提醒提案，确认后写入调度并受夜间静默规则约束；
+- **5 项二次确认写提案工具**（一律先生成 120s 过期、单次消费的草稿卡片，等待主人点击确认或二次批准后才落盘/发送，不经模型静默执行）：
+  - `propose_commitment`：创建/修改待办约定或必达主人私人 QQ 的提醒提案，确认后写入调度并受夜间静默规则约束；
+  - `propose_memory_save`：生成长期记忆写入/修订提案，确认后落库；
+  - `propose_reading_save`：保存论文/文章阅读条目提案，确认后写入阅读清单；
   - `propose_calendar_event`：创建 CalDAV 日历事件提案（`calendar.writeEnabled` 默认关闭，开启并确认后写入远端日历）；
-  - `propose_mail_draft`：起草邮件草稿提案（`mail.sendEnabled` 默认关闭，收件人仅允许 `allow.ownerQQ` / `mail.send.allowedRecipients` 白名单内对象，显式确认后发送）；
-  - `propose_note_append`：生成本地笔记/摘要追加提案，确认后写入；
-  - `propose_memory_write`：生成长期记忆写入/修订提案，确认后落库。
+  - `propose_mail_draft`：起草邮件草稿提案（`mail.sendEnabled` 默认关闭，收件人仅允许 `allow.ownerQQ` / `mail.send.allowedRecipients` 白名单内对象，显式确认后发送）。
+
+## 2.0 四大核心体验升级（Local-First Personal Agent）
+
+| 能力 | 有什么用 | 怎么用 / 边界 |
+| --- | --- | --- |
+| **双端万能控制平面** | 无论在桌面端「与我对话」还是 QQ 主人私聊，都能一句话 **0-Token 确定性** 开关任意功能、调高级参数、即时调用数据源或设置**必达主人私人 QQ** 的提醒 | 直接说自然语言指令（如「开启论文推送」「每天 9 点半查 GitHub」「明早 8 点在 QQ 提醒我」）；高危/跨会话操作继续走预览与确认码 |
+| **全天候增量变化感知与防打扰推送** | QQ 邮箱 IMAP 增量新邮件提醒（高水位基线防历史刷屏 + OTP/验证码硬过滤）、飞书只读 CalDAV 日程同步与临近/变更提醒、GitHub CLI 免 Token 仓库监听、学术论文个性化增量速递（`原生标题【来源】第一单位 通讯作者` + `中文 TL;DR` + 已推去重） | 在 `config.json` 或「运行中心 → 功能控制」按需配置对应凭据（凭据只进 `0600` 保险库或本机 `gh` 内存态）；未配置或无新变化时静默跳过 |
+| **省 Token 确定性调控器（Token-Saving Governor）** | 确定性程序优先处理规则筛选、状态查询与常用开关；长时间空闲时自动短路无意义反思调用，并在「令牌与花费」可视化展示省流统计 | 默认生效；在「运行中心 → 令牌与花费」查看省流与峰谷花费统计 |
+| **Claude Dream 4 阶段梦境记忆引擎 & OpenAI Dot 主动认知追问** | 夜间空闲执行 NREM 碎片重放聚类 → 规律蒸馏 → 提案制安全清理（删除必审）→ REM 跨源联想；遇到邮件异常或模糊事项主动提问并在未答复时后续再追问 | 在「功能控制 → 认知升级」按需开启 `sleepConsolidation` 与相关项，所有清理合并均先生成待审提案 |
 
 > 💡 DSH 插件详情见 [WHALE-WORKSPACE.md](WHALE-WORKSPACE.md)；控制台「可靠性与配置」与 [FOLDER_MAP.md](../FOLDER_MAP.md) 可查看全部开关与模块分布。
 
@@ -98,7 +107,7 @@
 | **本地控制台** | 13 个任务页：模式、会话审批、人格、工具开关、黑话、资源库、花费、安全、运维、可靠性、工具参考；2.0 起同步嵌入 DSH `whale-workspace`「运行中心」 | 令牌鉴权，默认只听 `127.0.0.1` |
 | **可靠内核** | SQLite/WAL；outbox 幂等与重放、inbox 去重、任务队列；DSH 掉线时按会话排队，恢复后补投 | 队列有上限，进程退出会丢内存队列 |
 | **成本看板** | 按 DeepSeek 官方峰谷价目折算，按群 / 好友 / 轮次下钻，缓存命中拆分，24 小时到 30 天走势 | 以实际用量为准 |
-| **DSH 适配** | `~/.dsh` 持久密钥离线铸造 Cookie；slash RPC + `/api/remote.mux`；preset bundle patch；三个受限 MCP server；`install-dsh.mjs` 一键安装 | 按 0.2.0-rc.2 适配 |
+| **DSH 适配** | `~/.dsh` 持久密钥离线铸造 Cookie；slash RPC + `/api/remote.mux`；preset bundle patch；四个受限 MCP server（`snowluma` / `snowluma-host` / `web-search-safe` / `life-safe`）；`install-dsh.mjs` 一键安装 | 按 DSH `0.3.0-rc.2` 适配 |
 
 ## 安全默认值
 

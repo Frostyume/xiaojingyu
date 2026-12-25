@@ -3,7 +3,7 @@
 > 一句话说明每个顶层目录干什么、`tools/` 与 `tests/` 的命名约定是什么。
 > 本文**只描述现状**，不构成改动指令。文档索引见 [README.md](README.md)。
 >
-> 最后核对：2026-12-18（v2.0.0 · Personal Agent + DSH `whale-workspace` 双入口）。
+> 最后核对：2026-12-26（`v2.0.0-alpha.1` · Local-First Personal Agent：独立桌面壳 + DSH `whale-workspace` + QQ 双端）。
 
 ---
 
@@ -21,8 +21,10 @@ DSH/                         ← 工作区根（不是仓库根）
 | --- | --- |
 | `app/` | **进程入口**：`whale.js` 是桥接主程序（HTTP/WS 服务、控制台 API、会话编排）；`self-check.js` 是 DSH 侧链路自检 |
 | `runtime/` | **不依赖 QQ 的运行时内核**，按职责分五个子目录（见第二节） |
-| `services/` | **业务能力**：人格、媒体、社交；`social/life/adapters/` 含 `arxiv`、`github`、`paper`、`rss`、`calendar-ics`、`calendar-caldav`（默认关） |
-| `channels/` | **外部协议适配**：`qq/gateway.js`（SnowLuma OneBot v11）、`dsh/client.js`（DSH RPC 与事件流）、`dsh/managed-web.js` / `managed-web-guard.js`（受管 DSH Web 沙箱启动与守卫） |
+| `services/` | **业务能力**：人格、媒体、社交；`social/life/adapters/` 含 `arxiv`、`github`、`github-discover`、`paper`、`rss`、`calendar-ics`（含只读 CalDAV）、`calendar-caldav`（写操作默认关） |
+| `channels/` | **外部协议适配**：`qq/gateway.js`（SnowLuma OneBot v11）、`feishu/index.js`（飞书适配器，默认三重锁定关闭）、`dsh/client.js`（DSH RPC 与事件流）、`dsh/managed-web.js` / `managed-web-guard.js`（受管 DSH Web 沙箱启动与守卫） |
+| `apps/desktop-tauri/` | **原生桌面壳（Tauri 2.0）**：托盘常驻、`Alt+Space` 全局呼出、单实例聚焦、无边框自绘顶栏与受限 `snowluma` 子窗口 |
+| `site/` | **在线交互式功能手册源码**（GitHub Pages 直接发布）：`index.html`、`handbook.js`、`handbook.css`、`handbook-data.js` |
 | `mcp/` | 四个 MCP server：`qq-actions.js`（`snowluma`，QQ 动作）、`host.js`（`snowluma-host`，宿主只读探活）、`web-search.js`（`web-search-safe`，受限搜索）、`life-safe.js`（`life-safe`，生活管家状态/简报/查询/订阅） |
 | `console/` | 控制台的**服务端半**：鉴权、只读状态页、策略 |
 | `features/` | **可插拔功能**：每个子目录一个 `index.js` manifest（`daily-report`、`rich-cards`） |
@@ -45,7 +47,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 | 目录 | 内容 |
 | --- | --- |
-| `runtime/kernel/` | 可靠性与共享内核：`db.js`、`outbox.js`、`inbox.js`、`jobs.js`、`config-store.js`、`config-schema.js`、`config-backup.js`、`event-bus.js`、`feature-loader.js`、`transport.js`、`budget.js`、`health.js`、`logger.js`、`memory.js`、`model-routing.js`、`prompt-budget.js`、`sensitive.js`、`session-map.js`、`session-router.mjs`、`state-file.js`、`state-acl.mjs`、`time-awareness.js`、`wake-score.js`；**2.0 个人助理内核**含 `workspace-tasks.js`、`workspace-dialog*.js`、`commitments.js`、`day-agenda.js`、`today-brief.js`、`owner-*.js`、`mail-*.js`、`pkm-index.js`、`calendar-write.js`、`mail-send.js`、`private-memory-vault.js` 等 |
+| `runtime/kernel/` | 可靠性与共享内核：`db.js`、`outbox.js`、`inbox.js`、`jobs.js`、`config-store.js`、`config-schema.js`、`config-backup.js`、`event-bus.js`、`feature-loader.js`、`transport.js`、`budget.js`、`health.js`、`logger.js`、`memory.js`、`model-routing.js`、`prompt-budget.js`、`sensitive.js`、`session-map.js`、`session-router.mjs`、`state-file.js`、`state-acl.mjs`、`time-awareness.js`、`wake-score.js`、`cli-bridges.js`；**2.0 个人助理内核**含 `workspace-tasks.js`、`workspace-dialog*.js`、`commitments.js`、`day-agenda.js`、`today-brief.js`、`owner-*.js`、`mail-*.js`、`pkm-index.js`、`calendar-write.js`、`mail-send.js`、`private-memory-vault.js`、`memory-sovereignty.js`、`action-envelope.js`、`skill-studio.js`、`instance-lock.js` 等 |
 | `runtime/persona/` | 人格运行时：`persona-mode.js`、`persona-pack.js`、`persona-voice.js`、`relationships.js` + `relationship-model.js`、`signature.js`、`speech.js`、`rich-card.js`、`mood-history.js`、`ai-tips.js`、`tts-emotion.js`、`tts-busy-retry.js` |
 | `runtime/share/` | 分享排版：`share-format.js`、`share-modules.js`、`share-prompts.js`、`share-state.js` |
 | `runtime/control/` | owner 权限与控制面：`control-tiers.js`、`controller-cli.js`、`owner-capabilities.js`、`owner-config.js`、`owner-features.js` |
@@ -95,6 +97,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `demo-console.mjs` | 离线控制台 fixture（`tests/console-ui.test.mjs` 的宿主） | `npm run test:console-ui` |
 | `check-config-reach.mjs` / `test-config-reach.mjs` | 配置可达性门禁（确保无死开关配置） | `npm run test:reach` |
 | `whale-trial.mjs` / `whale-trial-*.mjs` | 本机隔离试跑 DSH Desktop + 模拟 QQ 私聊 | `node tools/whale-trial.mjs` |
+| `standalone-launcher.mjs` | All-in-One 独立工作台启动器（无需 DSH/QQ，提供 `/app`） | `npm run standalone` |
 | `whale-files.mjs` / `whale-mail.mjs` / `whale-memory.mjs` | 本地资料、邮件只读核对与私有记忆库工具 | 按需 / 插件调用 |
 | `render-diagrams.mjs` / `verify-live-mobile.mjs` / `shrink-gif.py` | 架构图渲染、实时页移动端回归检查、GIF 压缩 | 按需 |
 | `handoff.mjs` | 会话交接快照（内部使用） | `npm run handoff` |

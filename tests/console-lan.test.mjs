@@ -10,8 +10,11 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { evaluateConsoleGate } from '../console/auth.js';
 import { hostHeaderAllowed, originAllowed, lanHostsFromInterfaces } from '../console/policy.js';
 import { bridgeHarness } from './bridge-harness.mjs';
@@ -157,6 +160,12 @@ function sseFirstFrame(port, pathname, headers) {
 
 async function startHarness(config, globals) {
   const h = await bridgeHarness({ config, ...(globals ? { globals } : {}) });
+  const assetSrc = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'assets', 'whale-pixel-idle.png');
+  if (fs.existsSync(assetSrc)) {
+    const assetDir = path.join(h.temp, 'web', 'assets');
+    fs.mkdirSync(assetDir, { recursive: true });
+    fs.copyFileSync(assetSrc, path.join(assetDir, 'whale-pixel-idle.png'));
+  }
   const server = h.startConsoleServer();
   await new Promise((resolve, reject) => {
     if (server.listening) { resolve(); return; }

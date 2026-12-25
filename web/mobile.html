@@ -520,7 +520,7 @@
       }
       checkCard.appendChild(checkList);
       if (summary.mode) {
-        var modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
+        var modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', simulation: '群聊剧场', reserved: '旧仿真模式' };
         checkCard.appendChild(el('div', 'meta', '当前模式：' + (modeLabels[summary.mode] || summary.mode)));
       }
     }
@@ -614,7 +614,7 @@
       row.appendChild(el('span', 'pill ' + (cls || 'pill-muted'), value));
       rows.appendChild(row);
     };
-    var modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式', standalone: '独立工作台' };
+    var modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', simulation: '群聊剧场', reserved: '旧仿真模式', standalone: '独立工作台' };
     addRow('模式', modeLabels[d.mode] || String(d.mode || '未知'), 'pill-ok');
     addRow('DSH', dshOk ? '就绪' : '未就绪', dshOk ? 'pill-ok' : 'pill-warn');
     addRow('SnowLuma', snowOn ? '已连接' : '未连接', snowOn ? 'pill-ok' : 'pill-muted');

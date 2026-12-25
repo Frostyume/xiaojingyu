@@ -28,6 +28,12 @@ import { readMoodHistory, summarizeMoodHistory } from '../runtime/persona/mood-h
 import { createConfigWriter } from '../runtime/kernel/config-store.js';
 import { atomicWriteJson as coreAtomicWriteJson, atomicWriteText as coreAtomicWriteText, readJsonSafe as coreReadJsonSafe } from '../runtime/kernel/state-file.js';
 import { readGhCliToken } from '../runtime/kernel/cli-bridges.js';
+import { createTokenGovernor, normalizeTokenGovernorConfig } from '../runtime/kernel/token-governor.js';
+import { CuriosityLoop, normalizeCuriosityConfig } from '../runtime/persona/cognition/curiosity-loop.js';
+import { runDreamCycle, getDreamStatus as readDreamStatus, decideMemoryProposal, normalizeDreamConfig } from '../runtime/persona/cognition/sleep-consolidation.js';
+import { parseUniversalOwnerCommand, executeUniversalOwnerCommand, isAllowedControlPath, CONTROL_TARGETS, CONTROL_EXAMPLES, getValueAtPath, setValueAtPath } from '../runtime/control/universal-control.js';
+import { createIncrementalWatchers } from '../runtime/control/owner-runtime.js';
+import calendarIcsAdapter from '../services/social/life/adapters/calendar-ics/index.js';
 import { normalizePersonaState } from '../services/persona/persona-state.js';
 import { derivePersonaMode } from '../runtime/persona/persona-mode.js';
 import { DEFAULT_ROLE_NAME, isCustomRoleName, personaStyleContext } from '../runtime/persona/style-context.js';
@@ -1817,6 +1823,7 @@ function loadConfig() {
   // 联网搜索配置：桥接本身不调用搜索 API，但控制台/实时页要显示 provider/模型，
   // S16 兜底和内心生活候选也会直接复用这份配置；之前只在 MCP 子进程里读，页面上永远是 auto。
   cfg.webSearch = {
+    enabled: true,
     provider: 'auto',
     apiKey: '',
     apiKeyEnv: 'DEEPSEEK_API_KEY',
@@ -1832,8 +1839,15 @@ function loadConfig() {
   // TTS 配置原本只在 MCP 子进程里读；桥接的实时页要显示声线传输方式，所以这里也带上。
   cfg.tts = file.tts && typeof file.tts === 'object' && !Array.isArray(file.tts) ? file.tts : {};
   cfg.channels = file.channels && typeof file.channels === 'object' && !Array.isArray(file.channels) ? file.channels : {};
-  if (file.pkm && typeof file.pkm === 'object' && !Array.isArray(file.pkm)) cfg.pkm = file.pkm;
+  cfg.pkm = {
+    enabled: false,
+    allowlist: [],
+    ...((file.pkm && typeof file.pkm === 'object' && !Array.isArray(file.pkm)) ? file.pkm : {}),
+  };
   if (file.mailSend && typeof file.mailSend === 'object' && !Array.isArray(file.mailSend)) cfg.mailSend = file.mailSend;
+  cfg.tokenGovernor = normalizeTokenGovernorConfig(file.tokenGovernor);
+  cfg.curiosityLoop = normalizeCuriosityConfig(file.curiosityLoop);
+  cfg.sleepConsolidation = normalizeDreamConfig(file.sleepConsolidation);
 
   return cfg;
 }
@@ -1944,6 +1958,9 @@ const exitSavers = [];
 const inboundWriteBacklog = new Map();
 let tokenLedger = null;
 let activeActionLedger = null;
+let tokenGovernorInstance = null;
+let curiosityLoopInstance = null;
+let incrementalWatchers = null;
 let jobQueue = null; // The exit handlers must also see results awaiting durable storage.
 function acquireLock() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -4572,22 +4589,29 @@ async function main() {
   function applyConsoleConfigValues(values, { tag = 'features' } = {}) {
     const result = validateConfigPatch(cfg, values);
     if (!result.ok) return { ok: false, errors: result.errors };
+    // 保持 sleepConsolidation.enabled 与 simulation.cognition.sleepConsolidation.enabled 双键镜像同步
+    const mirroredValues = { ...result.values };
+    if (Object.hasOwn(mirroredValues, 'sleepConsolidation.enabled')) {
+      mirroredValues['simulation.cognition.sleepConsolidation.enabled'] = mirroredValues['sleepConsolidation.enabled'];
+    } else if (Object.hasOwn(mirroredValues, 'simulation.cognition.sleepConsolidation.enabled')) {
+      mirroredValues['sleepConsolidation.enabled'] = mirroredValues['simulation.cognition.sleepConsolidation.enabled'];
+    }
     const configFile = path.join(ROOT, 'config.json');
     let file;
     try { file = readConfigObject(configFile); } catch (error) { return { ok: false, error: error?.message ?? String(error) }; }
-    const nextFile = applyConfigPatch(file, result.values);
+    const nextFile = applyConfigPatch(file, mirroredValues);
     nextFile.configVersion = CONFIG_VERSION;
     try { writeConfigFile(nextFile, { tag }); } catch (error) { return { ok: false, error: `写入 config.json 失败：${error?.message ?? error}` }; }
-    const nested = applyConfigPatch({}, result.values);
+    const nested = applyConfigPatch({}, mirroredValues);
     const merged = deepMergeConfig(cfg, nested);
     for (const key of Object.keys(cfg)) delete cfg[key];
     Object.assign(cfg, merged);
-    resyncFeatureSchedules(Object.keys(result.values));
+    resyncFeatureSchedules(Object.keys(mirroredValues));
     const catalog = new Map(buildConfigSchema(cfg).fields.map((f) => [f.key, f]));
-    const requiresRestart = Object.keys(result.values)
+    const requiresRestart = Object.keys(mirroredValues)
       .filter((key) => (catalog.get(key)?.restart ?? 'none') !== 'none')
       .map((key) => ({ key, scope: catalog.get(key)?.restart }));
-    return { ok: true, applied: Object.keys(result.values), requiresRestart };
+    return { ok: true, applied: Object.keys(mirroredValues), requiresRestart };
   }
 
   function syncReminderJobs() {
@@ -9072,7 +9096,7 @@ async function main() {
     }
     return false;
   };
-  const ownerChatKey = () => (cfg.ownerQQ ? `private:${cfg.ownerQQ}` : '');
+  function ownerChatKey() { return cfg.ownerQQ ? `private:${cfg.ownerQQ}` : ''; }
   // 主人私聊令牌可以跨会话发送/读取；普通群会话令牌仍只能动自己的会话。
   const ownerTokenOk = (token) => {
     const ownerKey = ownerChatKey();
@@ -9690,11 +9714,22 @@ async function main() {
       resyncFeatureSchedules,
       log,
       getProcessEnv: () => process.env,
+      getLiveMailHeaders: () => incrementalWatchers?.getLiveMailHeaders?.() || [],
+      getLiveCalendarEvents: () => incrementalWatchers?.getLiveCalendarEvents?.() || [],
     });
     const handleMemoryRequest = createMemoryRouteHandler({
       getMemoryStore: () => memoryStore,
       listPersonalFacts,
       personalMemorySource: PERSONAL_MEMORY_SOURCE,
+      getCuriosityLoop: getCuriosityLoopInstance,
+      getDreamStatus: (opts) => readDreamStatus(db, { config: cfg.sleepConsolidation, ...(opts || {}) }),
+      runDream: (trigger) => runOwnerDreamCycle(trigger),
+      decideDreamProposal: (opts) => decideMemoryProposal(db, { ...(opts || {}), memoryStore }),
+      tickCuriosity: async () => {
+        const loop = getCuriosityLoopInstance();
+        if (!loop) return { ok: false, error: 'curiosity-disabled' };
+        return loop.tick({ isQuietHours: isNightQuietNow(), sendPrivate: sendOwnerPrivateAlert });
+      },
     });
     let actionLedger = null;
     try {
@@ -9731,6 +9766,7 @@ async function main() {
           return Number.isFinite(total) && total > 0 ? total : 0;
         } catch { return 0; }
       },
+      getTokenGovernor: () => getTokenGovernorInstance()?.snapshot?.() ?? null,
     });
     let standaloneApp = null;
     const standaloneDshProvider = typeof createDshProviderAdapter === 'function'
@@ -10506,6 +10542,37 @@ async function main() {
           return;
         }
         if (await handleMemoryRequest({ req, url, readBody, sendJson })) return;
+        if (req.method === 'GET' && url.pathname === '/api/owner/control') {
+          sendJson({
+            ok: true,
+            features: ownerControlListFeatures(),
+            capabilities: CONTROL_TARGETS.map((t) => ({ id: t.id, label: t.label, path: t.path, aliases: t.aliases })),
+            examples: CONTROL_EXAMPLES,
+            reminders: ownerPrivateReminderList(),
+            tokenGovernor: getTokenGovernorInstance()?.snapshot?.() ?? null,
+          });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/owner/control') {
+          const body = await readBody();
+          const res = await handleOwnerControlPayload(body);
+          sendJson(res, res.matched === false && body.onlyIfMatched !== true ? 400 : 200);
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/simulation/owner-control') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          const token = String(body.token ?? req.headers['x-agent-token'] ?? '').trim();
+          const ownerKey = ownerChatKey();
+          if (!ownerKey || key !== ownerKey) { sendJson({ ok: false, error: '仅允许主人私聊' }, 403); return; }
+          const replayId = String(req.headers['x-owner-confirm-id'] ?? '').trim();
+          if (!replayId && !ownerTokenOk(token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          const highRisk = await ownerHighRiskGuard(url.pathname, body, req);
+          if (!highRisk.ok) { sendJson({ ok: false, error: highRisk.error, ...(highRisk.payload || {}) }, highRisk.status); return; }
+          const res = await handleOwnerControlPayload(body);
+          sendJson(res, res.ok === false && res.matched === false ? 400 : 200);
+          return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/budget') {
           if (!budgetStore) { sendJson({ ok: false, error: '预算账本未启用' }, 503); return; }
           const keyParam = canonicalSimulationKey(String(url.searchParams.get('key') ?? '').trim());
@@ -20906,6 +20973,10 @@ async function main() {
         intervalDays: mailDigest.intervalDays ?? 1,
         maxPerAccount: mailDigest.maxPerAccount ?? 8,
         importantOnly: mailDigest.importantOnly === true,
+        watchEnabled: mailDigest.watchEnabled !== false,
+        watchIntervalMinutes: mailDigest.watchIntervalMinutes ?? 10,
+        freshnessHours: mailDigest.freshnessHours ?? 24,
+        maxAlertItems: mailDigest.maxAlertItems ?? 5,
         keywords: Array.isArray(mailDigest.keywords) ? [...mailDigest.keywords] : [],
         accounts: Array.isArray(mailDigest.accounts) ? [...mailDigest.accounts] : [],
         configuredCount: boundMailAccounts.length
@@ -20924,6 +20995,8 @@ async function main() {
         time: github.time || '09:30',
         weekday: github.weekday ?? 1,
         intervalDays: github.intervalDays ?? 1,
+        watchEnabled: github.watchEnabled !== false,
+        watchIntervalMinutes: github.watchIntervalMinutes ?? 30,
         notifyNoChanges: github.notifyNoChanges === true
       },
       githubDiscover: {
@@ -20947,9 +21020,16 @@ async function main() {
         lookaheadDays: calendar.lookaheadDays ?? 1,
         showConflicts: calendar.showConflicts !== false,
         tomorrowPreview: calendar.tomorrowPreview !== false,
+        eventReminderEnabled: calendar.eventReminderEnabled !== false,
+        reminderLeadMinutes: calendar.reminderLeadMinutes ?? 20,
+        changeAlertEnabled: calendar.changeAlertEnabled !== false,
+        syncIntervalMinutes: calendar.syncIntervalMinutes ?? 15,
         urlConfigured: Boolean(String(lifeAdapterConfig()['calendar-ics']?.url || '').trim())
           || (lifeAdapterConfig()['calendar-ics']?.kind === 'caldav' && Boolean(loadLifeCaldavSecrets()))
       },
+      tokenGovernor: cfg.tokenGovernor ? { ...cfg.tokenGovernor } : normalizeTokenGovernorConfig({}),
+      curiosityLoop: cfg.curiosityLoop ? { ...cfg.curiosityLoop } : normalizeCuriosityConfig({}),
+      sleepConsolidation: cfg.sleepConsolidation ? { ...cfg.sleepConsolidation } : normalizeDreamConfig({}),
       rssDigest: {
         enabled: rss.enabled === true,
         feeds: Array.isArray(rss.feeds) ? rss.feeds.map((feed) => ({ ...feed })) : [],
@@ -21013,6 +21093,10 @@ async function main() {
     'simulation.lifeButler.modules.mailDigest.intervalDays': { type: 'int', min: 1, max: 30 },
     'simulation.lifeButler.modules.mailDigest.maxPerAccount': { type: 'int', min: 1, max: 20 },
     'simulation.lifeButler.modules.mailDigest.importantOnly': { type: 'boolean' },
+    'simulation.lifeButler.modules.mailDigest.watchEnabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.mailDigest.watchIntervalMinutes': { type: 'int', min: 2, max: 120 },
+    'simulation.lifeButler.modules.mailDigest.freshnessHours': { type: 'int', min: 1, max: 168 },
+    'simulation.lifeButler.modules.mailDigest.maxAlertItems': { type: 'int', min: 1, max: 20 },
     'simulation.lifeButler.modules.mailDigest.keywords': { type: 'string-list', minItems: 0, maxItems: 16, maxChars: 60 },
     'simulation.lifeButler.modules.mailDigest.accounts': { type: 'string-list', minItems: 0, maxItems: 12, maxChars: 24 },
     'simulation.lifeButler.modules.github.enabled': { type: 'boolean' },
@@ -21026,6 +21110,8 @@ async function main() {
     'simulation.lifeButler.modules.github.time': { type: 'time' },
     'simulation.lifeButler.modules.github.weekday': { type: 'int', min: 1, max: 7 },
     'simulation.lifeButler.modules.github.intervalDays': { type: 'int', min: 1, max: 30 },
+    'simulation.lifeButler.modules.github.watchEnabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.github.watchIntervalMinutes': { type: 'int', min: 5, max: 240 },
     'simulation.lifeButler.modules.github.notifyNoChanges': { type: 'boolean' },
     'simulation.lifeButler.modules.githubDiscover.enabled': { type: 'boolean' },
     'simulation.lifeButler.modules.githubDiscover.topics': { type: 'string-list', minItems: 0, maxItems: 10, maxChars: 40 },
@@ -21044,6 +21130,29 @@ async function main() {
     'simulation.lifeButler.modules.calendarMorning.lookaheadDays': { type: 'int', min: 1, max: 7 },
     'simulation.lifeButler.modules.calendarMorning.showConflicts': { type: 'boolean' },
     'simulation.lifeButler.modules.calendarMorning.tomorrowPreview': { type: 'boolean' },
+    'simulation.lifeButler.modules.calendarMorning.eventReminderEnabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.calendarMorning.reminderLeadMinutes': { type: 'int', min: 5, max: 180 },
+    'simulation.lifeButler.modules.calendarMorning.changeAlertEnabled': { type: 'boolean' },
+    'simulation.lifeButler.modules.calendarMorning.syncIntervalMinutes': { type: 'int', min: 5, max: 180 },
+    'tokenGovernor.enabled': { type: 'boolean' },
+    'tokenGovernor.skipIdleReflection': { type: 'boolean' },
+    'tokenGovernor.deterministicControlFirst': { type: 'boolean' },
+    'tokenGovernor.skipUnchangedDigestLlm': { type: 'boolean' },
+    'tokenGovernor.minEpisodesForDreamLlm': { type: 'int', min: 1, max: 50 },
+    'tokenGovernor.idleCooldownMinutes': { type: 'int', min: 5, max: 1440 },
+    'curiosityLoop.enabled': { type: 'boolean' },
+    'curiosityLoop.maxAsksPerDay': { type: 'int', min: 0, max: 20 },
+    'curiosityLoop.minGapMinutes': { type: 'int', min: 5, max: 1440 },
+    'curiosityLoop.followUpHours': { type: 'int', min: 1, max: 168 },
+    'curiosityLoop.maxFollowUps': { type: 'int', min: 1, max: 10 },
+    'curiosityLoop.respectQuietHours': { type: 'boolean' },
+    'sleepConsolidation.enabled': { type: 'boolean' },
+    'sleepConsolidation.scheduleWindow': { type: 'time-window' },
+    'sleepConsolidation.minEpisodes': { type: 'int', min: 1, max: 100 },
+    'sleepConsolidation.maxLlmCallsPerRun': { type: 'int', min: 0, max: 10 },
+    'sleepConsolidation.remCrossDomainEnabled': { type: 'boolean' },
+    'sleepConsolidation.autoProposeCleanup': { type: 'boolean' },
+    'simulation.cognition.sleepConsolidation.enabled': { type: 'boolean' },
     'simulation.lifeButler.modules.rssDigest.enabled': { type: 'boolean' },
     'simulation.lifeButler.modules.rssDigest.feeds': { type: 'feed-list', maxItems: 12 },
     'simulation.lifeButler.modules.rssDigest.frequency': { type: 'enum', values: ['daily', 'weekly', 'interval'] },
@@ -21081,9 +21190,16 @@ async function main() {
     for (const [rawKey, raw] of Object.entries(src)) {
       let key = String(rawKey ?? '');
       if (key.startsWith('lifeButler.')) key = `simulation.${key}`;
+      if (key === 'cognition.sleepConsolidation.enabled') key = 'simulation.cognition.sleepConsolidation.enabled';
       const rule = LIFE_PANEL_FIELDS[key];
       if (!rule) { errors.push(`未知设置项：${rawKey}`); continue; }
       if (raw === undefined) continue;
+      if (rule.type === 'time-window') {
+        const text = String(raw ?? '').trim();
+        if (!/^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(text)) { errors.push(`${key} 必须是 HH:MM-HH:MM`); continue; }
+        values[key] = text.replace(/\s+/g, '');
+        continue;
+      }
       if (rule.type === 'boolean') {
         if (typeof raw !== 'boolean') { errors.push(`${key} 必须是布尔值`); continue; }
         values[key] = raw;
@@ -24278,6 +24394,35 @@ async function main() {
       return;
     }
 
+    // 主人私聊 0-Token 万能控制快路径（确定性解析，询问句绝不误改）。
+    if (!resume && kind === 'private' && isOwner && cfg.tokenGovernor?.deterministicControlFirst !== false) {
+      const parsedCtrl = parseUniversalOwnerCommand(plainContent, { extraTargets: ownerExtraControlTargets(), nowMs: Date.now() });
+      if (parsedCtrl.matched) {
+        beforeDispatch?.();
+        const ctrlRes = await executeUniversalOwnerCommand(parsedCtrl, buildOwnerControlContext());
+        if (ctrlRes?.replyText) await sendToQQ(key, ctrlRes.replyText);
+        log(`[owner-control] 私聊确定性执行：${parsedCtrl.action}${parsedCtrl.target ? `/${parsedCtrl.target}` : ''}`);
+        return;
+      }
+    }
+    // 主动追问闭环（B-18）：仅当存在近期追问且消息显式表达结案/忽略/延期意图或命中追问主题词时才判定，
+    // 防止日常无关短回复（如“好的”“嗯”）误关追问或污染长期记忆。
+    if (!resume && kind === 'private' && isOwner && plainContent && !plainContent.startsWith('/') && plainContent.length <= 200) {
+      try {
+        const cLoop = getCuriosityLoopInstance();
+        const askedRows = cLoop?.list?.({ status: 'asked', limit: 3 }) || [];
+        const nowTs = Date.now();
+        const CURIOSITY_INTENT_RE = /(?:搞定|完成|处理好|处理了|已回复|已提交|解决了|弄好了|发完了|别问|不用问|不用管|忽略|跳过|算了|晚点|待会|稍后|明天再|等会儿|过会儿)/u;
+        const hit = askedRows.find((r) => {
+          if (!r || (r.lastAskedAt && nowTs - Number(r.lastAskedAt) > 24 * 3600_000)) return false;
+          if (CURIOSITY_INTENT_RE.test(plainContent)) return true;
+          const subj = String(r.subject || '').trim();
+          return subj.length >= 2 && plainContent.includes(subj);
+        });
+        if (hit) cLoop.handleReply({ id: hit.id, text: plainContent, memoryStore });
+      } catch { /* fail-soft */ }
+    }
+
     // 主人功能：自动回复只在命中规则时接管；未命中完全走原逻辑。
     if (!resume && await maybeOwnerFeatureAutoReply(key, plainContent, beforeDispatch)) {
       log(`[ownerFeature] auto_reply 命中并已回复 ${key}`);
@@ -26408,7 +26553,8 @@ async function main() {
     appendActivity,
     relationshipStore: relationshipStore || null,
     imageLibrary: shareImageLibrary(),
-    collectImageStickers: (opts) => collectImageStickersFromLibrary(opts)
+    collectImageStickers: (opts) => collectImageStickersFromLibrary(opts),
+    getTokenGovernor: getTokenGovernorInstance
   });
 
   // 空间评论轮询：只检测自己说说的新评论；能解析出内容就回复，拿不到内容则私下提醒主人。
@@ -26539,9 +26685,27 @@ async function main() {
       log(`[social] 巩固失败（忽略）：${error?.message ?? error}`);
     }
   }, Math.max(60 * 1000, Number(cfg.simulation?.socialMemory?.consolidate?.intervalMs) || 30 * 60 * 1000)).unref?.();
-  // 睡眠巩固的排程自愈 + 空闲触发：关闭时每轮只读一次配置，不建表。
+  // 睡眠巩固的排程自愈 + 空闲触发 + Dream scheduleWindow 夜间自动触发：关闭时每轮只读一次配置，不建表。
+  let lastDreamAutoDay = '';
   setInterval(() => {
     try {
+      // Claude Dream 四阶段夜间自动窗口（独立于旧睡眠巩固，仅在 enabled === true 且处于窗口内每日触发一次）
+      const dreamCfg = cfg.sleepConsolidation;
+      if (dreamCfg?.enabled === true && ownsInstanceLock && typeof dreamCfg.scheduleWindow === 'string') {
+        const wm = /^(\d{2}):(\d{2})\s*-\s*(\d{2}):(\d{2})$/.exec(dreamCfg.scheduleWindow.trim());
+        if (wm) {
+          const nowDate = new Date();
+          const curMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+          const startMin = Number(wm[1]) * 60 + Number(wm[2]);
+          const endMin = Number(wm[3]) * 60 + Number(wm[4]);
+          const inWindow = startMin <= endMin ? (curMin >= startMin && curMin < endMin) : (curMin >= startMin || curMin < endMin);
+          const dayTag = `${nowDate.getFullYear()}-${nowDate.getMonth() + 1}-${nowDate.getDate()}`;
+          if (inWindow && lastDreamAutoDay !== dayTag) {
+            lastDreamAutoDay = dayTag;
+            void runOwnerDreamCycle('schedule');
+          }
+        }
+      }
       if (sleepConsolidationConfig().enabled !== true) {
         if (jobQueue) syncCognitionSleepJob();
         return;
@@ -26559,6 +26723,336 @@ async function main() {
   startSnowlumaWatch();
   startWakeSessionReconcile();
   startConsoleServer();
+  if (ownsInstanceLock) {
+    incrementalWatchers = createIncrementalWatchers({
+      getCfg: () => cfg,
+      getStateDir: () => STATE_DIR,
+      getLifeButler: () => lifeButlerInstance,
+      getCuriosityLoop: getCuriosityLoopInstance,
+      getTokenGovernor: getTokenGovernorInstance,
+      getOwnerCommitments: () => ownerCommitments,
+      isNightQuietNow,
+      readMailImapAccounts,
+      fetchImapUnread,
+      fetchCalendarEvents: fetchOwnerCalendarEvents,
+      sendOwnerPrivate: sendOwnerPrivateAlert,
+      log,
+    });
+    incrementalWatchers.start();
+  }
+
+  function getTokenGovernorInstance() {
+    if (!tokenGovernorInstance) {
+      tokenGovernorInstance = createTokenGovernor({
+        getConfig: () => cfg.tokenGovernor,
+        stateFile: ownsInstanceLock ? path.join(STATE_DIR, 'token-governor.json') : null,
+      });
+    }
+    return tokenGovernorInstance;
+  }
+
+  function getCuriosityLoopInstance() {
+    if (!curiosityLoopInstance && db) {
+      curiosityLoopInstance = new CuriosityLoop({
+        db,
+        getConfig: () => cfg.curiosityLoop,
+        memoryStore,
+        getOwnerKey: ownerChatKey,
+        logger: log,
+      });
+    }
+    return curiosityLoopInstance;
+  }
+
+  function ownerExtraControlTargets() {
+    const out = [];
+    const seen = new Set(CONTROL_TARGETS.map((t) => t.id));
+    for (const card of Array.isArray(FEATURE_CARDS) ? FEATURE_CARDS : []) {
+      const swKey = cardSwitchKey?.(card);
+      if (!card?.id || !swKey || seen.has(card.id)) continue;
+      if (typeof getValueAtPath(cfg, swKey) !== 'boolean' && !swKey.endsWith('.enabled')) continue;
+      seen.add(card.id);
+      out.push({
+        id: card.id,
+        label: String(card.label || card.title || card.id),
+        path: swKey,
+        aliases: [card.id, String(card.label || card.title || '').trim()].filter(Boolean),
+      });
+    }
+    return out;
+  }
+
+  async function sendOwnerPrivateAlert(text) {
+    const ownerKey = ownerChatKey();
+    if (!ownerKey || !text) return { ok: false, error: 'owner-unavailable' };
+    try {
+      const sent = await sendToQQ(ownerKey, String(text).slice(0, 3500));
+      if (sent === false || sent?.ok === false) {
+        return { ok: false, error: String(sent?.error || 'send-failed') };
+      }
+      return { ok: true };
+    } catch (err) {
+      log(`[owner-alert] 私聊提醒发送失败：${err?.message || err}`);
+      return { ok: false, error: String(err?.message || err) };
+    }
+  }
+
+  async function fetchOwnerCalendarEvents(atMs) {
+    const lifeSnap = lifeConfigSnapshot({ forceEnabled: false });
+    const adapterCfg = lifeSnap?.config?.adapters?.['calendar-ics'];
+    if (!adapterCfg || (adapterCfg.kind !== 'caldav' && !adapterCfg.url)) return [];
+    const res = await calendarIcsAdapter.sync({
+      config: { ...adapterCfg, timezone: lifeSnap?.config?.digest?.timezone || 'Asia/Shanghai', lookaheadDays: 3 },
+      http: {
+        fetch: async (u) => {
+          let parsed;
+          try { parsed = new URL(String(u)); } catch { throw new Error('calendar-url-invalid'); }
+          if (parsed.protocol !== 'https:') throw new Error('calendar-url-must-be-https');
+          const guarded = await safeFetch(parsed.toString(), 2 * 1024 * 1024);
+          if (!guarded || !(Number(guarded.statusCode) >= 200 && Number(guarded.statusCode) < 300)) {
+            throw new Error(`calendar-fetch-http-${guarded?.statusCode ?? 'unknown'}`);
+          }
+          return { body: String(guarded.body ?? '') };
+        },
+      },
+      now: () => atMs,
+    });
+    return Array.isArray(res?.items) ? res.items : [];
+  }
+
+  function ownerControlListFeatures() {
+    return CONTROL_TARGETS.map((t) => ({
+      id: t.id,
+      label: t.label,
+      path: t.path,
+      enabled: getValueAtPath(cfg, t.path) === true,
+    }));
+  }
+
+  async function applyOwnerControlPatch(patch) {
+    try {
+      const entries = Object.entries(patch && typeof patch === 'object' ? patch : {});
+      if (!entries.length) return { ok: false, error: '空配置补丁' };
+      const extraTargets = ownerExtraControlTargets();
+      const validated = {};
+      for (const [k, v] of entries) {
+        if (!isAllowedControlPath(k, extraTargets)) {
+          return { ok: false, error: `不允许修改的配置项：${k}` };
+        }
+        validated[k] = v;
+      }
+      const schemaCheck = validateConfigPatch(cfg, validated);
+      if (schemaCheck?.ok === false) {
+        const onlyUnknownExtra = Array.isArray(schemaCheck.errors) && schemaCheck.errors.every((e) => String(e).includes('未知配置项') && entries.every(([k, v]) => typeof v === 'boolean' && extraTargets.some((t) => t.path === k)));
+        if (!onlyUnknownExtra) {
+          return { ok: false, error: (schemaCheck.errors || ['配置校验失败']).join('；') };
+        }
+      }
+      const disk = readConfigObject(path.join(ROOT, 'config.json'));
+      const mirrored = { ...validated };
+      // 保持 sleepConsolidation.enabled 与 simulation.cognition.sleepConsolidation.enabled 双键同步
+      if (Object.hasOwn(mirrored, 'sleepConsolidation.enabled')) {
+        mirrored['simulation.cognition.sleepConsolidation.enabled'] = mirrored['sleepConsolidation.enabled'];
+      } else if (Object.hasOwn(mirrored, 'simulation.cognition.sleepConsolidation.enabled')) {
+        mirrored['sleepConsolidation.enabled'] = mirrored['simulation.cognition.sleepConsolidation.enabled'];
+      }
+      for (const [k, v] of Object.entries(mirrored)) {
+        setValueAtPath(disk, k, v);
+      }
+      // 先写盘成功再更新内存 cfg，杜绝写盘失败导致的内存/磁盘分叉。
+      writeConfigFile(disk);
+      for (const [k, v] of Object.entries(mirrored)) {
+        setValueAtPath(cfg, k, v);
+      }
+      resyncFeatureSchedules(Object.keys(mirrored));
+      try { await syncLifeButler(); } catch { /* ignore */ }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  }
+
+  function ownerPrivateReminderList() {
+    const out = [];
+    const ownerKey = ownerChatKey();
+    try {
+      const tasks = ownerCommitments?.tasks?.list?.() || [];
+      for (const t of tasks) {
+        if (t && ['active', 'waiting_external', 'paused'].includes(t.status) && t.target_session === ownerKey) {
+          out.push({ id: t.id, source: 'commitment', title: t.goal, next: t.next_check_at, timeText: t.next_check_at ? new Date(t.next_check_at).toLocaleString('zh-CN', { hour12: false }) : '' });
+        }
+      }
+    } catch { /* ignore */ }
+    try {
+      const data = coreReadJsonSafe(REMINDERS_FILE, { reminders: [] });
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.reminders) ? data.reminders : (Array.isArray(data?.items) ? data.items : []));
+      for (const r of list) {
+        if (r && r.status !== 'done' && r.status !== 'cancelled' && r.status !== 'sent' && r.key === ownerKey) {
+          out.push({ id: r.id, source: 'reminder', title: r.text, next: r.dueAt, timeText: r.dueAt ? new Date(r.dueAt).toLocaleString('zh-CN', { hour12: false }) : '' });
+        }
+      }
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  async function ownerPrivateReminderCreate({ dueAt, text, recurrence = null }) {
+    const ownerKey = ownerChatKey();
+    if (!ownerKey) return { ok: false, error: '未配置 ownerQQ' };
+    const cleanText = String(text || '').trim().slice(0, 200);
+    if (!cleanText || !Number.isSafeInteger(dueAt) || dueAt <= Date.now()) {
+      return { ok: false, error: '提醒内容或时间无效' };
+    }
+    const timeText = new Date(dueAt).toLocaleString('zh-CN', { hour12: false });
+    if (ownerCommitments?.tasks?.create) {
+      const res = ownerCommitments.tasks.create({
+        owner: `owner:${cfg.ownerQQ}`,
+        target_session: ownerKey,
+        goal: cleanText,
+        next_check_at: dueAt,
+        recurrence: recurrence ? { kind: recurrence } : undefined,
+      });
+      if (res?.ok !== false && res?.created !== false) return { ok: true, timeText, item: res?.commitment || res };
+      if (res?.created === false) return { ok: false, error: String(res?.reason || res?.error || '创建委托提醒失败') };
+    }
+    let added;
+    try {
+      added = addReminder(
+        reminderStore,
+        { key: ownerKey, text: cleanText, dueAt, note: '' },
+        Date.now(),
+        { allowGroup: false },
+      );
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+    if (!added || added.ok === false) return { ok: false, error: String(added?.error || '创建提醒失败') };
+    saveRemindersSafe(reminderStore);
+    try { syncReminderJobs(); } catch { /* ignore */ }
+    return { ok: true, timeText, item: added?.reminder || added };
+  }
+
+  async function ownerPrivateReminderCancel(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return { ok: false, error: '请提供提醒 ID 或关键词' };
+    const ownerKey = ownerChatKey();
+    const items = ownerPrivateReminderList();
+    const hit = items.find((r) => String(r.id).toLowerCase() === q || String(r.title || '').toLowerCase().includes(q));
+    if (!hit) return { ok: false, error: '未找到匹配的提醒' };
+    if (hit.source === 'commitment' && ownerCommitments?.tasks?.cancel) {
+      const res = ownerCommitments.tasks.cancel(hit.id, { actor: 'owner' });
+      return { ok: res?.ok !== false && res?.cancelled !== false, title: hit.title };
+    }
+    if (hit.source === 'reminder') {
+      const cancelled = cancelReminder(reminderStore, ownerKey, hit.id, Date.now());
+      if (!cancelled || cancelled.ok === false) return { ok: false, error: cancelled?.error || '未找到可取消的提醒' };
+      saveRemindersSafe(reminderStore);
+      try { syncReminderJobs(); } catch { /* ignore */ }
+      return { ok: true, title: hit.title };
+    }
+    return { ok: false, error: '暂不支持取消该类型提醒' };
+  }
+
+  async function runOwnerDreamCycle(trigger = 'manual') {
+    if (!db) return { ok: false, error: '数据库未就绪' };
+    const ownerKey = ownerChatKey();
+    let episodes = [];
+    try { episodes = db.all('SELECT * FROM cognition_experiences ORDER BY occurred_at DESC LIMIT 80') || []; } catch { episodes = []; }
+    const memories = memoryStore?.list?.({ limit: 120 }) || [];
+    const commitments = ownerCommitments?.tasks?.list?.() || [];
+    return runDreamCycle({
+      db,
+      config: cfg.sleepConsolidation,
+      trigger,
+      episodes,
+      memories,
+      commitments,
+      mailItems: incrementalWatchers?.getLiveMailHeaders?.() || [],
+      calendarItems: incrementalWatchers?.getLiveCalendarEvents?.() || [],
+      curiosityLoop: getCuriosityLoopInstance(),
+      memoryStore,
+      ownerKey,
+      tokenGovernor: getTokenGovernorInstance(),
+    });
+  }
+
+  function buildOwnerControlContext() {
+    const extraTargets = ownerExtraControlTargets();
+    return {
+      now: Date.now,
+      tokenGovernor: getTokenGovernorInstance(),
+      extraTargets,
+      listFeatures: ownerControlListFeatures,
+      readPath: (p) => getValueAtPath(cfg, p),
+      applyPatch: applyOwnerControlPatch,
+      listReminders: ownerPrivateReminderList,
+      createReminder: ownerPrivateReminderCreate,
+      cancelReminder: ownerPrivateReminderCancel,
+      trigger: async (target) => {
+        if (target === 'mail') {
+          const r = await (incrementalWatchers?.refreshMail?.({ force: true, notify: false }) || { ok: false, items: [] });
+          return { ok: r.ok !== false, count: r.items?.length || 0, items: r.items || [], summary: `已检查邮箱，当前 ${r.items?.length || 0} 封非敏感未读邮件。` };
+        }
+        if (target === 'calendar') {
+          const r = await (incrementalWatchers?.refreshCalendar?.({ force: true, notify: false }) || { ok: false, events: [] });
+          return { ok: r.ok !== false, count: r.events?.length || 0, events: r.events || [], summary: `已同步日程，近期共 ${r.events?.length || 0} 项。` };
+        }
+        if (target === 'github') {
+          if (lifeButlerInstance?.scheduler?.runPush) {
+            await lifeButlerInstance.scheduler.runPush('github', 'manual');
+            return { ok: true, summary: '已触发 GitHub 仓库检查。' };
+          }
+          return { ok: false, summary: 'GitHub 监控未就绪。' };
+        }
+        if (target === 'paper') {
+          if (lifeButlerInstance?.scheduler?.runPush) {
+            await lifeButlerInstance.scheduler.runPush('paper', 'manual');
+            return { ok: true, summary: '已触发论文推荐抓取。' };
+          }
+          return { ok: false, summary: '论文模块未就绪。' };
+        }
+        if (target === 'dream') {
+          const r = await runOwnerDreamCycle('manual');
+          return { ok: r.ok !== false, ...r, summary: r.summaryText || '梦境整理已完成。' };
+        }
+        if (target === 'curiosity') {
+          const loop = getCuriosityLoopInstance();
+          const stats = loop?.stats?.() || {};
+          return { ok: true, stats, summary: `主动追问队列：待问 ${stats.pending || 0}，追问中 ${stats.asked || 0}，已解决 ${stats.resolved || 0}。` };
+        }
+        return { ok: false, summary: `未知触发目标：${target}` };
+      },
+    };
+  }
+
+  async function handleOwnerControlPayload(body = {}) {
+    const ctx = buildOwnerControlContext();
+    if (body && typeof body.text === 'string' && body.text.trim()) {
+      const cmd = parseUniversalOwnerCommand(body.text, { extraTargets: ctx.extraTargets, nowMs: Date.now() });
+      if (!cmd.matched) return { ok: false, matched: false, deterministic: false };
+      return executeUniversalOwnerCommand(cmd, ctx);
+    }
+    const action = String(body?.action ?? '').trim();
+    if (action === 'status' || action === 'token_stats' || action === 'reminder_list') {
+      return executeUniversalOwnerCommand({ matched: true, action }, ctx);
+    }
+    if (action === 'toggle') {
+      return executeUniversalOwnerCommand({ matched: true, action: 'toggle', target: String(body.target ?? ''), enabled: body.enabled === true }, ctx);
+    }
+    const resolvedParamKey = String(body.paramKey ?? body.configKey ?? (!String(body.key || '').startsWith('private:') ? (body.key ?? '') : '')).trim();
+    if (action === 'set_param' && resolvedParamKey) {
+      return executeUniversalOwnerCommand({ matched: true, action: 'set_param', key: resolvedParamKey, label: String(body.label || resolvedParamKey), value: body.value }, ctx);
+    }
+    if (action === 'trigger' && body.target) {
+      return executeUniversalOwnerCommand({ matched: true, action: 'trigger', target: String(body.target) }, ctx);
+    }
+    if (action === 'reminder_create') {
+      return executeUniversalOwnerCommand({ matched: true, action: 'reminder_create', dueAt: Number(body.dueAt), text: String(body.text ?? ''), recurrence: body.recurrence || null }, ctx);
+    }
+    if (action === 'reminder_cancel') {
+      return executeUniversalOwnerCommand({ matched: true, action: 'reminder_cancel', query: String(body.query ?? body.id ?? '') }, ctx);
+    }
+    return { ok: false, matched: false, deterministic: false, error: '无效的控制指令' };
+  }
   if (stateDirHardened) {
     attachSupervisor({
       instance: supervisorInstance,

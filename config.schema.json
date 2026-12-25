@@ -1064,10 +1064,36 @@
                       "type": "boolean",
                       "default": false
                     },
+                    "changeAlertEnabled": {
+                      "title": "日程变更提醒",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "未来 48h 新增/改期/取消时私聊提醒"
+                    },
                     "enabled": {
                       "title": "日历晨报",
                       "type": "boolean",
                       "default": false
+                    },
+                    "eventReminderEnabled": {
+                      "title": "日程临近提醒",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "到期前推送到主人私人 QQ，不补发过期日程"
+                    },
+                    "reminderLeadMinutes": {
+                      "title": "日程提前提醒（分钟）",
+                      "type": "number",
+                      "default": 20,
+                      "minimum": 5,
+                      "maximum": 180
+                    },
+                    "syncIntervalMinutes": {
+                      "title": "日程同步间隔（分钟）",
+                      "type": "number",
+                      "default": 15,
+                      "minimum": 5,
+                      "maximum": 180
                     },
                     "time": {
                       "title": "晨报发送时间",
@@ -1143,6 +1169,19 @@
                       "title": "监控仓库（owner/repo）",
                       "type": "array",
                       "default": []
+                    },
+                    "watchEnabled": {
+                      "title": "GitHub 增量监听",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "首次建基线，仅真实变化时推送"
+                    },
+                    "watchIntervalMinutes": {
+                      "title": "GitHub 检查间隔（分钟）",
+                      "type": "number",
+                      "default": 30,
+                      "minimum": 5,
+                      "maximum": 240
                     }
                   }
                 },
@@ -1417,6 +1456,13 @@
                         "interval"
                       ]
                     },
+                    "freshnessHours": {
+                      "title": "新邮件时效窗口（小时）",
+                      "type": "number",
+                      "default": 24,
+                      "minimum": 1,
+                      "maximum": 168
+                    },
                     "importantOnly": {
                       "title": "仅推送重要邮件",
                       "type": "boolean",
@@ -1434,6 +1480,13 @@
                       "type": "array",
                       "default": []
                     },
+                    "maxAlertItems": {
+                      "title": "单次邮件提醒条数上限",
+                      "type": "number",
+                      "default": 5,
+                      "minimum": 1,
+                      "maximum": 20
+                    },
                     "maxPerAccount": {
                       "title": "每邮箱最多摘要数",
                       "type": "number",
@@ -1445,6 +1498,19 @@
                       "title": "邮箱巡检时间",
                       "type": "string",
                       "default": "09:15"
+                    },
+                    "watchEnabled": {
+                      "title": "邮件增量监听",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "首次仅建基线，后续新邮件 0-Token 合并私聊提醒主人"
+                    },
+                    "watchIntervalMinutes": {
+                      "title": "邮件检查间隔（分钟）",
+                      "type": "number",
+                      "default": 10,
+                      "minimum": 2,
+                      "maximum": 120
                     },
                     "weekday": {
                       "title": "邮箱巡检星期几",
@@ -3524,6 +3590,130 @@
           "title": "Trigger Probability",
           "type": "number",
           "default": 0.1
+        }
+      }
+    },
+    "curiosityLoop": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "title": "主动认知追问",
+          "type": "boolean",
+          "default": true,
+          "description": "异常邮件/冲突日程/逾期委托自动追问，未获肯定答复后续再问"
+        },
+        "followUpHours": {
+          "title": "未答复再次追问间隔（小时）",
+          "type": "number",
+          "default": 18,
+          "minimum": 1,
+          "maximum": 168
+        },
+        "maxAsksPerDay": {
+          "title": "每日最多追问次数",
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 20
+        },
+        "maxFollowUps": {
+          "title": "单条最多追问次数",
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 10
+        },
+        "minGapMinutes": {
+          "title": "追问最小间隔（分钟）",
+          "type": "number",
+          "default": 180,
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "respectQuietHours": {
+          "title": "追问遵守夜间静默",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "sleepConsolidation": {
+      "type": "object",
+      "properties": {
+        "autoProposeCleanup": {
+          "title": "自动生成清理提案（需审批）",
+          "type": "boolean",
+          "default": true
+        },
+        "enabled": {
+          "title": "Claude Dream 梦境整理",
+          "type": "boolean",
+          "default": true,
+          "description": "4 阶段记忆整合：NREM 聚类 / 清理提案 / REM 联想 / 梦境日志"
+        },
+        "maxLlmCallsPerRun": {
+          "title": "单次梦境 LLM 上限",
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 10
+        },
+        "minEpisodes": {
+          "title": "梦境最少片段数",
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "remCrossDomainEnabled": {
+          "title": "REM 跨领域联想",
+          "type": "boolean",
+          "default": true
+        },
+        "scheduleWindow": {
+          "title": "梦境运行窗口",
+          "type": "string",
+          "default": "03:00-04:30"
+        }
+      }
+    },
+    "tokenGovernor": {
+      "type": "object",
+      "properties": {
+        "deterministicControlFirst": {
+          "title": "确定性指令优先",
+          "type": "boolean",
+          "default": true
+        },
+        "enabled": {
+          "title": "省 Token 调控器",
+          "type": "boolean",
+          "default": true,
+          "description": "确定性快路径优先、跳过空转反思与零 Token 增量同步"
+        },
+        "idleCooldownMinutes": {
+          "title": "空转冷却（分钟）",
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "minEpisodesForDreamLlm": {
+          "title": "梦境调用 LLM 最少片段数",
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 50
+        },
+        "skipIdleReflection": {
+          "title": "跳过空转反思",
+          "type": "boolean",
+          "default": true
+        },
+        "skipUnchangedDigestLlm": {
+          "title": "跳过无变化摘要 LLM",
+          "type": "boolean",
+          "default": true
         }
       }
     },
@@ -6926,6 +7116,62 @@
       "advanced": false
     },
     {
+      "key": "curiosityLoop.enabled",
+      "label": "主动认知追问",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "curiosityLoop.followUpHours",
+      "label": "未答复再次追问间隔（小时）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 168
+    },
+    {
+      "key": "curiosityLoop.maxAsksPerDay",
+      "label": "每日最多追问次数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 0,
+      "max": 20
+    },
+    {
+      "key": "curiosityLoop.maxFollowUps",
+      "label": "单条最多追问次数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "curiosityLoop.minGapMinutes",
+      "label": "追问最小间隔（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 5,
+      "max": 1440
+    },
+    {
+      "key": "curiosityLoop.respectQuietHours",
+      "label": "追问遵守夜间静默",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
       "key": "simulation.lifeButler.digest.enabled",
       "label": "早晚生活简报",
       "group": "生活管家",
@@ -6990,12 +7236,48 @@
       "advanced": false
     },
     {
+      "key": "simulation.lifeButler.modules.calendarMorning.changeAlertEnabled",
+      "label": "日程变更提醒",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
       "key": "simulation.lifeButler.modules.calendarMorning.enabled",
       "label": "日历晨报",
       "group": "生活管家",
       "type": "boolean",
       "restart": "none",
       "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.calendarMorning.eventReminderEnabled",
+      "label": "日程临近提醒",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.calendarMorning.reminderLeadMinutes",
+      "label": "日程提前提醒（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 5,
+      "max": 180
+    },
+    {
+      "key": "simulation.lifeButler.modules.calendarMorning.syncIntervalMinutes",
+      "label": "日程同步间隔（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 5,
+      "max": 180
     },
     {
       "key": "simulation.lifeButler.modules.calendarMorning.time",
@@ -7020,6 +7302,24 @@
       "type": "array",
       "restart": "none",
       "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.watchEnabled",
+      "label": "GitHub 增量监听",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.watchIntervalMinutes",
+      "label": "GitHub 检查间隔（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 5,
+      "max": 240
     },
     {
       "key": "simulation.lifeButler.modules.githubDiscover.count",
@@ -7154,6 +7454,16 @@
       ]
     },
     {
+      "key": "simulation.lifeButler.modules.mailDigest.freshnessHours",
+      "label": "新邮件时效窗口（小时）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 168
+    },
+    {
       "key": "simulation.lifeButler.modules.mailDigest.importantOnly",
       "label": "仅推送重要邮件",
       "group": "生活管家",
@@ -7180,6 +7490,16 @@
       "advanced": true
     },
     {
+      "key": "simulation.lifeButler.modules.mailDigest.maxAlertItems",
+      "label": "单次邮件提醒条数上限",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 20
+    },
+    {
       "key": "simulation.lifeButler.modules.mailDigest.maxPerAccount",
       "label": "每邮箱最多摘要数",
       "group": "生活管家",
@@ -7196,6 +7516,24 @@
       "type": "string",
       "restart": "none",
       "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.watchEnabled",
+      "label": "邮件增量监听",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.watchIntervalMinutes",
+      "label": "邮件检查间隔（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 2,
+      "max": 120
     },
     {
       "key": "simulation.lifeButler.modules.mailDigest.weekday",
@@ -7331,6 +7669,110 @@
       "type": "boolean",
       "restart": "none",
       "advanced": false
+    },
+    {
+      "key": "sleepConsolidation.autoProposeCleanup",
+      "label": "自动生成清理提案（需审批）",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "sleepConsolidation.enabled",
+      "label": "Claude Dream 梦境整理",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "sleepConsolidation.maxLlmCallsPerRun",
+      "label": "单次梦境 LLM 上限",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 0,
+      "max": 10
+    },
+    {
+      "key": "sleepConsolidation.minEpisodes",
+      "label": "梦境最少片段数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "key": "sleepConsolidation.remCrossDomainEnabled",
+      "label": "REM 跨领域联想",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "sleepConsolidation.scheduleWindow",
+      "label": "梦境运行窗口",
+      "group": "生活管家",
+      "type": "string",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "tokenGovernor.deterministicControlFirst",
+      "label": "确定性指令优先",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "tokenGovernor.enabled",
+      "label": "省 Token 调控器",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
+      "key": "tokenGovernor.idleCooldownMinutes",
+      "label": "空转冷却（分钟）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 5,
+      "max": 1440
+    },
+    {
+      "key": "tokenGovernor.minEpisodesForDreamLlm",
+      "label": "梦境调用 LLM 最少片段数",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 1,
+      "max": 50
+    },
+    {
+      "key": "tokenGovernor.skipIdleReflection",
+      "label": "跳过空转反思",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "tokenGovernor.skipUnchangedDigestLlm",
+      "label": "跳过无变化摘要 LLM",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
     },
     {
       "key": "simulation.addressing.enabled",

@@ -1,7 +1,7 @@
 # 文档索引（docs/README.md）
 
 > [!TIP]
-> 想一屏看全功能并按关键字检索？直接打开 **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)**（10 大分类 / 58 项功能 / 84 个 MCP 工具 / 9 大板块 48 张开关卡，支持 `/` 即时搜索、双语与浅深主题）。
+> 想一屏看全功能并按关键字检索？直接打开 **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)**（10 大分类 / 58 项功能 / 84 个 MCP 工具 / 9 大板块 50 张全配置开关卡，支持 `/` 即时搜索、双语与浅深主题）。
 
 > 根目录只留 `README.md` / `README.en.md` / `RULES.md` / `SECURITY.md` / `UPSTREAM.md` 五个文档，其余都在本目录下。
 > 仓库目录结构与 `tools/`、`tests/` 命名约定见 **[FOLDER_MAP.md](FOLDER_MAP.md)**。
@@ -14,7 +14,8 @@
 | [guides/AGENT_DEPLOY.md](guides/AGENT_DEPLOY.md) | 把部署整件事交给 Codex / Claude Code / Qoder / DSH：agent 的执行步骤、边界、验收与回滚 |
 | [guides/MANUAL_DEPLOY.md](guides/MANUAL_DEPLOY.md) | 手动部署六步（装依赖、写配置、装 DSH 端、准备 SnowLuma、启动）与运行模式 |
 | [guides/TROUBLESHOOTING.md](guides/TROUBLESHOOTING.md) | 体检与排查手册：没反应、收不到消息、1006、端点自愈、已知限制 |
-| [guides/CAPABILITIES.md](guides/CAPABILITIES.md) | 完整能力清单：84 个 MCP 工具、6 个桌面受限工具与安全默认值（亦可直接浏览 [在线功能手册](https://frostyume.github.io/xiaojingyu/)） |
+| [guides/CAPABILITIES.md](guides/CAPABILITIES.md) | 完整能力清单：84 个 MCP 工具、11 个桌面助手工具（6 只读 + 5 提案）、2.0 四大核心升级与安全默认值（亦可直接浏览 [在线功能手册](https://frostyume.github.io/xiaojingyu/)） |
+| [guides/SNOWLUMA_PROXY.md](guides/SNOWLUMA_PROXY.md) | SnowLuma 控制台本机回环代理与内嵌子窗口说明 |
 | [guides/WHALE-WORKSPACE.md](guides/WHALE-WORKSPACE.md) | DSH 2.0 小鲸鱼工作台与主人委托：对话、今日概览、任务中心、加密副本与试用 |
 | [guides/CODE_PROPOSAL.md](guides/CODE_PROPOSAL.md) | 代码提案闭环：七步流程、三条私聊回执、与任意 coding agent 的接入契约 |
 | [guides/INNER_LIFE.md](guides/INNER_LIFE.md) | 内心生活与主动分享的机制、示例频率，以及 owner 私聊里的完整指令表 |

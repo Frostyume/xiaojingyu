@@ -429,6 +429,10 @@
           "intervalDays": 1,
           "maxPerAccount": 8,
           "importantOnly": false,
+          "watchEnabled": true,
+          "watchIntervalMinutes": 10,
+          "freshnessHours": 24,
+          "maxAlertItems": 5,
           "keywords": [],
           "accounts": []
         },
@@ -446,7 +450,9 @@
           "time": "09:30",
           "weekday": 1,
           "intervalDays": 1,
-          "notifyNoChanges": false
+          "notifyNoChanges": false,
+          "watchEnabled": true,
+          "watchIntervalMinutes": 30
         },
         "githubDiscover": {
           "enabled": true,
@@ -474,7 +480,11 @@
           "weekdaysOnly": false,
           "lookaheadDays": 1,
           "showConflicts": true,
-          "tomorrowPreview": true
+          "tomorrowPreview": true,
+          "eventReminderEnabled": true,
+          "reminderLeadMinutes": 20,
+          "changeAlertEnabled": true,
+          "syncIntervalMinutes": 15
         },
         "rssDigest": {
           "enabled": false,
@@ -950,5 +960,29 @@
         "playful": 3.2
       }
     }
+  },
+  "tokenGovernor": {
+    "enabled": true,
+    "skipIdleReflection": true,
+    "deterministicControlFirst": true,
+    "skipUnchangedDigestLlm": true,
+    "minEpisodesForDreamLlm": 3,
+    "idleCooldownMinutes": 30
+  },
+  "curiosityLoop": {
+    "enabled": true,
+    "maxAsksPerDay": 2,
+    "minGapMinutes": 180,
+    "followUpHours": 18,
+    "maxFollowUps": 3,
+    "respectQuietHours": true
+  },
+  "sleepConsolidation": {
+    "enabled": true,
+    "scheduleWindow": "03:00-04:30",
+    "minEpisodes": 3,
+    "maxLlmCallsPerRun": 2,
+    "remCrossDomainEnabled": true,
+    "autoProposeCleanup": true
   }
 }

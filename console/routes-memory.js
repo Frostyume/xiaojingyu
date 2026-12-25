@@ -4,17 +4,112 @@ export function createMemoryRouteHandler(deps = {}) {
   const source = deps && typeof deps === 'object' ? deps : {};
   const getMemoryStore = typeof source.getMemoryStore === 'function' ? source.getMemoryStore : () => null;
   const listPersonalFacts = typeof source.listPersonalFacts === 'function' ? source.listPersonalFacts : () => [];
+  const getCuriosityLoop = typeof source.getCuriosityLoop === 'function' ? source.getCuriosityLoop : () => null;
+  const getDreamStatus = typeof source.getDreamStatus === 'function' ? source.getDreamStatus : null;
+  const runDream = typeof source.runDream === 'function' ? source.runDream : null;
+  const decideDreamProposal = typeof source.decideDreamProposal === 'function' ? source.decideDreamProposal : null;
+  const tickCuriosity = typeof source.tickCuriosity === 'function' ? source.tickCuriosity : null;
   const PERSONAL_MEMORY_SOURCE = typeof source.personalMemorySource === 'string' && source.personalMemorySource
     ? source.personalMemorySource : 'personal';
 
   return async function handleMemoryRequest({ req, url, readBody, sendJson }) {
     const method = req.method, pathname = url.pathname;
     const known =
-      (method === 'GET' && (pathname === '/api/memory/facts' || pathname === '/api/memory/personal')) ||
+      (method === 'GET' && (pathname === '/api/memory/facts' || pathname === '/api/memory/personal' ||
+        pathname === '/api/memory/curiosity' || pathname === '/api/memory/dream')) ||
       (method === 'POST' && (pathname === '/api/memory/personal' || pathname === '/api/memory/personal/delete' ||
-        pathname === '/api/memory/personal/clear'));
+        pathname === '/api/memory/personal/clear' || pathname === '/api/memory/curiosity' || pathname === '/api/memory/dream'));
     if (!known) return false;
     const memoryStore = getMemoryStore();
+    if (method === 'GET' && pathname === '/api/memory/curiosity') {
+      const loop = getCuriosityLoop();
+      if (!loop) {
+        sendJson({ ok: true, config: { enabled: false }, stats: { pending: 0, asked: 0, snoozed: 0, resolved: 0, dismissed: 0, expired: 0, total: 0, askedToday: 0, dueNow: 0 }, items: [] });
+        return true;
+      }
+      const status = String(url.searchParams.get('status') ?? '').trim();
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      const nowMs = Date.now();
+      const rawStats = loop.stats(nowMs);
+      const rawItems = loop.list({ status, limit });
+      const items = rawItems.map((it) => ({
+        ...it,
+        question_text: it.questionText,
+        ask_count: it.askCount,
+        max_asks: it.maxAsks,
+        last_asked_at: it.lastAskedAt,
+        next_ask_at: it.nextAskAt,
+        resolution_note: it.resolutionNote,
+        first_seen_at: it.firstSeenAt,
+        updated_at: it.updatedAt,
+      }));
+      const snoozed = rawItems.filter((it) => (it.status === 'pending' || it.status === 'asked') && Number(it.nextAskAt) > nowMs + 60_000).length;
+      sendJson({ ok: true, config: loop.config(), stats: { ...rawStats, snoozed: Number(rawStats.snoozed ?? snoozed) }, items });
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/memory/curiosity') {
+      const loop = getCuriosityLoop();
+      if (!loop) { sendJson({ ok: false, error: '主动追问队列未启用' }, 503); return true; }
+      const body = await readBody();
+      const action = String(body.action ?? '').trim();
+      if (action === 'answer') {
+        const res = loop.handleReply({ id: body.id || null, text: String(body.text ?? body.answerText ?? ''), memoryStore });
+        sendJson(res, res.ok ? 200 : 400);
+        return true;
+      }
+      if (action === 'snooze') {
+        const res = loop.snooze(String(body.id ?? ''), body.hours ?? body.snoozeHours);
+        sendJson(res, res.ok ? 200 : 400);
+        return true;
+      }
+      if (action === 'dismiss') {
+        const res = loop.dismiss(String(body.id ?? ''), String(body.note ?? '已忽略'));
+        sendJson(res, res.ok ? 200 : 400);
+        return true;
+      }
+      if (action === 'create') {
+        const subject = String(body.subject ?? '').trim();
+        const questionText = String(body.questionText ?? body.question ?? '').trim();
+        const dedupKey = String(body.dedupKey ?? `manual:${subject}:${Date.now()}`).trim();
+        const res = loop.enqueue({ dedupKey, category: body.category || 'manual', priority: body.priority, subject, questionText, evidence: body.evidence || {} });
+        sendJson(res, res.ok ? 200 : 400);
+        return true;
+      }
+      if (action === 'tick') {
+        const res = tickCuriosity ? await tickCuriosity() : await loop.tick();
+        sendJson({ ok: res?.ok !== false, ...res, stats: loop.stats() });
+        return true;
+      }
+      sendJson({ ok: false, error: '未知 action（支持 answer/snooze/dismiss/create/tick）' }, 400);
+      return true;
+    }
+    if (method === 'GET' && pathname === '/api/memory/dream') {
+      if (!getDreamStatus) {
+        sendJson({ ok: true, config: { enabled: false }, latestRun: null, runs: [], proposals: [], associations: [] });
+        return true;
+      }
+      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 10));
+      sendJson(getDreamStatus({ limit }));
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/memory/dream') {
+      const body = await readBody();
+      const action = String(body.action ?? '').trim();
+      if (action === 'run') {
+        if (!runDream) { sendJson({ ok: false, error: '梦境整理引擎未启用' }, 503); return true; }
+        const res = await runDream(String(body.trigger ?? 'manual'));
+        sendJson({ ok: res?.ok !== false, ...res }, res?.ok === false ? 409 : 200);
+        return true;
+      }
+      if (action === 'decide-proposal') {
+        if (!decideDreamProposal) { sendJson({ ok: false, error: '梦境提案审批未启用' }, 503); return true; }
+        const res = decideDreamProposal({ proposalId: body.proposalId || body.id, decision: body.decision });
+        sendJson(res, res.ok ? 200 : 400);
+        return true;
+      }
+      sendJson({ ok: false, error: '未知 action（支持 run/decide-proposal）' }, 400);
+      return true;
+    }
     if (method === 'GET' && pathname === '/api/memory/facts') {
       if (!memoryStore) { sendJson({ ok: false, error: '长期记忆未启用' }, 503); return true; }
       const scope = String(url.searchParams.get('scope') ?? '').trim();

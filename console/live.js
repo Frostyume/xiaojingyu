@@ -28,8 +28,13 @@ export function handleLiveRequest({ req, res, url, root, headers, snapshot, send
     }
     const assetHeaders = { ...headers };
     delete assetHeaders['Cache-Control'];
-    res.writeHead(200, { ...assetHeaders, 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
-    try { res.end(fs.readFileSync(path.join(root, 'web', 'assets', name))); } catch { res.end(); }
+    try {
+      const buf = fs.readFileSync(path.join(root, 'web', 'assets', name));
+      res.writeHead(200, { ...assetHeaders, 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
+      res.end(buf);
+    } catch {
+      sendJson({ ok: false, error: 'not found' }, 404);
+    }
     return true;
   }
   if (pathname === '/api/live/snapshot') {

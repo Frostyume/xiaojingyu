@@ -2478,6 +2478,56 @@ if (cfg.simulation?.innerLife?.enabled !== false) {
       }
     }
   );
+  const ownerControlCall = async (token, payload) => agentApi('/api/simulation/owner-control', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'x-agent-token': token },
+    timeoutMs: 30000
+  });
+  server.tool(
+    'whale_owner_control',
+    '万能主人控制工具（仅主人私聊）：用自然语言或结构化参数查询/开关任意功能卡片、修改高级参数、立即触发邮件/日程/GitHub/论文/梦境整理、管理必达主人私人 QQ 的提醒。',
+    {
+      key: z.string().describe('会话 key，必须是主人私聊 private:QQ号'),
+      token: z.string().describe('会话令牌'),
+      text: z.string().optional().describe('自然语言控制指令，如“关闭个性签名更新”“30分钟后提醒我喝水”'),
+      action: z.enum(['status', 'token_stats', 'toggle', 'set_param', 'trigger', 'reminder_list', 'reminder_create', 'reminder_cancel']).optional(),
+      target: z.string().optional().describe('功能 id 或触发目标（mail/calendar/github/paper/dream/curiosity）'),
+      enabled: z.boolean().optional(),
+      paramKey: z.string().optional().describe('参数键（绝不会覆盖会话鉴权 key）'),
+      configKey: z.string().optional().describe('paramKey 兼容别名（不会覆盖会话鉴权 key）'),
+      label: z.string().optional(),
+      value: z.union([z.number(), z.string(), z.boolean()]).optional(),
+      dueAt: z.number().optional().describe('提醒时间戳（毫秒）'),
+      recurrence: z.enum(['daily', 'weekly']).optional(),
+      query: z.string().optional().describe('取消提醒时的关键词'),
+      id: z.string().optional().describe('提醒 ID')
+    },
+    async ({ key, token, text, action, target, enabled, paramKey, configKey, label, value, dueAt, recurrence, query, id }) => {
+      try {
+        if (!cfg.ownerQQ || String(key) !== `private:${cfg.ownerQQ}`) throw new Error('只允许主人私聊');
+        const resolvedParamKey = paramKey || configKey;
+        const data = await ownerControlCall(token, {
+          key, token,
+          ...(text ? { text } : {}),
+          ...(action ? { action } : {}),
+          ...(target ? { target } : {}),
+          ...(typeof enabled === 'boolean' ? { enabled } : {}),
+          ...(resolvedParamKey ? { paramKey: resolvedParamKey } : {}),
+          ...(label ? { label } : {}),
+          ...(value !== undefined ? { value } : {}),
+          ...(dueAt !== undefined ? { dueAt } : {}),
+          ...(recurrence ? { recurrence } : {}),
+          ...(query ? { query } : {}),
+          ...(id ? { id } : {}),
+          source: 'mcp',
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }], isError: data?.ok === false };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `万能控制失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
   const devProposalCall = async (token, payload) => agentApi('/api/simulation/dev-proposals', {
     method: 'POST',
     body: JSON.stringify(payload),

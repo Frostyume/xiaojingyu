@@ -655,9 +655,12 @@ async function runImapSession(account, opts, mode) {
       throw makeImapError('examine', '读取收件箱失败，请稍后重试');
     }
     let exists = 0;
+    let uidValidity = null;
     for (const u of exRes.untagged) {
       const m = /^\*\s+(\d+)\s+EXISTS\b/i.exec(u.line.trim());
       if (m) exists = Number(m[1]) || 0;
+      const uv = /\[UIDVALIDITY\s+(\d+)\]/i.exec(u.line);
+      if (uv) uidValidity = Number(uv[1]) || null;
     }
 
     const doLogout = async () => {
@@ -678,13 +681,13 @@ async function runImapSession(account, opts, mode) {
 
     if (exists === 0) {
       await doLogout();
-      return { ok: true, exists: 0, totalUnread: 0, more: false, items: [] };
+      return { ok: true, exists: 0, uidValidity, totalUnread: 0, more: false, items: [] };
     }
 
-    // 6. UID SEARCH recent 100 messages for UNSEEN NOT DELETED.
-    const startSeq = Math.max(1, exists - 99);
+    // 6. UID SEARCH UNSEEN NOT DELETED (avoid using message sequence numbers as UID range).
+    const maxItems = Math.max(1, Math.min(50, Number(opts?.limit) || 10));
     const searchTag = nextTag();
-    stream.write(`${searchTag} UID SEARCH ${startSeq}:${exists} UNSEEN NOT DELETED\r\n`);
+    stream.write(`${searchTag} UID SEARCH UNSEEN NOT DELETED\r\n`);
     const searchRes = await stream.readTagged(searchTag);
     if (searchRes.status !== 'OK') {
       throw makeImapError('search', '读取收件箱失败，请稍后重试');
@@ -703,10 +706,10 @@ async function runImapSession(account, opts, mode) {
     const allUids = [...uidSet].sort((a, b) => b - a);
     if (allUids.length === 0) {
       await doLogout();
-      return { ok: true, exists, totalUnread: 0, more: false, items: [] };
+      return { ok: true, exists, uidValidity, totalUnread: 0, more: false, items: [] };
     }
 
-    const selected = allUids.slice(0, 10);
+    const selected = allUids.slice(0, maxItems);
     const fetchTag = nextTag();
     stream.write(`${fetchTag} UID FETCH ${selected.join(',')} (UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE)])\r\n`);
     const fetchRes = await stream.readTagged(fetchTag);
@@ -738,8 +741,9 @@ async function runImapSession(account, opts, mode) {
     return {
       ok: true,
       exists,
+      uidValidity,
       totalUnread: allUids.length,
-      more: allUids.length > 10,
+      more: allUids.length > maxItems,
       items,
     };
   })();

@@ -94,6 +94,8 @@ export function isHighRiskOwnerAction(route, body) {
       return ['propose_code', 'merge', 'reject'].includes(action);
     case '/api/simulation/owner-config':
       return action === 'set';
+    case '/api/simulation/owner-control':
+      return ['toggle', 'set_param', 'set_params', 'reminder_create', 'reminder_cancel'].includes(action) || Boolean(input.text);
     case '/api/simulation/owner-admin':
       return ['voice_style', 'signature', 'run_share', 'run_qzone', 'pause_qzone', 'resume_qzone', 'set_share_targets'].includes(action);
     case '/api/simulation/qzone-post':
@@ -108,6 +110,7 @@ export function ownerActionCategory(route) {
     case '/api/simulation/owner-features': return '功能更新';
     case '/api/simulation/dev-proposals': return '代码变更';
     case '/api/simulation/owner-config': return '配置修改';
+    case '/api/simulation/owner-control': return '万能控制';
     case '/api/simulation/qzone-post': return 'Qzone 发布';
     case '/api/simulation/owner-admin': return '管理动作';
     default: return '高危操作';
@@ -124,6 +127,15 @@ export function describePendingAction(route, body) {
   switch (String(route ?? '')) {
     case '/api/simulation/owner-config':
       return `修改配置 ${clip(input.configKey, 60)} = ${clip(JSON.stringify(input.value), 60)}`;
+    case '/api/simulation/owner-control': {
+      if (input.text) return `万能控制指令「${clip(input.text, 50)}」`;
+      const action = String(input.action ?? '');
+      if (action === 'toggle') return `切换功能「${clip(input.target, 30)}」→ ${input.enabled === true ? '开' : '关'}`;
+      if (action === 'set_param') return `修改参数 ${clip(input.paramKey || input.configKey, 60)} = ${clip(JSON.stringify(input.value), 40)}`;
+      if (action === 'reminder_create') return `创建私聊提醒「${clip(input.text, 40)}」`;
+      if (action === 'reminder_cancel') return `取消私聊提醒「${clip(input.query || input.id, 40)}」`;
+      return `万能控制 ${clip(action, 30)}`;
+    }
     case '/api/simulation/owner-features': {
       const action = String(input.action ?? '');
       const label = input.feature?.label || input.label || input.id || '未命名';

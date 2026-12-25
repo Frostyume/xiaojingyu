@@ -417,35 +417,38 @@ test('life/config: githubCliAuth defaults false and is preserved when explicitly
 test('app/whale.js: loadConfig preserves channels/pkm/mailSend and defaults invalid channels to {}', () => {
   const whaleSrc = fs.readFileSync(path.join(REPO_ROOT, 'app', 'whale.js'), 'utf8');
   const loadConfigSrc = extractBalancedBlock(whaleSrc, 'function loadConfig()');
+  const pkmMatch = loadConfigSrc.match(/^\s*cfg\.pkm\s*=\s*\{[\s\S]*?^\s*\};/m);
   const tailLines = loadConfigSrc
     .split(/\r?\n/)
-    .filter(line => /^\s*(?:cfg\.channels\s*=|if\s*\(file\.(?:pkm|mailSend)\b)/.test(line));
-  assert.equal(tailLines.length, 3, 'loadConfig must contain channels/pkm/mailSend assignments');
+    .filter(line => /^\s*(?:cfg\.channels\s*=|if\s*\(file\.mailSend\b)/.test(line));
+  assert.equal(tailLines.length, 2, 'loadConfig must contain channels and mailSend assignments');
+  assert.ok(pkmMatch, 'loadConfig must initialize cfg.pkm default object');
 
+  const snippet = [tailLines[0], pkmMatch[0], tailLines[1]].join('\n');
   const runTail = file => {
     const ctx = { file, cfg: {} };
     vm.createContext(ctx);
-    vm.runInContext(tailLines.join('\n'), ctx);
+    vm.runInContext(snippet, ctx);
     return JSON.parse(JSON.stringify(ctx.cfg));
   };
 
   const kept = runTail({
     channels: { feishu: { enabled: true, transport: 'lark-cli' } },
-    pkm: { enabled: true },
+    pkm: { enabled: true, allowlist: ['notes'] },
     mailSend: { enabled: false },
   });
   assert.deepEqual(kept.channels, { feishu: { enabled: true, transport: 'lark-cli' } });
-  assert.deepEqual(kept.pkm, { enabled: true });
+  assert.deepEqual(kept.pkm, { enabled: true, allowlist: ['notes'] });
   assert.deepEqual(kept.mailSend, { enabled: false });
 
   const missing = runTail({});
   assert.deepEqual(missing.channels, {});
-  assert.equal(Object.hasOwn(missing, 'pkm'), false);
+  assert.deepEqual(missing.pkm, { enabled: false, allowlist: [] });
   assert.equal(Object.hasOwn(missing, 'mailSend'), false);
 
   const nonObject = runTail({ channels: ['bad'], pkm: 'bad', mailSend: null });
   assert.deepEqual(nonObject.channels, {});
-  assert.equal(Object.hasOwn(nonObject, 'pkm'), false);
+  assert.deepEqual(nonObject.pkm, { enabled: false, allowlist: [] });
   assert.equal(Object.hasOwn(nonObject, 'mailSend'), false);
 });
 

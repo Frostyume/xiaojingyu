@@ -5,7 +5,7 @@
 //
 // 设计原则：
 //   · 只做选择，不发明状态：mode 仍由 inner-life 的 derivePersonaMode 给出；
-//   · 输出短（约 100~200 字），可整段关闭（socialV2.register.enabled=false）；
+//   · 输出短（约 100~200 字），可整段关闭（simulation.register.enabled=false）；
 //   · 不在这里写记忆；跨会话边界由 prompt 的记忆边界段负责。
 
 import { PERSONA_MODES, derivePersonaMode } from './persona-mode.js';
