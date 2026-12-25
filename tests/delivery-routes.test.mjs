@@ -7807,7 +7807,7 @@ test('space reply: manual check holds the restart guard, refuses agents and repo
   const { h, requestRoute } = f;
   const stateDir = path.join(h.temp, 'state');
   const inner = createInnerLife({ cfg: h.cfg, stateDir, api: h.api, log: () => {},
-    isDshReady: () => true, getMode: () => 'reserved2', isPaused: () => false });
+    isDshReady: () => true, getMode: () => 'simulation', isPaused: () => false });
   h.setInnerLife(inner);
   t.after(() => inner.stop());
   let calls = 0;
@@ -12941,7 +12941,7 @@ test('slots bridge: owner QQ and authorized task view agree across reminders, pa
     return h.calls.sent.at(-1)?.text;
   };
   const request = { op: 'slots', day: 'today', minutes: 30 };
-  assert.equal((await invoke(request)).error.code, 'denied');
+  assert.equal((await invoke(request)).error.code, 'need-connect');
   assert.match(await send('委托 今天 10:15 整理材料'), /已记下/);
   const link = await invoke({ op: 'connect' });
   assert.equal(link.value?.state, 'pending');
@@ -12989,7 +12989,7 @@ test('slots bridge: owner QQ and authorized task view agree across reminders, pa
   assert.match(await send('帮我找明天 30 分钟空档'), /无法核对/);
   await send('撤销任务台');
   assert.equal((await invoke(tomorrow)).value.state, 'denied');
-  assert.equal((await invoke(request)).error.code, 'denied');
+  assert.equal((await invoke(request)).error.code, 'need-connect');
   assert.equal(jobs().length, 1);
   assert.equal(h.calls.prompts.length, 0);
 });
@@ -13234,7 +13234,7 @@ test('owner workspace: feature inventory, QQ approval, durable switch, schedule 
   const enabled = cfg => cfg.simulation.lifeButler.modules.paper.enabled;
   const read = async () => (await invoke({ op: 'appRead' })).value.apps;
   assert.equal((await invoke({ op: 'connect' })).error.code, 'unavailable');
-  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'need-connect');
   const link = await invoke({ op: 'appConnect' });
   assert.equal(link.value?.state, 'pending');
   assert.match(await send('授权应用台 ' + link.value.code), /查看功能开关/);
@@ -14196,7 +14196,7 @@ test('owner pull bridge: normal GitHub sync answers private QQ from the full sam
     poll();
     return response;
   };
-  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'need-connect');
   const link = await invoke({ op: 'appConnect' });
   assert.equal(link.value?.state, 'pending');
   assert.match(await ask('授权应用台 ' + link.value.code), /查看功能开关/);
@@ -14308,7 +14308,7 @@ test('owner build bridge: one receipt, one approval, current GitHub connector an
     poll();
     return response;
   };
-  assert.equal((await invoke({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await invoke({ op: 'appRead' })).error.code, 'need-connect');
   const link = await invoke({ op: 'appConnect' });
   assert.equal(link.value?.state, 'pending');
   assert.match(await ask('授权应用台 ' + link.value.code), /查看功能开关/);

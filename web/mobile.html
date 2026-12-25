@@ -519,7 +519,10 @@
         checkList.appendChild(row);
       }
       checkCard.appendChild(checkList);
-      if (summary.mode) checkCard.appendChild(el('div', 'meta', '当前模式：' + summary.mode));
+      if (summary.mode) {
+        var modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
+        checkCard.appendChild(el('div', 'meta', '当前模式：' + (modeLabels[summary.mode] || summary.mode)));
+      }
     }
     nodes.push(checkCard);
 

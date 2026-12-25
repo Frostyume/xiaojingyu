@@ -328,7 +328,27 @@ export function createStandaloneLlmContext({ router, getRouter, supportsImage = 
       maxTokens: options?.maxTokens,
       signal,
     });
-    if (!res || res.ok !== true) throw new Error('provider-unavailable');
+    if (!res || res.ok !== true) {
+      const codes = new Set(['busy', 'overlap', 'timeout', 'turn-failed', 'rejected', 'aborted', 'unavailable']);
+      const texts = {
+        busy: '当前有一轮对话正在进行，请稍后再试。',
+        overlap: '上一轮对话尚未结束，请稍后再试。',
+        timeout: '模型响应超时，请稍后再试。',
+        'turn-failed': '本轮回复生成失败，请稍后重试。',
+        rejected: '本轮请求未被受理，请稍后重试。',
+        aborted: '本轮对话已中断。',
+        unavailable: '对话服务暂时不可用，请稍后重试。',
+      };
+      const info = res?.dialogFailure && typeof res.dialogFailure === 'object' ? res.dialogFailure : null;
+      const code = info && codes.has(info.code) ? info.code
+        : res?.code === 'provider-timeout' ? 'timeout'
+        : res?.code === 'provider-aborted' ? 'aborted' : 'unavailable';
+      const err = new Error('provider-unavailable');
+      err.code = code;
+      err.dialogText = texts[code];
+      err.accepted = info ? info.accepted === true : code === 'timeout' || code === 'turn-failed';
+      throw err;
+    }
     const text = cleanText(res.text);
     const toolCalls = Array.isArray(res.toolCalls) ? res.toolCalls : [];
     const hasToolCalls = toolCalls.length > 0;

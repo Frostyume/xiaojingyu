@@ -10,10 +10,11 @@ import {
 
 export const CONSOLE_SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer'
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()'
 };
 
 /** 令牌提示页：未带令牌打开 / 时用它引导输入，而不是回一坨 JSON。 */
@@ -50,7 +51,11 @@ export function evaluateConsoleGate({ method, headers, pathname, searchParams, b
     const scope = lanHosts.length ? '本机回环或已启用的局域网地址' : '本机回环';
     return json(403, `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受${scope}访问`);
   }
-  const suppliedToken = String(searchParams?.get('token') ?? headers['x-console-token'] ?? '');
+  const queryToken = String(searchParams?.get('token') || '');
+  const headerToken = String(headers['x-console-token'] || '');
+  // 壳入口保留 query token 引导；API 优先 header，空 ?token= 不再遮蔽合法 header（query 仅作兼容回退）。
+  const shellEntry = pathname === '/' || isLiveShell(method, pathname) || isMobileShell(method, pathname) || isStandaloneShell(method, pathname);
+  const suppliedToken = shellEntry ? (queryToken || headerToken) : (headerToken || queryToken);
   const tokenMatches = authTokenEquals(suppliedToken, consoleToken);
   if (authRequired && !tokenMatches) {
     if (method === 'GET' && pathname === '/') {

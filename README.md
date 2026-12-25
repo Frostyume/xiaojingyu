@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-2.0.0--alpha.1-5B8DEF?style=flat-square">
-  <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
+  <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_84_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -34,13 +34,13 @@
 
 > [!TIP]
 > **快速了解全部功能 → [在线交互式功能手册](https://frostyume.github.io/xiaojingyu/)**  
-> 首页直览 **10 大分类 / 58 项功能**（新增独立工作台 `/app` 与桌面壳说明），右上角按 `/` 即时搜索 **83 个 MCP 工具** 与 **9 大板块 48 张开关卡**，支持浅深主题、`中文 / EN` 双语切换、上手路径与真实界面图览。
+> 首页直览 **10 大分类 / 58 项功能**（新增独立工作台 `/app` 与桌面壳说明），右上角按 `/` 即时搜索 **84 个 MCP 工具** 与 **9 大板块 48 张开关卡**，支持浅深主题、`中文 / EN` 双语切换、上手路径与真实界面图览。
 
 ## 四端一览
 
 | 入口 | 你能用她做什么 | 默认安全边界 |
 | --- | --- | --- |
-| **独立工作台 / 桌面壳**<br>(`npm run standalone` · `apps/desktop-tauri/`) | **无需安装 DSH 或 QQ**，直接打开 `http://127.0.0.1:3100/app` 或原生 Windows 桌面壳（托盘 + `Alt+Space` 全局呼出）；复用同一份 `client.js`，直连你配置的 OpenAI 兼容 / DeepSeek / Ollama 模型 | 令牌仅存内存闭包与私有管道，绝不进 URL / `localStorage` / 命令行；CSP 仅放行 `127.0.0.1` |
+| **独立工作台 / 桌面壳**<br>(`npm run standalone` · `apps/desktop-tauri/`) | **无需安装 DSH 或 QQ**，直接打开 `http://127.0.0.1:3100/app` 或原生 Windows 桌面壳（托盘 + `Alt+Space` 全局呼出，被占用自动回退 `Ctrl+Alt+Space`）；复用同一份 `client.js`，直连你配置的 OpenAI 兼容 / DeepSeek / Ollama 模型 | 令牌仅存内存闭包与私有管道，绝不进 URL / `localStorage` / 命令行；CSP 仅放行 `127.0.0.1` |
 | **DSH 桌面工作台**<br>(`whale-workspace`) | 侧边栏「与我对话 / 今日概览 / 任务中心 / 实时状态 / 运行中心（13 视图）」；3 步开箱向导、跨源今日简报、文档摘录与图片去 EXIF 入模、零显卡按需朗读 | 本地主身份直连；**读写严格分离**（写操作生成 120s 过期、单次消费确认卡）；令牌不出宿主 |
 | **QQ 群聊与私聊**<br>(SnowLuma OneBot v11) | 规则初筛后再唤醒，记得跨会话话题、人物志与心情精力；没消息时自主阅读与反思；私聊一句话生成开发提案交给 coding agent | `qq-chat` 无 bash/文件/子代理权限；空白名单不响应；所有外发过白名单与脱敏审计 |
 | **手机 PWA 与可选底座**<br>(`/mobile` · `/api/governance/*`) | 390px 三页签伴侣页（今日简报 / 待审与自检 / 实时状态）；可选飞书官方适配器、Ollama 本地隐私路由与「信任治理与主权工具」面板 | `/mobile` 仅放行 3 个 GET 静态外壳，`/api/*` 强令牌鉴权；飞书默认关闭且三重防误发锁定 |
@@ -118,7 +118,7 @@
 npm run standalone
 ```
 
-启动独立本机服务（无 DSH、无 QQ 依赖），浏览器打开 `http://127.0.0.1:3100/app` 并输入 `state/console-token` 中的令牌即可使用与 DSH 插件 **100% 同源**的完整桌面工作台；也可在 `apps/desktop-tauri/` 构建原生 Windows 桌面壳（托盘常驻 + `Alt+Space` 全局呼出，或经 GitHub Actions `desktop-build.yml` 构建 NSIS 安装包，详见 [apps/desktop-tauri/README.md](apps/desktop-tauri/README.md)）。
+启动独立本机服务（无 DSH、无 QQ 依赖），浏览器打开 `http://127.0.0.1:3100/app` 并输入 `state/console-token` 中的令牌即可使用与 DSH 插件 **100% 同源**的完整桌面工作台；也可在 `apps/desktop-tauri/` 构建原生 Windows 桌面壳（托盘常驻 + `Alt+Space` 全局呼出（被占用自动回退 `Ctrl+Alt+Space`），或经 GitHub Actions `desktop-build.yml` 构建 NSIS 安装包，详见 [apps/desktop-tauri/README.md](apps/desktop-tauri/README.md)）。
 
 ### 路径 A：先试 DSH 桌面工作台（无需 QQ / 沙箱隔离）
 
@@ -162,7 +162,7 @@ node .\tools\whale-trial.mjs "D:\DSH-runtime"
 
 | 文档 | 说明 |
 | --- | --- |
-| **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)** | **10 大分类 / 58 项功能、83 个 MCP 工具与 `/` 即时搜索（推荐首选）** |
+| **[在线交互式功能手册（GitHub Pages）](https://frostyume.github.io/xiaojingyu/)** | **10 大分类 / 58 项功能、84 个 MCP 工具与 `/` 即时搜索（推荐首选）** |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更日志（含 `2.0.0-alpha.1` 完整记录） |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全量文档索引与目录/脚本地图 |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH 桌面工作台与主人委托指南 |

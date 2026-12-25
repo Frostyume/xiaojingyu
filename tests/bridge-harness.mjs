@@ -18,6 +18,7 @@ import * as slang from '../services/social/slang-learner.js';
 import * as sticker from '../services/media/sticker-lib.js';
 import * as modelPrices from '../services/social/model-prices.js';
 import * as tokenLedger from '../services/social/token-ledger.js';
+import * as webSearchLib from '../services/social/web-search.js';
 import * as voiceLib from '../services/media/send-voice-lib.js';
 import * as imageLib from '../services/media/image-lib.js';
 import * as corePixelStickers from '../services/media/pixel-stickers.js';
@@ -336,7 +337,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
     discoverDshLaunchToken: () => '', workspaceIdFromCreate, sessionIdFromCreate, unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...imageLib, ...corePixelStickers, ...coreSceneStickers, ...coreMoodVoice, ...coreLifeShare, ...stateAcl, ...presetPrompt, ...quietHours, ...roleCard,
+    ...modelPrices, ...tokenLedger, ...webSearchLib, ...voiceLib, ...imageLib, ...corePixelStickers, ...coreSceneStickers, ...coreMoodVoice, ...coreLifeShare, ...stateAcl, ...presetPrompt, ...quietHours, ...roleCard,
     ...supervisor, ...reminderStorage, ...coreDb, ...lifePauseControl, ...projectPaperControls, ...delegations, ...coreOutbox, ...coreJobs, ...coreInbox, ...coreConfigSchema, ...coreOnboarding, ...coreProactiveBrief, ...coreDocIngest, ...coreImageIngest, ...coreTtsLite, ...coreTodayPlan, ...coreMailBrief, ...coreMailVault, ...corePkmIndex, ...coreConfigStore, ...coreStateFile, ...coreLogger,
     ...coreControllerCli,
     // 离线桥接默认不唤醒任何代理，专门的路由测试可显式注入记录桩。

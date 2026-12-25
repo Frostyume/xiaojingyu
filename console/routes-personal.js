@@ -449,7 +449,14 @@ export function createPersonalRouteHandler(deps = {}) {
         sendJson({ ok: false, code: 'create-failed', error: '委托创建回执无效' }, 503);
         return true;
       }
-      sendJson({ ok: true, id, goal, nextCheckAt: targetAt });
+      sendJson({
+        ok: true,
+        id,
+        goal,
+        nextCheckAt: Number.isFinite(created?.commitment?.next_check_at) ? created.commitment.next_check_at : targetAt,
+        requestedNextCheckAt: targetAt,
+        warnings: Array.isArray(created?.warnings) ? created.warnings : [],
+      });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/onboarding/save') {

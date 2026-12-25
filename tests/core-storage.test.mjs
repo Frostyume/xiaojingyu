@@ -420,6 +420,82 @@ test('instance ownership remains exclusive during boot, port binding and stale-l
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('claimInstance: 跨重启、PID 复用、owner sidecar 与 EPERM 身份核验接管', () => {
+  const dir = tmpDir('lock-reuse');
+  const lock = path.join(dir, 'bridge.lock');
+  const ownerFile = lock + '.owner';
+  const bootAt = Date.now() - 3_600_000;
+  const now = bootAt + 1_800_000;
+  try {
+    // 1. 跨重启陈旧锁：mtime 早于 bootAt，即便 probe 报告存活（重启后 PID 复用）也直接接管并备份旧锁。
+    fs.writeFileSync(lock, '37460');
+    fs.utimesSync(lock, new Date(bootAt - 60_000), new Date(bootAt - 60_000));
+    const crossBootBackups = [];
+    assert.equal(claimInstance(lock, 5001, () => {}, {
+      verifyProcess: true, now: () => now, bootAt,
+      inspectProcess: () => ({ startedAt: now - 10_000, commandLine: 'C:\\node.exe src\\bridge.js', exe: 'C:\\node.exe' }),
+      onReject: info => crossBootBackups.push(info),
+    }), true);
+    assert.equal(fs.readFileSync(lock, 'utf8'), '5001', '主锁仍是裸十进制 PID 字符串');
+    assert.deepEqual(JSON.parse(fs.readFileSync(ownerFile, 'utf8')).pid, 5001);
+    assert.ok(fs.readdirSync(dir).some(name => name.startsWith('bridge.lock.stale-')), '跨重启接管前备份旧锁');
+    assert.deepEqual(crossBootBackups, []);
+
+    // 2. 存活同桥接进程且创建于锁之前：绝不接管。
+    fs.rmSync(lock, { force: true });
+    fs.rmSync(ownerFile, { force: true });
+    fs.writeFileSync(lock, '40001');
+    fs.utimesSync(lock, new Date(now - 60_000), new Date(now - 60_000));
+    assert.equal(claimInstance(lock, 5002, () => {}, {
+      verifyProcess: true, now: () => now, bootAt,
+      inspectProcess: () => ({ startedAt: now - 120_000, commandLine: 'node C:\\app\\src\\bridge.js', exe: 'node.exe' }),
+    }), false, '同进程持有（startedAt <= 锁创建时间）不得抢占');
+
+    // 3. PID 复用：锁早于开机后新进程创建时间，现存活 PID 实际是后启动的非桥接进程（如 language_server）。
+    fs.utimesSync(lock, new Date(now - 300_000), new Date(now - 300_000));
+    let lastReject = null;
+    assert.equal(claimInstance(lock, 5003, () => {}, {
+      verifyProcess: true, now: () => now, bootAt,
+      inspectProcess: () => ({ startedAt: now - 120_000, commandLine: 'language_server.exe --rpc', exe: 'language_server.exe' }),
+      onReject: info => { lastReject = info; },
+    }), true, 'PID 被后启动的非桥接进程复用时允许接管');
+    assert.equal(fs.readFileSync(lock, 'utf8'), '5003');
+    assert.equal(lastReject, null);
+
+    // 4. EPERM（signal 0 被拒）时通过 inspectProcess 证实 PID 复用 → 接管；证实仍是原桥接 → 拒绝。
+    fs.rmSync(lock, { force: true });
+    fs.rmSync(ownerFile, { force: true });
+    fs.writeFileSync(lock, '40002');
+    fs.utimesSync(lock, new Date(now - 300_000), new Date(now - 300_000));
+    const eperm = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };
+    assert.equal(claimInstance(lock, 5004, eperm, {
+      verifyProcess: true, now: () => now, bootAt,
+      inspectProcess: () => ({ startedAt: now - 310_000, commandLine: 'node C:\\app\\src\\bridge.js', exe: 'node.exe' }),
+    }), false, 'EPERM 且仍是原创建时间桥接进程时保守拒抢');
+    assert.equal(fs.readFileSync(lock, 'utf8'), '40002');
+    assert.equal(claimInstance(lock, 5005, eperm, {
+      verifyProcess: true, now: () => now, bootAt,
+      inspectProcess: () => ({ startedAt: now - 10_000, commandLine: 'C:\\tools\\language_server.exe', exe: 'C:\\tools\\language_server.exe' }),
+    }), true, 'EPERM 但证实 PID 已被新进程复用时安全接管');
+
+    // 5. inspectProcess 返回 null（无法核实）时不误删锁。
+    fs.rmSync(lock, { force: true });
+    fs.rmSync(ownerFile, { force: true });
+    fs.writeFileSync(lock, '40003');
+    assert.equal(claimInstance(lock, 5006, () => {}, {
+      verifyProcess: true, now: () => now, bootAt, inspectProcess: () => null,
+    }), false);
+    assert.equal(fs.readFileSync(lock, 'utf8'), '40003');
+
+    // 6. 缺省 options（不传 verifyProcess）保持原有行为：不写 sidecar 强制身份校验、存活 probe 一律拒抢。
+    fs.rmSync(lock, { force: true });
+    fs.rmSync(ownerFile, { force: true });
+    fs.writeFileSync(lock, '40004');
+    assert.equal(claimInstance(lock, 5007, () => {}), false);
+    assert.equal(fs.existsSync(ownerFile), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('legacy SQLite remains byte-identical on refused backup, and a permitted snapshot restores the pre-upgrade schema', () => {
   const dir = tmpDir('legacy');
   const file = path.join(dir, 'fixture.db');

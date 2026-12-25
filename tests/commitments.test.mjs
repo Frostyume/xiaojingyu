@@ -1129,7 +1129,7 @@ test('native proposal: QQ-origin daily plan, one native approval, replay protect
   const decide = (id, accept = true) => ({ op: 'proposalDecide', id, turn: randomUUID().replaceAll('-', ''), accept });
   const tick = ms => { t.mock.timers.tick(ms); f.setTime(Date.now()); };
   await connect();
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   assert.equal((await call(start)).value.state, 'empty');
   await f.send('委托 每天 11:00 复核资料 共 2 次');
   const code = f.delivered.at(-1).text.match(/确认委托 (\d{6})/)[1];
@@ -1149,7 +1149,7 @@ test('native proposal: QQ-origin daily plan, one native approval, replay protect
   await f.send(command);
   const candidate = decide('a'.repeat(32));
   assert.equal((await call(candidate)).error.code, 'denied');
-  assert.equal((await call(read, peer, 'c'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(read, peer, 'c'.repeat(32))).error.code, 'need-connect');
   const ready = (await call(read)).value;
   assert.equal(ready.state, 'ready');
   assert.ok(ready.remainingMs <= 30000 && ready.remainingMs > 0);
@@ -1163,7 +1163,7 @@ test('native proposal: QQ-origin daily plan, one native approval, replay protect
   for (const extra of [{ code }, { accept: 1 }, { op: 'proposalApprove' }, { goal: '另一个计划' }, { id: null }]) {
     assert.equal((await call({ ...req, ...extra })).error.code, 'bad-request');
   }
-  assert.equal((await call(req, { ...peer, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(req, { ...peer, signal: new AbortController().signal })).error.code, 'need-connect');
   tick(30001);
   assert.equal((await call(req)).error.code, 'denied');
   assert.equal(f.service.tasks.list().length, 0);
@@ -1178,7 +1178,7 @@ test('native proposal: QQ-origin daily plan, one native approval, replay protect
   assert.deepEqual(result, { state: 'decided', id: latest.id, accept: true, taskId: task.id });
   assert.equal(task.authorization.source, 'dsh_daily_confirmed');
   assert.equal(task.recurrence.count, 2);
-  assert.equal((await call(liveRequest)).error.code, 'denied');
+  assert.equal((await call(liveRequest)).error.code, 'need-connect');
   if (fs.existsSync(requestFile)) assert.ok(!fs.readFileSync(requestFile, 'utf8').includes(req.turn));
   await f.send('确认委托 ' + code);
   await f.send('查询委托 ' + task.id);
@@ -1232,7 +1232,7 @@ test('native proposal: interrupted desktop response after commit leaves one reco
   assert.equal((await reply).error.code, 'unavailable');
   const [task] = f.service.tasks.list();
   assert.ok(task);
-  assert.equal((await call(request)).error.code, 'denied');
+  assert.equal((await call(request)).error.code, 'need-connect');
   f.restart();
   await f.send('确认委托 ' + code);
   assert.equal(f.service.tasks.list().length, 1);
@@ -1304,12 +1304,12 @@ test('native mail: separate owner access, encrypted headers, local drafts and pr
   };
   const d = (await call({ op: 'dialogConnect' })).value;
   await f.send('授权对话 ' + d.code);
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   await grant();
   assert.equal(hits, 0);
   const before = f.delivered.length;
-  assert.equal((await call(read, peer, next())).error.code, 'denied');
-  assert.equal((await call(read, { ...peer, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(read, peer, next())).error.code, 'need-connect');
+  assert.equal((await call(read, { ...peer, signal: new AbortController().signal })).error.code, 'need-connect');
   for (const req of [{ ...fetch(), alias: 'Work' }, { ...fetch(), send: true }, { op: 'mailSend' },
     { ...fetch(), owner: 'owner:5' }, { op: 'mailSave', id: 'm_' + '0'.repeat(12), turn: next(), body: 'x\nx' },
     { op: 'mailSave', id: 'm_' + '0'.repeat(12), turn: next(), body: 'x'.repeat(401) }]) {
@@ -1430,7 +1430,7 @@ test('native dialog: encrypted availability, explicit preview, stale source and 
     pick(slot, 'x'.repeat(201)), pick(slot, '两行\n字'), pick(slot, ''), pick(slot, '目标\u200b')]) {
     assert.equal((await call(body)).error?.code, 'bad-request');
   }
-  assert.equal((await call(pick(slot), peer, next())).error?.code, 'denied');
+  assert.equal((await call(pick(slot), peer, next())).error?.code, 'need-connect');
   const select = pick(slot);
   const draft = (await call(select)).value.dialog.messages;
   const reminder = draft.at(-1).cards[0];
@@ -1506,7 +1506,7 @@ test('native dialog: desktop selection is opt-in, bound to one view and never le
     { ...share, text: 'replacement' }, { ...share, op: 'dialogClear' }, { ...share, op: 'dialogUnshare' }]) {
     assert.equal((await call(bad)).error.code, 'bad-request');
   }
-  assert.equal((await call(share, peer, next())).error.code, 'denied');
+  assert.equal((await call(share, peer, next())).error.code, 'need-connect');
   assert.equal(f.service.workspace.dialogShared(), null);
   const selected = (await call(share)).value.dialog;
   assert.equal(selected.shared, id);
@@ -1631,7 +1631,7 @@ test('native quiet: independent consent, readback on both devices, loss of acces
   const chat = (await call({ op: 'dialogConnect' })).value;
   await f.send('授权对话 ' + chat.code);
   assert.equal((await call({ op: 'dialogRead' })).value.state, 'ready');
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   const first = (await call(fresh)).value;
   const cmd = '授权静默 ' + first.code;
   await f.send(cmd, { key: 'group:8', kind: 'group' });
@@ -1643,7 +1643,7 @@ test('native quiet: independent consent, readback on both devices, loss of acces
   const blank = (await call(read)).value;
   assert.equal(blank.rule, null);
   assert.equal(blank.updatedAt, 0);
-  assert.equal((await call(read, peer, id())).error.code, 'denied');
+  assert.equal((await call(read, peer, id())).error.code, 'need-connect');
   const action = save(blank.revision, rule);
   const saved = (await call(action)).value;
   assert.equal(saved.outcome, 'saved');
@@ -1706,7 +1706,7 @@ test('native pause: independent consent, readback on both devices, loss of acces
   const chat = (await call({ op: 'dialogConnect' })).value;
   await f.send('授权对话 ' + chat.code);
   assert.equal((await call({ op: 'dialogRead' })).value.state, 'ready');
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   const first = (await call(fresh)).value;
   const cmd = '授权主动通知 ' + first.code;
   await f.send(cmd, { key: 'group:8', kind: 'group' });
@@ -1719,7 +1719,7 @@ test('native pause: independent consent, readback on both devices, loss of acces
   assert.equal(blank.paused, null);
   assert.equal(Object.hasOwn(blank, 'resumedAt'), false);
   assert.equal(blank.updatedAt, 0);
-  assert.equal((await call(read, peer, id())).error.code, 'denied');
+  assert.equal((await call(read, peer, id())).error.code, 'need-connect');
   const action = save(blank.revision, paused);
   const saved = (await call(action)).value;
   assert.equal(saved.outcome, 'saved');
@@ -1784,7 +1784,7 @@ test('native quota: independent consent, readback on both devices, loss of acces
   const chat = (await call({ op: 'dialogConnect' })).value;
   await f.send('授权对话 ' + chat.code);
   assert.equal((await call({ op: 'dialogRead' })).value.state, 'ready');
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   const first = (await call(fresh)).value;
   const cmd = '授权打扰预算 ' + first.code;
   await f.send(cmd, { key: 'group:8', kind: 'group' });
@@ -1798,7 +1798,7 @@ test('native quota: independent consent, readback on both devices, loss of acces
   assert.equal(blank.usage.used + blank.usage.reserved, 0);
   assert.equal(blank.usage.until, at(1, 0));
   assert.equal(blank.updatedAt, 0);
-  assert.equal((await call(read, peer, id())).error.code, 'denied');
+  assert.equal((await call(read, peer, id())).error.code, 'need-connect');
   const action = save(blank.revision, limit);
   const saved = (await call(action)).value;
   assert.equal(saved.outcome, 'saved');
@@ -1879,7 +1879,7 @@ test('native quota: a zero limit holds an offline digest, permits explicit remin
   const grant = async () => {
     // Invalidate the previous connection after key rotation or grant expiry.
     const old = await call(read);
-    assert.equal(old.error?.code ?? old.value?.state, 'denied');
+    assert.ok(['need-connect', 'denied'].includes(old.error?.code ?? old.value?.state));
     const code = (await call({ op: 'quotaConnect' })).value.code;
     await f.send('授权打扰预算 ' + code);
     return (await call(read)).value;
@@ -2037,13 +2037,13 @@ test('native notifications: separate grants, private live policy and unchanged d
   assert.match(reply, /09:17.*11:42.*当前静默/);
   assert.match(reply, /20:14.*06:11.*当前不在静默时段/);
   await assertPrivate();
-  assert.equal((await call(today)).error.code, 'denied');
+  assert.equal((await call(today)).error.code, 'need-connect');
   await f.send('通知设置');
   assert.equal(f.delivered.at(-1).text, reply);
   await ask('暂停主动服务');
   assert.equal(f.service.tasks.get(row.id).status, 'active');
   await connect();
-  assert.equal((await call(today, peer, 'c'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(today, peer, 'c'.repeat(32))).error.code, 'need-connect');
   // The host requires an authorized list before projecting the optional clocks.
   assert.equal((await call(today)).value.notificationPolicy, undefined);
   assert.equal((await call({ op: 'list', page: 0 })).value.readOnly, false);
@@ -2186,10 +2186,10 @@ test('native memory: explicit selection only, one model turn, revocation during 
     assert.equal(current?.state, 'ready');
     return current;
   };
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   let view = await open();
   assert.equal(view.items.length, 0);
-  assert.equal((await call(read, peer, id())).error.code, 'denied');
+  assert.equal((await call(read, peer, id())).error.code, 'need-connect');
   const count = f.delivered.length;
   const save = async text => {
     const command = { op: 'memorySave', text, id: '', turn: id(), revision: view.revision, kind: 'fact', sensitivity: 'private', days: 7 };
@@ -2247,7 +2247,7 @@ test('native memory: explicit selection only, one model turn, revocation during 
     assert.deepEqual(await ask(question()), { state: 'denied' });
     assert.equal(requests.length - offset, beforeRead ? 1 : 2);
     assert.doesNotMatch(JSON.stringify(requests[offset]), /工作室/);
-    assert.equal((await call(read)).error.code, 'denied');
+    assert.equal((await call(read)).error.code, 'need-connect');
     during = undefined;
     view = await open();
   }
@@ -2286,7 +2286,7 @@ test('native memory: private export is scoped, restricted actions fail before mo
   const restricted = download(hidden);
   const before = f.delivered.length;
   const command = download(chosen);
-  assert.equal((await call(command, peer, id())).error.code, 'denied');
+  assert.equal((await call(command, peer, id())).error.code, 'need-connect');
   assert.equal((await call({ ...command, sensitivity: 'private' })).error.code, 'bad-request');
   assert.deepEqual((await call(restricted)).value, { state: 'invalid' });
   const invoke = await selectedMemoryAsk({ beat, handler, view, peer, poll });
@@ -2316,7 +2316,7 @@ test('native memory: private export is scoped, restricted actions fail before mo
   await f.send('撤销记忆');
   poll();
   assert.deepEqual((await inflight).value, { state: 'denied' });
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   assert.doesNotMatch(JSON.stringify(f.delivered), /蓝色画室联系人|打磨陶艺计划/);
   assert.equal(f.service.tasks.list().length, 0);
 });
@@ -2345,12 +2345,12 @@ test('native preference: separate owner consent, encrypted update, restart, swit
   };
   const inspect = async revision => (await call({ op: 'dialogContext', revision, draftBytes: 0 })).value.persona;
   const original = await chat();
-  assert.equal((await call(read)).error.code, 'denied');
-  assert.equal((await call(save(id(), 'brief'))).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
+  assert.equal((await call(save(id(), 'brief'))).error.code, 'need-connect');
   const blank = await grantPreference();
   assert.equal(blank.style, 'default');
   assert.equal(blank.updatedAt, 0);
-  assert.equal((await call(read, peer, id())).error.code, 'denied');
+  assert.equal((await call(read, peer, id())).error.code, 'need-connect');
   const count = f.delivered.length;
   const action = save(blank.revision, 'steps');
   const saved = (await call(action)).value;
@@ -2444,7 +2444,7 @@ test('native context: inspect the same bounded history and persona as the next o
   const before = configChecks(), count = f.delivered.length;
   assert.deepEqual((await call(inspect(initial.revision))).value, { state: 'stale' });
   const request = inspect(preview.revision);
-  assert.equal((await call(request, peer, turn())).error.code, 'denied');
+  assert.equal((await call(request, peer, turn())).error.code, 'need-connect');
   for (const body of [{ ...request, draftBytes: 1441 }, { ...request, text: draft }, { ...request, revision: '' }]) {
     assert.equal((await call(body)).error.code, 'bad-request');
   }
@@ -2498,7 +2498,7 @@ test('native resume: repeated returns on one DSH connection release superseded d
     assert.equal(current.value?.state, 'ready');
     assert.equal(current.value.until, end);
   }
-  assert.equal((await call(read)).error?.code, 'denied');
+  assert.equal((await call(read)).error?.code, 'need-connect');
 });
 
 test('native resume: explicit owner transfer keeps only the conversation and the original deadline', async t => {
@@ -2541,8 +2541,8 @@ test('native resume: explicit owner transfer keeps only the conversation and the
   assert.doesNotMatch(JSON.stringify(opened.dialog), /临时票据/);
   assert.equal(opened.dialog.shared, undefined);
   assert.equal(requests.length, 1);
-  assert.equal((await call(read)).error.code, 'denied');
-  assert.equal((await call(talk('我的委托'))).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
+  assert.equal((await call(talk('我的委托'))).error.code, 'need-connect');
   const ask = talk('样品是什么颜色？');
   assert.equal((await second(ask)).value.dialog.model, 'busy');
   await new Promise(resolve => setImmediate(resolve));
@@ -2555,7 +2555,7 @@ test('native resume: explicit owner transfer keeps only the conversation and the
   assert.equal(f.service.tasks.list().length, 0);
   assert.doesNotMatch(fs.readFileSync(replyFile, 'utf8'), /临时票据|靛蓝/);
   t.mock.timers.tick(883000);
-  assert.equal((await second(read)).error.code, 'denied');
+  assert.equal((await second(read)).error.code, 'need-connect');
 });
 
 test('native dialog: an isolated model receives only the selected handoff and returns inert text once', async t => {
@@ -2641,14 +2641,14 @@ test('native dialog: bound owner, explicit handoff, local preview, stale card, d
   const next = () => randomUUID().replaceAll('-', '');
   await connect();
   assert.equal((await call({ op: 'list', page: 0 })).value.state, 'ready');
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   const first = (await call({ op: 'dialogConnect' })).value;
   assert.equal(first.state, 'pending');
   await f.send('授权对话 ' + first.code, { key: 'group:1', kind: 'group' });
   assert.equal((await call(read)).value.state, 'pending');
   await f.send('授权对话 ' + first.code);
   assert.equal((await call(read)).value.dialog.model, 'offline');
-  assert.equal((await call(read, peer, 'b'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(read, peer, 'b'.repeat(32))).error.code, 'need-connect');
   assert.equal((await call({ op: 'dialogFinish', turn: next(), text: 'pretend' })).error.code, 'bad-request');
   assert.equal((await call({ op: 'dialogSend', turn: next(), model: true, text: 'pretend' })).error.code, 'bad-request');
   const send = async text => (await call({ op: 'dialogSend', text, turn: next() })).value.dialog.messages.at(-1);
@@ -2687,7 +2687,7 @@ test('native dialog: bound owner, explicit handoff, local preview, stale card, d
   await f.send('授权对话 ' + reconnect.code);
   assert.deepEqual((await call(read)).value.dialog.messages, []);
   t.mock.timers.tick(900000);
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
 });
 
 test('tomorrow task view: QQ and authorized DSH get the same read-only suggestions, never calendar content', async t => {
@@ -2707,8 +2707,8 @@ test('tomorrow task view: QQ and authorized DSH get the same read-only suggestio
   await connect();
   assert.equal((await call(request)).error?.code, 'denied');
   const list = await call({ op: 'list', page: 0 });
-  assert.equal((await call(request, peer, 'b'.repeat(32))).error?.code, 'denied');
-  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'denied');
+  assert.equal((await call(request, peer, 'b'.repeat(32))).error?.code, 'need-connect');
+  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'need-connect');
   // Keep the supervisor summary available, fail only the busy-window reader.
   f.calendar({ at: now, revision: 'stale', intervals: [], get coverage() { throw Error('no access'); } });
   const unavailable = (await call(request)).value.tomorrow;
@@ -2791,8 +2791,8 @@ test('slots task view: writable authorization, data minimization, deadline, titl
   await connect();
   assert.equal((await call(request)).error?.code, 'denied');
   const granted = (await call(list)).value;
-  assert.equal((await call(request, peer, 'b'.repeat(32))).error?.code, 'denied');
-  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'denied');
+  assert.equal((await call(request, peer, 'b'.repeat(32))).error?.code, 'need-connect');
+  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'need-connect');
   const snapshot = { revision: 'secret-revision', at: now, intervals: [], source: 'private-url' };
   f.calendar(snapshot);
   assert.equal((await call(request)).value.slots.state, 'unavailable');
@@ -2844,7 +2844,7 @@ test('goal workflow: original QQ plan, step reviews, rework, replay, task projec
   assert.ok(approve);
   const pending = (await call({ op: 'approvals' })).value.approvals.rows[0];
   assert.deepEqual(pending.stepTitles, ['准备样本 …', '复现实验']);
-  assert.equal((await call({ op: 'approvals' }, peer, 'b'.repeat(32))).error?.code, 'denied');
+  assert.equal((await call({ op: 'approvals' }, peer, 'b'.repeat(32))).error?.code, 'need-connect');
   assert.equal(f.service.tasks.list().length, 0);
   await send(approve);
   const original = await read();
@@ -2903,12 +2903,12 @@ test('approval inbox: QQ proposals → same authorized DSH view → QQ decision,
   const { f, call, peer, connect, replyFile } = workspaceFixture(t);
   const request = { op: 'approvals' };
   const list = { op: 'list', page: 0 };
-  assert.equal((await call(request)).error?.code, 'denied');
+  assert.equal((await call(request)).error?.code, 'need-connect');
   await connect();
   const grant = (await call(list)).value;
   assert.equal((await call(request)).value.approvals.rows.length, 0);
-  assert.equal((await call(request, peer, 'a'.repeat(32))).error?.code, 'denied');
-  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'denied');
+  assert.equal((await call(request, peer, 'a'.repeat(32))).error?.code, 'need-connect');
+  assert.equal((await call(request, { ...peer, signal: new AbortController().signal })).error?.code, 'need-connect');
   assert.equal((await call({ ...request, code: '999999' })).error?.code, 'bad-request');
   assert.equal((await call({ op: 'approve' })).error?.code, 'bad-request');
   f.github(projectSample(start));
@@ -2957,7 +2957,7 @@ test('approval inbox: QQ proposals → same authorized DSH view → QQ decision,
   assert.equal((await call(list)).value.until, grant.until);
   await f.send('撤销任务台');
   assert.deepEqual((await call(request)).value, { state: 'denied' });
-  assert.equal((await call(request)).error?.code, 'denied');
+  assert.equal((await call(request)).error?.code, 'need-connect');
   f.cfg.simulation.commitments.enabled = false;
   await connect();
   assert.equal((await call(list)).value.readOnly, true);
@@ -3000,7 +3000,7 @@ test('DSH owner view → QQ consent → same task rows, guarded versioning, comp
   assert.equal((await call(connect, { ...peer, principal: { kind: 'agent' } })).error.code, 'forbidden');
   assert.equal((await call({ ...list, owner: 'owner:10002' })).error.code, 'bad-request');
   assert.equal((await call({ op: 'restart' })).error.code, 'bad-request');
-  assert.equal((await call(list)).error.code, 'denied');
+  assert.equal((await call(list)).error.code, 'need-connect');
   const request = (await call(connect)).value;
   assert.equal(request.state, 'pending');
   const approval = '授权任务台 ' + request.code;
@@ -3010,8 +3010,8 @@ test('DSH owner view → QQ consent → same task rows, guarded versioning, comp
   assert.doesNotMatch(f.delivered.at(-1).text, /已授权/);
   await f.send(approval);
   assert.match(f.delivered.at(-1).text, /已授权/);
-  assert.equal((await call(list, other)).error.code, 'denied');
-  assert.equal((await call(list, peer, 'a'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(list, other)).error.code, 'need-connect');
+  assert.equal((await call(list, peer, 'a'.repeat(32))).error.code, 'need-connect');
   const result = (await call(list)).value;
   assert.equal(result.state, 'ready');
   assert.doesNotMatch(JSON.stringify(result), /owner:|private:|source_event|approval|authorization/);
@@ -3058,7 +3058,7 @@ test('owner activity is bounded, private, and never treats a send receipt as com
   const { f, call, connect, replyFile } = workspaceFixture(t);
   const request = { op: 'activity' };
   const now = Date.now();
-  assert.equal((await call(request)).error.code, 'denied');
+  assert.equal((await call(request)).error.code, 'need-connect');
   assert.equal((await call({ ...request, page: 0 })).error.code, 'bad-request');
   f.setTime(now - 300000);
   await f.send('委托 1分钟后 提交报告');
@@ -3274,13 +3274,13 @@ test('qq mail workspace: only the granted app view sees local QQ component statu
   const { f, call, peer, connect, grant, until, usage, setAvailable, setProviders, saved } = qqMailFixture(t);
   await connect();
   const read = { op: 'appRead' };
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   assert.deepEqual(usage(), { lists: 0, checks: 0, queries: 0 });
   const info = await grant();
   const mixed = { state: 'paired', gmail: 1, outlook: 1, qq: 2, qqAvailable: true, until };
   assert.deepEqual(info.mail, mixed);
   assert.doesNotMatch(JSON.stringify(info), privateMailFields);
-  assert.equal((await call(read, peer, '1'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(read, peer, '1'.repeat(32))).error.code, 'need-connect');
   assert.deepEqual(usage(), { lists: 1, checks: 1, queries: 0 });
   const mail = async () => {
     const reply = (await call(read)).value.apps;
@@ -3402,7 +3402,7 @@ if (process.env.WHALE_TEST_REACT_DIR) test('qq mail workspace: 320px disclosure 
 test('app controls require their own owner consent plus a single unchanged switch approval', async t => {
   const { f, call, grant, connect, prepare, apply, confirm, saved, disk, filename } = appFixture(t);
   await connect();
-  assert.equal((await call({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await call({ op: 'appRead' })).error.code, 'need-connect');
   const info = await grant();
   const authorized = await call({ op: 'list', page: 0 });
   assert.equal(authorized.value.state, 'ready');
@@ -4090,9 +4090,9 @@ test('task history: export is scoped to this window and stable across pages, wit
   for (let i = 0; i < 13; i++) assert.equal(add({ goal: '核对记录' + i }).created, true);
   assert.equal(add({ owner: 'owner:10002', target_session: 'private:10002', goal: '另一主人' }).created, true);
   assert.equal(add({ target_session: 'group:10003', goal: '群内事项' }).created, true);
-  assert.equal((await call(start)).error.code, 'denied');
+  assert.equal((await call(start)).error.code, 'need-connect');
   await connect();
-  assert.equal((await call(start, peer, '2'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(start, peer, '2'.repeat(32))).error.code, 'need-connect');
   for (const bad of [{ ...start, page: 1 }, { ...start, page: -1 }, { ...start, revision: 'a'.repeat(64) },
     { ...start, page: 1, revision: 'x' }, { ...start, owner: 'owner:10002' }]) {
     assert.equal((await call(bad)).error.code, 'bad-request');
@@ -4285,10 +4285,10 @@ async function waitingTodayFixture(t) {
 test('today plan: encrypted workspace and QQ share a view, scope, revocation and live completion', async t => {
   const { f, call, peer, connect, replyFile, row } = await waitingTodayFixture(t);
   const ask = { op: 'today' };
-  assert.equal((await call(ask)).error.code, 'denied');
+  assert.equal((await call(ask)).error.code, 'need-connect');
   assert.equal((await call({ ...ask, page: 0 })).error.code, 'bad-request');
   await connect();
-  assert.equal((await call(ask, peer, '2'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(ask, peer, '2'.repeat(32))).error.code, 'need-connect');
   const foreign = [{ ...row, id: 'c_b1b1b1b1b1b1b1b1', owner: 'owner:10002', goal: '不可见的事项' },
     { ...row, id: 'c_c2c2c2c2c2c2c2c2', target_session: 'group:123', goal: '不可见的群事项' }];
   const list = f.service.tasks.list.bind(f.service.tasks);
@@ -4365,11 +4365,11 @@ test('today detail: locate resolves the private page and current revision, never
   const group = add({ goal: '其他会话', target_session: 'group:1234' });
   const foreign = add({ goal: '其他主人', owner: 'owner:10002', target_session: 'private:10002' });
   const locate = id => ({ op: 'locate', id });
-  assert.equal((await call(locate(group.id))).error.code, 'denied');
+  assert.equal((await call(locate(group.id))).error.code, 'need-connect');
   await connect();
   const last = (await call({ op: 'list', page: 2 })).value.items.at(-1);
   assert.ok(last);
-  assert.equal((await call(locate(last.id), peer, 'b'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(locate(last.id), peer, 'b'.repeat(32))).error.code, 'need-connect');
   for (const request of [locate('bad'), { ...locate(last.id), page: 2 }, { ...locate(last.id), revision: last.revision },
     { ...locate(last.id), owner: '10001' }]) assert.equal((await call(request)).error.code, 'bad-request');
   for (const other of [foreign.id, group.id, 'c_eeeeeeeeeeeeeeee']) {
@@ -4615,12 +4615,12 @@ function authorizedDocumentExample() {
 test('document status: only an authorized app view sees counts, expiry and revocation', async t => {
   const documents = authorizedDocumentExample();
   const fix = appFixture(t, { documentLibrary: documents });
-  assert.equal((await fix.call({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await fix.call({ op: 'appRead' })).error.code, 'need-connect');
   const apps = await fix.grant();
   assert.deepEqual(apps.documents, { state: 'ready', count: 1, until: documents.until });
   assert.doesNotMatch(JSON.stringify(apps), /不得显示|never-show-path|f_1234567890ab|43521|private-reason/);
   assert.doesNotMatch(JSON.stringify(fix.f.service.summary()), /不得显示|documents|never-show-path|f_1234567890ab/);
-  assert.equal((await fix.call({ op: 'appRead' }, fix.peer, '2'.repeat(32))).error.code, 'denied');
+  assert.equal((await fix.call({ op: 'appRead' }, fix.peer, '2'.repeat(32))).error.code, 'need-connect');
   documents.hide();
   const read = async () => (await fix.call({ op: 'appRead' })).value.apps;
   assert.equal((await read()).documents.state, 'empty');
@@ -4675,9 +4675,9 @@ test('reading panel: owner consent is separate from tasks, view-bound and never 
   assert.equal(await f.send('稍后读 ' + link + '，明天 18:00 提醒我阅读', { messageId: 'once' }), true);
   await f.send('稍后读 ' + link + '，明天 18:00 提醒我阅读', { messageId: 'once' });
   assert.equal(f.service.tasks.list().length, 1);
-  assert.equal((await call(list)).error.code, 'denied');
+  assert.equal((await call(list)).error.code, 'need-connect');
   await connect();
-  assert.equal((await call(list)).error.code, 'denied');
+  assert.equal((await call(list)).error.code, 'need-connect');
   const request = (await call(start)).value;
   assert.equal(request.state, 'pending');
   assert.match(request.code, /^[a-f0-9]{12}$/);
@@ -4686,8 +4686,8 @@ test('reading panel: owner consent is separate from tasks, view-bound and never 
   assert.equal((await call(list)).value.state, 'pending');
   await f.send(grant);
   assert.match(f.delivered.at(-1).text, /已授权/);
-  assert.equal((await call(list, peer, '1'.repeat(32))).error.code, 'denied');
-  assert.equal((await call(list, { ...peer, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(list, peer, '1'.repeat(32))).error.code, 'need-connect');
+  assert.equal((await call(list, { ...peer, signal: new AbortController().signal })).error.code, 'need-connect');
   const data = (await call(list)).value;
   assert.equal(data.state, 'ready');
   assert.equal(data.total, 1);
@@ -4969,14 +4969,14 @@ function pullOverviewFixture(t, pulls = true) {
 
 test('pull coverage: no data before consent, wrong window, stale data or disabled PR metric', async t => {
   const { call, grant, peer, overview, reads, f } = pullOverviewFixture(t);
-  assert.equal((await call({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await call({ op: 'appRead' })).error.code, 'need-connect');
   assert.equal(reads(), 0);
   const apps = await grant();
   assert.deepEqual(apps.githubPulls, { state: 'ready', configured: 2, covered: 1, at: overview.at });
   assert.doesNotMatch(JSON.stringify(apps), /acme|hidden-project|hidden-second|private-reason|never-expose|owner:|github\.com/);
   assert.doesNotMatch(JSON.stringify(f.service.summary()), /githubPulls|acme|private-reason/);
   const count = reads();
-  assert.equal((await call({ op: 'appRead' }, peer, '1'.repeat(32))).error.code, 'denied');
+  assert.equal((await call({ op: 'appRead' }, peer, '1'.repeat(32))).error.code, 'need-connect');
   assert.equal(reads(), count);
   overview.at -= 86400000;
   assert.equal((await call({ op: 'appRead' })).value.apps.githubPulls.state, 'unavailable');
@@ -5031,12 +5031,12 @@ function buildOverviewFixture(t) {
 
 test('build coverage: appRead projects availability alone, never calls Actions or grants access', async t => {
   const { call, grant, peer, queries, revoke } = buildOverviewFixture(t);
-  assert.equal((await call({ op: 'appRead' })).error.code, 'denied');
+  assert.equal((await call({ op: 'appRead' })).error.code, 'need-connect');
   const apps = await grant();
   assert.equal(apps.rows.find(row => row.id === 'github').pullsEnabled, false);
   assert.deepEqual(apps.githubBuilds, { state: 'ready' });
   assert.doesNotMatch(JSON.stringify(apps), /acme|hidden|a{64}/);
-  assert.equal((await call({ op: 'appRead' }, peer, '1'.repeat(32))).error.code, 'denied');
+  assert.equal((await call({ op: 'appRead' }, peer, '1'.repeat(32))).error.code, 'need-connect');
   revoke();
   assert.deepEqual((await call({ op: 'appRead' })).value.apps.githubBuilds, { state: 'unavailable' });
   assert.equal(queries(), 0);
@@ -5100,13 +5100,13 @@ function paperPreferencesFixture(t) {
 test('paper preferences: only the granted app view sees the schedule and cannot approve a mode change', async t => {
   const { f, call, peer, grant, schedule, setMode, reads, writes, saved } = paperPreferencesFixture(t);
   const read = { op: 'appRead' };
-  assert.equal((await call(read)).error.code, 'denied');
+  assert.equal((await call(read)).error.code, 'need-connect');
   assert.equal(reads(), 0);
   const apps = await grant();
   assert.equal(reads(), 1);
   assert.deepEqual(apps.projectPapers, { state: 'available', ...schedule });
   assert.doesNotMatch(JSON.stringify(apps), privatePaperFields);
-  assert.equal((await call(read, peer, '1'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(read, peer, '1'.repeat(32))).error.code, 'need-connect');
   assert.equal((await call({ op: 'appPrepare', id: 'projectPapers', enabled: true, revision: apps.revision })).error.code, 'bad-request');
   assert.equal(reads(), 1);
   for (const state of ['setup', 'active', 'paused', 'unavailable']) {
@@ -5233,7 +5233,7 @@ test('digest integration: pending delivery across restart computes the current c
 test('digest integration: encrypted today view, actions and read-only state share the same subscription', async t => {
   const { f, call, connect, peer } = workspaceFixture(t);
   const query = { op: 'today' };
-  assert.equal((await call(query)).error.code, 'denied');
+  assert.equal((await call(query)).error.code, 'need-connect');
   const start = Date.now() - 6000;
   const hm = new Date(start + 2 * 3600000).toTimeString().slice(0, 5);
   const row = await subscribeDigest(f, start, hm);
@@ -5244,7 +5244,7 @@ test('digest integration: encrypted today view, actions and read-only state shar
   assert.equal(result.todayDigest.state, 'subscribed');
   assert.equal(result.todayDigest.time, hm);
   assert.doesNotMatch(JSON.stringify(result), /owner:|approval|ledger|retainUntil/);
-  assert.equal((await call(query, peer, 'b'.repeat(32))).error.code, 'denied');
+  assert.equal((await call(query, peer, 'b'.repeat(32))).error.code, 'need-connect');
   const locate = async () => (await call({ op: 'locate', id: row.id })).value.items.find(i => i.id === row.id);
   const first = await locate();
   assert.equal(first.cadence, 'today_digest');

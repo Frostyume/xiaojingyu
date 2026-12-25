@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -218,4 +219,54 @@ test('every console path the client uses is covered by the host allowlist', () =
   assert.deepEqual(uncovered, []);
   assert.deepEqual([...paths].filter(item => item.endsWith('/')).sort(),
     ['/api/', '/api/library/images/', '/api/library/stickers/', '/api/slang/', '/api/sticker-library/image/']);
+});
+
+test('route-specific timeouts are wired into setTimeout for presets, doc extract, stickers and sticker images', async t => {
+  const opened = [];
+  t.mock.method(http, 'request', (options, _cb) => {
+    const req = new EventEmitter();
+    const record = { path: options.path, ms: 0, fireTimeout: null };
+    req.setTimeout = (ms, cb) => { record.ms = ms; record.fireTimeout = cb; };
+    req.write = () => {};
+    req.end = () => {};
+    req.destroy = error => queueMicrotask(() => { if (error) req.emit('error', error); });
+    opened.push(record);
+    return req;
+  });
+  const baseDir = root(t, { 'config.json': JSON.stringify({ consoleToken: 'synthetic-console-token-0001' }) });
+  const client = createConsoleClient({ root: baseDir, port: 12345 });
+
+  const cases = [
+    [() => client({ method: 'GET', path: '/api/presets' }), '/api/presets', 3000],
+    [() => client({ method: 'POST', path: '/api/doc/extract', body: { data: 'x' } }), '/api/doc/extract', 20000],
+    [() => client({ method: 'GET', path: '/api/stickers' }), '/api/stickers', 15000],
+    [() => client({ method: 'GET', path: '/api/sticker-library' }), '/api/sticker-library', 15000],
+    [() => client.image({ path: '/api/library/stickers/s1/image' }), '/api/library/stickers/s1/image', 15000],
+    [() => client({ method: 'GET', path: '/api/status' }), '/api/status', 8000],
+    [() => client({ method: 'POST', path: '/api/stickers/sync', body: {} }), '/api/stickers/sync', 45000],
+  ];
+  for (const [start, pathname, expectedMs] of cases) {
+    const pending = start();
+    const record = opened.at(-1);
+    assert.equal(record.path, pathname);
+    assert.equal(record.ms, expectedMs, pathname);
+    record.fireTimeout();
+    await assert.rejects(pending, { code: 'timeout' });
+  }
+});
+
+test('hanging /api/presets times out around 3s instead of the 8s default while stickers outlive it', async t => {
+  const { port } = await serve(t, () => { /* hold responses open */ });
+  const client = createConsoleClient({ root: root(t), port });
+  const start = Date.now();
+  await assert.rejects(client({ method: 'GET', path: '/api/presets' }), { code: 'timeout' });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed >= 2500 && elapsed < 6000, `presets timed out after ${elapsed}ms`);
+
+  const controller = new AbortController();
+  const stickers = assert.rejects(client({ method: 'GET', path: '/api/stickers' }, controller.signal));
+  const later = Date.now() + 3500;
+  while (Date.now() < later) await new Promise(resolve => setTimeout(resolve, 100));
+  controller.abort();
+  await stickers;
 });

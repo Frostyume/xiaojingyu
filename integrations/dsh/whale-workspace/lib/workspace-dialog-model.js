@@ -68,9 +68,27 @@ const limit = 1200;
 const desktopTokens = 2048;
 const desktopLimit = 16384;
 const failure = () => new Error('当前无法完成对话，请稍后再试。');
-const check = ok => { if (!ok) throw failure(); };
+const check = ok => { if (!ok) { const err = failure(); err.internal = true; throw err; } };
 const plain = (text, max) => typeof text === 'string' && text.length <= max && text.trim() &&
   !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Bidi_Control}\p{Cs}]/u.test(text);
+const dialogCodes = new Set(['busy', 'overlap', 'timeout', 'turn-failed', 'rejected', 'aborted', 'unavailable']);
+const dialogTexts = {
+  busy: '当前有一轮对话正在进行，请稍后再试。',
+  overlap: '上一轮对话尚未结束，请稍后再试。',
+  timeout: '模型响应超时，请稍后再试。',
+  'turn-failed': '本轮回复生成失败，请稍后重试。',
+  rejected: '本轮请求未被受理，请稍后重试。',
+  aborted: '本轮对话已中断。',
+  unavailable: '对话服务暂时不可用，请稍后重试。',
+};
+function dialogError(code, accepted, text) {
+  const safeCode = dialogCodes.has(code) ? code : 'unavailable';
+  const err = failure();
+  err.code = safeCode;
+  err.dialogText = plain(text, 200) && text.length <= 200 ? text : dialogTexts[safeCode];
+  err.accepted = accepted === true;
+  return err;
+}
 
 // Check the registered provider's actual mounted owner, just as the native
 // DSH translator does. No catalog request, credentials or endpoint lookup.
@@ -551,7 +569,7 @@ function modelService(ctx, { desktop = false, paired = false, memory = false, re
 
   async function ask(request) {
     const controller = new AbortController();
-    let timer, monitor, detach;
+    let timer, monitor, detach, timedOut = false, sentToProvider = false, streamFailure = null;
     try {
       const { text, history, persona, signal, current, attachment } = request;
       check(signal instanceof AbortSignal && !signal.aborted && current() === true);
@@ -647,7 +665,7 @@ function modelService(ctx, { desktop = false, paired = false, memory = false, re
       });
       signal.addEventListener('abort', abort, { once: true });
       detach = () => signal.removeEventListener('abort', abort);
-      timer = setTimeout(abort, timeout);
+      timer = setTimeout(() => { timedOut = true; abort(); }, timeout);
       monitor = setInterval(() => {
         try { verify(); } catch { abort(); }
       }, 250);
@@ -717,7 +735,14 @@ function modelService(ctx, { desktop = false, paired = false, memory = false, re
           // A city forecast is time-sensitive. Never stream a prediction before
           // the dedicated tool verifies the location and dates, even on refusal.
           const streamText = desktop && weather && !weatherVerified ? () => {} : onText;
-          const result = await readText(call.stream(options), checkSignal, streamText, approved, controls.maxTokens);
+          sentToProvider = true;
+          let result;
+          try {
+            result = await readText(call.stream(options), checkSignal, streamText, approved, controls.maxTokens);
+          } catch (error) {
+            if (error && !error.internal) streamFailure = error;
+            throw error;
+          }
           verify();
           if (desktop) request.onResponse?.();
           if (!result.calls) {
@@ -814,7 +839,14 @@ function modelService(ctx, { desktop = false, paired = false, memory = false, re
       const answer = await Promise.race([run(), cancelled]);
       verify();
       return answer;
-    } catch {
+    } catch (error) {
+      let externalAbort = false;
+      try { externalAbort = request?.signal?.aborted === true; } catch { externalAbort = true; }
+      if (externalAbort) throw failure();
+      const typed = error && !error.internal && dialogCodes.has(error.code) ? error
+        : streamFailure && dialogCodes.has(streamFailure.code) ? streamFailure : null;
+      if (timedOut) return Promise.reject(dialogError('timeout', sentToProvider || typed?.accepted === true, dialogTexts.timeout));
+      if (typed) return Promise.reject(dialogError(typed.code, typed.accepted === true, typed.dialogText));
       throw failure();
     } finally {
       clearTimeout(timer);

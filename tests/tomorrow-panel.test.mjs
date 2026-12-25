@@ -67,15 +67,15 @@ function fixture(t) {
 
 test('tomorrow panel: only a granted task view can read a plan and a short expiry does not consume its grant', async t => {
   const { answer, call, owner, health, hasRequest } = fixture(t);
-  assert.equal((await call(tomorrow)).error.code, 'denied');
+  assert.equal((await call(tomorrow)).error.code, 'need-connect');
   for (const fields of [{ id: id(1) }, { page: 0 }, { minutes: 30 }, { reserve: true }]) {
     assert.equal((await call({ ...tomorrow, ...fields })).error.code, 'bad-request');
   }
   await answer({ op: 'connect' }, { state: 'pending', readOnly: false, until: start + 120000, code: 'a'.repeat(12) });
   assert.equal((await call(tomorrow)).error.code, 'denied');
   await answer({ op: 'list', page: 0 }, list);
-  assert.equal((await call(tomorrow, 'b'.repeat(32))).error.code, 'denied');
-  assert.equal((await call(tomorrow, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(tomorrow, 'b'.repeat(32))).error.code, 'need-connect');
+  assert.equal((await call(tomorrow, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
   for (const state of ['ready', 'no_calendar', 'unavailable']) {
     const data = response(plan(state));
@@ -89,7 +89,7 @@ test('tomorrow panel: only a granted task view can read a plan and a short expir
   health.at = until - 1000;
   assert.equal((await answer(tomorrow, response(plan('ready', health.at)))).value.remainingMs, 1000);
   health.at = until;
-  assert.equal((await call(tomorrow)).error.code, 'denied');
+  assert.equal((await call(tomorrow)).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
 });
 

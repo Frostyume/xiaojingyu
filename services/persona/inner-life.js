@@ -2460,7 +2460,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     const il = ilCfg();
     const cr = il.qzone?.commentReply || DEFAULTS.qzone.commentReply;
     if (il.dryRun) return 'dryRun';
-    if (getMode() !== 'reserved2' || isPaused()) return 'paused';
+    if (getMode() !== 'simulation' || isPaused()) return 'paused';
     if (!featureEnabled(cfg, 'qzoneCommentReply') || !il.enabled || il.qzone?.enabled === false || cr.enabled === false) return 'disabled';
     try { if (loadInner(true).qzone.paused) return 'paused'; }
     catch { return 'state-unavailable'; }
@@ -2862,7 +2862,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     const cr = il.qzone?.commentReply || DEFAULTS.qzone.commentReply;
     if (il.qzone?.enabled === false || cr.enabled === false) return { status: 'disabled' };
     if (il.dryRun) return { status: 'dryRun' };
-    if (getMode() !== 'reserved2' || isPaused()) return { status: 'paused' };
+    if (getMode() !== 'simulation' || isPaused()) return { status: 'paused' };
     try { if (loadInner(true).qzone.paused) return { status: 'paused' }; }
     catch { return { status: 'state-unavailable' }; }
     if (isQuiet(il)) return { status: 'quiet' };

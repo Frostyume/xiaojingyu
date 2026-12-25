@@ -681,7 +681,7 @@ function spaceReplyFixture(t, { automatic = false, threads = 1 } = {}) {
   function start() {
     instance = createInnerLife({
       stateDir: dir, cfg, log() {}, resolvePresetName: () => 'test', getRoleText: () => 'fixture',
-      getRoleName: () => 'fixture', getMode: () => hooks.mode ?? 'reserved2', isPaused: () => !!hooks.paused,
+      getRoleName: () => 'fixture', getMode: () => hooks.mode ?? 'simulation', isPaused: () => !!hooks.paused,
       ensureChatModel: async () => {}, isDshReady: () => true,
       onebotSend: async (_kind, _id, text) => { messages.push(text); return { message_id: messages.length }; },
       api: { events: { follow() {} }, sessions: { async prompt({ sessionId }) {

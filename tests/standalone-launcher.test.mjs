@@ -451,7 +451,12 @@ test('存活 standalone.lock 且心跳/探测不成立：输出 instance-lock-he
 
   const client = box.spawn(['--port', '0', '--state-dir', box.stateDir, '--json-handshake']);
   const errorEvent = await client.waitForEvent((e) => e.event === 'error' || e.event === 'ready', { label: 'error' });
-  assert.deepEqual(errorEvent.parsed, { event: 'error', code: 'instance-lock-held' });
+  assert.equal(errorEvent.parsed.event, 'error');
+  assert.equal(errorEvent.parsed.code, 'instance-lock-held');
+  assert.deepEqual(Object.keys(errorEvent.parsed).sort(), ['code', 'event', 'message']);
+  assert.equal(typeof errorEvent.parsed.message, 'string');
+  assert.ok(errorEvent.parsed.message.length > 0 && errorEvent.parsed.message.length <= 300);
+  assert.doesNotMatch(errorEvent.parsed.message, /[\r\n]/);
   const exit = await client.waitForExit();
   assert.notEqual(exit.code, 0, '锁被占用时必须非 0 退出');
   // 不误删原持有者的锁、不写心跳/台账。
@@ -625,6 +630,55 @@ test('--engine full 监督托管桥接：ready 返回 engine:full、一次领取
   client.send({ cmd: 'shutdown' });
   const stopped = await client.waitForEvent((e) => e.event === 'stopped', { label: 'full stopped' });
   assert.deepEqual(stopped.parsed, { event: 'stopped' });
+  const exit = await client.waitForExit();
+  assert.equal(exit.code, 0);
+});
+
+test('bridge-exited 输出脱敏去换行的 message，透传子进程 [bridge] 原因且不含令牌片段', async (t) => {
+  const box = createSandbox(t);
+  const badBridge = path.join(box.base, 'bad-bridge.mjs');
+  fs.writeFileSync(badBridge, [
+    String.raw`process.stderr.write('ExperimentalWarning: fixture warning\n');`,
+    String.raw`process.stderr.write('[bridge] 已有实例锁冲突 token=supersecretvalue123456，无法启动\n');`,
+    'process.exit(2);',
+    '',
+  ].join('\n'));
+  const client = box.spawn(['--engine', 'full', '--root', box.base, '--state-dir', box.stateDir, '--json-handshake'], {
+    env: { ...process.env, WHALE_FULL_BRIDGE_ENTRY: badBridge },
+  });
+  const errorEvent = await client.waitForEvent((e) => e.event === 'error' || e.event === 'ready', { label: 'bridge-exited error' });
+  assert.equal(errorEvent.parsed.event, 'error');
+  assert.equal(errorEvent.parsed.code, 'bridge-exited');
+  assert.deepEqual(Object.keys(errorEvent.parsed).sort(), ['code', 'event', 'message']);
+  assert.match(errorEvent.parsed.message, /已有实例锁冲突/);
+  assert.equal(errorEvent.parsed.message.includes('supersecretvalue123456'), false, 'message 必须脱敏令牌片段');
+  assert.doesNotMatch(errorEvent.parsed.message, /[\r\n]/);
+  assert.ok(errorEvent.parsed.message.length <= 300);
+  const exit = await client.waitForExit();
+  assert.notEqual(exit.code, 0);
+});
+
+test('跨重启遗留的 bridge.lock 不被误判为可复用实例（mtime 早于本次开机时间）', async (t) => {
+  const { systemBootAt } = await import('../runtime/kernel/instance-lock.js');
+  const bootAt = systemBootAt();
+  if (!(bootAt > 0 && Date.now() - bootAt > 120_000)) t.skip('本次开机不足 2 分钟，跳过跨重启 mtime 夹具');
+  const box = createSandbox(t);
+  fs.mkdirSync(box.stateDir, { recursive: true });
+  fs.writeFileSync(path.join(box.stateDir, 'console-token'), crypto.randomBytes(24).toString('base64url'));
+  const manifest = await makeManifestServer(t);
+  fs.writeFileSync(path.join(box.stateDir, 'bridge.lock'), String(process.pid));
+  const oldTime = new Date(bootAt - 60_000);
+  fs.utimesSync(path.join(box.stateDir, 'bridge.lock'), oldTime, oldTime);
+  fs.writeFileSync(path.join(box.stateDir, 'runtime-health.json'), JSON.stringify({
+    protocol: 2, pid: process.pid, instance: crypto.randomUUID(), startedAt: Date.now() - 1000, at: Date.now(),
+    receive: 'ok', qq: true, dsh: false, storage: true, stateWritable: true, console: true, consolePort: manifest.port,
+  }));
+
+  const client = box.spawn(['--engine', 'lite', '--port', '0', '--state-dir', box.stateDir, '--json-handshake']);
+  const ready = await client.waitForEvent((e) => e.event === 'ready', { label: 'fresh ready not reused' });
+  assert.equal(ready.parsed.reused, false);
+  client.send({ cmd: 'shutdown' });
+  await client.waitForEvent((e) => e.event === 'stopped', { label: 'stopped' });
   const exit = await client.waitForExit();
   assert.equal(exit.code, 0);
 });

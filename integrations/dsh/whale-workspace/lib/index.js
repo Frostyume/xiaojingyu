@@ -151,10 +151,12 @@ function validTomorrow(data) {
   return true;
 }
 
-// Keep the launch identity entirely inside this plugin instance. Observing
-// a broken channel breaks continuity even if the same key later returns.
+// Keep the launch identity entirely inside this plugin instance. Brief status
+// read glitches (single invalid/stale read) keep the session; a real channel
+// loss, non-private snapshot or sustained failure breaks continuity at once.
 function createMonitor(config) {
-  let current;
+  let current, failures = 0, firstFailedAt = 0, lastGood = null;
+  const reset = () => { current = undefined; failures = 0; firstFailedAt = 0; lastGood = null; };
   function observe() {
     const now = Date.now();
     let remote, launch;
@@ -162,18 +164,34 @@ function createMonitor(config) {
       remote = key;
       launch = [instance, pid, key];
     });
-    if (!remote) {
-      current = undefined;
+    if (value.state === 'snapshot' && remote) {
+      failures = 0;
+      firstFailedAt = 0;
+      const binding = JSON.stringify([...launch, value.taskAccess, value.historyAccess, value.appAccess,
+        value.taskReady, value.policyReady]);
+      if (current?.binding !== binding || current.at > value.at || current.observed > now) {
+        current = { binding, remote, instance: launch[0], id: randomBytes(16).toString('hex') };
+      }
+      current.taskWritable = value.taskReady === true && value.historyAccess !== true;
+      current.at = value.at;
+      current.observed = now;
+      lastGood = value;
       return value;
     }
-    const binding = JSON.stringify([...launch, value.taskAccess, value.historyAccess, value.appAccess,
-      value.taskReady, value.policyReady]);
-    if (current?.binding !== binding || current.at > value.at || current.observed > now) {
-      current = { binding, remote, instance: launch[0], id: randomBytes(16).toString('hex') };
+    if (value.state !== 'invalid' && value.state !== 'stale') {
+      reset();
+      return value;
     }
-    current.taskWritable = value.taskReady === true && value.historyAccess !== true;
-    current.at = value.at;
-    current.observed = now;
+    if (current && lastGood) {
+      const remainingMs = Math.min(Number.isFinite(lastGood.remainingMs) ? lastGood.remainingMs : 0,
+        ttl - (now - lastGood.at));
+      if (!failures) firstFailedAt = now;
+      failures += 1;
+      if (failures <= 2 && now - firstFailedAt < 10_000 && remainingMs > 2_000) {
+        return { ...lastGood, remainingMs };
+      }
+    }
+    reset();
     return value;
   }
   return {
@@ -183,7 +201,8 @@ function createMonitor(config) {
     },
     inspect(app, writable) {
       const value = observe();
-      return (app ? value.appAccess : value.taskAccess && (!writable || !value.historyAccess)) ? current : null;
+      return (value.state === 'snapshot' && current &&
+        (app ? value.appAccess : value.taskAccess && (!writable || !value.historyAccess))) ? current : null;
     },
   };
 }
@@ -225,7 +244,59 @@ function createTaskHandler(config, ctx, monitor) {
     companion: { connections: new WeakMap(), receive: receiveCompanion }
   };
   const tasks = new WeakMap(), apps = new WeakMap(), reading = new WeakMap(), mail = new WeakMap(), proposals = new WeakMap(), tracking = new WeakMap();
-  let busy = false;
+  // 单邮箱信箱需要串行投递，但排队只占用短窗口；等待超时或取消绝不落盘、不占槽。
+  const GATE_WAIT_MS = 4000, GATE_MAX_QUEUE = 64, MAX_VIEWS = 16;
+  let gateActive = false;
+  const gateWaiters = [];
+  function drainGate() {
+    while (gateWaiters.length) {
+      const next = gateWaiters.shift();
+      if (next.grant()) return;
+    }
+    gateActive = false;
+  }
+  function makeRelease() {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      drainGate();
+    };
+  }
+  function tryEnterGate(signal) {
+    if (signal?.aborted) return { ok: false, code: 'forbidden' };
+    if (!gateActive && gateWaiters.length === 0) {
+      gateActive = true;
+      return { ok: true, release: makeRelease() };
+    }
+    if (gateWaiters.length >= GATE_MAX_QUEUE) return { ok: false, code: 'busy' };
+    return null;
+  }
+  function queueGate(signal) {
+    return new Promise(resolve => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const drop = value => {
+        if (settled) return false;
+        settled = true;
+        const i = gateWaiters.indexOf(item);
+        if (i !== -1) gateWaiters.splice(i, 1);
+        cleanup();
+        resolve(value);
+        return true;
+      };
+      const onAbort = () => drop({ ok: false, code: 'forbidden' });
+      const timer = setTimeout(() => drop({ ok: false, code: 'busy' }), GATE_WAIT_MS);
+      timer.unref?.();
+      const item = { grant: () => drop({ ok: true, release: makeRelease() }) };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      gateWaiters.push(item);
+      if (signal?.aborted) onAbort();
+    });
+  }
   function forget(signal) {
     discardReturn(signal);
     for (const link of dialogs.get(signal)?.values() || []) transport.forget(link);
@@ -267,111 +338,133 @@ function createTaskHandler(config, ctx, monitor) {
     const isMemory = payload.request.op.startsWith('memory');
     const connections = setting ? settings[setting].connections : isMemory ? memories : isPreference ? preferences : track ? tracking : isProposal ? proposals : isMail ? mail : isDialog ? dialogs : isReading ? reading : isApp ? apps : tasks;
     const writable = !!setting || isMemory || isPreference || isDialog || isReading || isMail || isProposal || track || taskQuery;
-    const session = monitor.inspect(isApp, writable);
-    // An old screen's first click must not start a challenge on a new bridge.
-    if (pinned && payload.bridgeSession !== session?.id) return failure('bridge-changed');
-    if (!session) return failure('unavailable');
-    if (busy) return failure('busy');
-    const { remote } = session;
+    const connection = peer.signal;
+    const aborted = AbortSignal.any([signal, connection, lifetime.signal]);
     const dir = path.join(config.bridgeRoot, 'state');
     const { view, request } = payload;
-    // Desktop may reuse one authenticated Peer across windows. A request
-    // from a second window must not displace a previously granted view.
-    const at = Date.now(), nonce = randomBytes(16).toString('hex');
-    const connection = peer.signal;
     const returning = isDialog && ['return', 'continue'].includes(request.recover);
-    const ticket = isDialog && returns.get(connection);
-    if (ticket && (at < ticket.at || at >= ticket.until)) discardReturn(connection);
-    if (returning && (!pinned || !session.taskWritable || !ticket || ticket !== returns.get(connection) ||
-        (request.recover === 'continue') !== !!ticket.historyKey ||
-        ticket.view !== view || ticket.remote === remote || !session.instance ||
-        ticket.instance === session.instance)) return failure('denied');
-    if (ticket && ticket.view === view && ['dialogClose', 'dialogSyncOff', 'dialogClear'].includes(request.op)) {
-      discardReturn(connection);
-    }
-    let views = connections.get(connection);
-    if (!views) {
-      views = new Map();
-      connections.set(connection, views);
-    }
-    for (const [id, active] of views) {
-      if (active.session !== session || active.created > at || active.until <= at) {
-        if (isDialog) transport.forget(active);
-        views.delete(id);
-        if (id === view && active.session !== session && !returning) return failure('denied');
-      }
-    }
-    let link = views.get(view);
-    if (isMemory && link?.collectDraft && !pinned) return failure('denied');
-    if (isMemory && !memoryAccess(request, link, at)) {
-      // A denied disclosure does not revoke an otherwise valid management grant.
-      if (link?.authorized && (request.op === 'memoryAsk' || request.op === 'memoryExport')) {
-        return { ok: true, value: { state: link.asking ? 'busy' : 'invalid' } };
-      }
-      return failure('denied');
-    }
-    if (setting) {
-      if (!session.taskWritable || (request.op === setting + 'Connect' && link)) return failure('denied');
-      if (request.op === setting + 'Save') {
-        if (!link?.authorized || link.revision !== request.revision) return failure('denied');
-        if (at >= link.visibleUntil) return failure('unavailable');
-        // A timed-out write has an unknown outcome. Require an explicit read.
-        link.visibleUntil = 0;
-      }
-    }
-    if (isPreference && ((request.op === 'preferenceConnect' && link) ||
-        (request.op === 'preferenceSave' && (!link?.authorized || link.revision !== request.revision)))) return failure('denied');
-    if (request.op === 'preferenceSave' && at >= link.visibleUntil) return failure('unavailable');
-    // A combined grant must originate in a fresh view on this exact bridge.
-    if (request.dual === true && link) return failure('denied');
-    if ((request.dual === true || link?.dualRequested) && (!pinned || !session.taskWritable)) return failure('denied');
-    const continuous = ['dialogSync', 'dialogSyncOff', 'dialogPulse'].includes(request.op);
-    if ((continuous || request.taskAccess === true) && (!pinned || link?.authorized !== true || !session.taskWritable)) return failure('denied');
-    const inspectDialog = request.op === 'dialogContext' || request.op === 'dialogWatch';
-    if ((inspectDialog || (request.op === 'dialogSend' && Object.hasOwn(request, 'revision'))) &&
-        link?.authorized !== true) return failure('denied');
-    if (track && (!pinned || !session.taskWritable || (request.op === 'trackConnect' && link) ||
-        (request.op === 'trackDecide' && (!link?.authorized || request.id !== link.id)))) return failure('denied');
-    if (isProposal && request.op === 'proposalDecide' &&
-        (!link?.authorized || !link.rows.has(request.id) || at >= link.visibleUntil)) return failure('denied');
-    if (isMail && !link?.authorized && !['mailConnect', 'mailRead', 'mailClose'].includes(request.op)) return failure('denied');
-    if (taskQuery && !link?.writable) return failure('denied');
-    if (!link) {
-      if (request.op !== (setting ? setting + 'Connect' : isMemory ? 'memoryConnect' : isPreference ? 'preferenceConnect' : track ? 'trackConnect' : isProposal ? 'proposalConnect' : isMail ? 'mailConnect' : isDialog ? 'dialogConnect' : isReading ? 'readingConnect' : isApp ? 'appConnect' : 'connect')) return failure('denied');
-      if (views.size >= 8) return failure('busy');
-      // The two-minute request can be granted just before expiry.
-      link = { session, identity: createIdentity(), created: at, until: at + 17 * 60000 };
-      if (request.collect === 'draft-v1') link.collectDraft = true;
-      if (request.dual === true) link.dualRequested = true;
-      if (['once', 'context'].includes(request.recover)) link.allowReturn = true;
-      if (['context', 'continue'].includes(request.recover)) {
-        link.contextReturn = true;
-        link.historyKey = returning ? Buffer.from(ticket.historyKey) : randomBytes(32);
-      }
-      if (returning) {
-        discardReturn(connection); // One attempt, including unknown outcomes.
-        link.identity = ticket.identity;
-        link.returning = { until: ticket.until, remaining: ticket.remaining };
-      }
-      views.set(view, link);
-    }
-    let changed = false;
-    const interrupted = () => failure(pinned && changed ? 'bridge-changed' : 'unavailable');
-    const bound = () => {
-      if (lifetime.signal.aborted || connection.aborted || peer.signal !== connection || peer.principal?.kind !== 'owner') {
-        forget(connection);
-        return false;
-      }
-      if (connections.get(connection) !== views) return false;
-      if (monitor.inspect(isApp, writable) !== session) changed = true;
-      return !changed;
-    };
-    const aborted = AbortSignal.any([signal, connection, lifetime.signal]);
-    busy = true;
+    const connectOp = setting ? setting + 'Connect' : isMemory ? 'memoryConnect' : isPreference ? 'preferenceConnect' : track ? 'trackConnect' : isProposal ? 'proposalConnect' : isMail ? 'mailConnect' : isDialog ? 'dialogConnect' : isReading ? 'readingConnect' : isApp ? 'appConnect' : 'connect';
+    const isConnectOp = request.op === connectOp;
+    const initialSession = monitor.inspect(isApp, writable);
+    // An old screen's first click must not start a challenge on a new bridge.
+    if (pinned && payload.bridgeSession !== initialSession?.id) return failure('bridge-changed');
+    if (!initialSession) return failure('unavailable');
+    if (aborted.aborted) return failure('forbidden');
+    let gate = tryEnterGate(aborted);
+    // 仅当槽正被占用时才异步排队；空闲快路径保持同步投递语义。
+    if (gate === null) gate = await queueGate(aborted);
+    if (!gate.ok) return failure(gate.code);
+    const releaseGate = gate.release;
+    let views, link = null, createdThisRequest = false, completedOk = false;
+    const okResult = value => { completedOk = true; return { ok: true, value }; };
     try {
+      const session = monitor.inspect(isApp, writable);
+      if (pinned && payload.bridgeSession !== session?.id) return failure('bridge-changed');
+      if (!session) return failure('unavailable');
+      const { remote } = session;
+      // Desktop may reuse one authenticated Peer across windows. A request
+      // from a second window must not displace a previously granted view.
+      const at = Date.now(), nonce = randomBytes(16).toString('hex');
+      const ticket = isDialog && returns.get(connection);
+      if (ticket && (at < ticket.at || at >= ticket.until)) discardReturn(connection);
+      if (returning && (!pinned || !session.taskWritable || !ticket || ticket !== returns.get(connection) ||
+          (request.recover === 'continue') !== !!ticket.historyKey ||
+          ticket.view !== view || ticket.remote === remote || !session.instance ||
+          ticket.instance === session.instance)) return failure('denied');
+      if (ticket && ticket.view === view && ['dialogClose', 'dialogSyncOff', 'dialogClear'].includes(request.op)) {
+        discardReturn(connection);
+      }
+      views = connections.get(connection);
+      if (!views) {
+        views = new Map();
+        connections.set(connection, views);
+      }
+      for (const [id, active] of views) {
+        if (active.session !== session || active.created > at || active.until <= at) {
+          if (isDialog) transport.forget(active);
+          views.delete(id);
+          if (id === view && active.session !== session && !returning) return failure('denied');
+        }
+      }
+      link = views.get(view) || null;
+      if (link) link.lastUsed = at;
+      if (!link && !isConnectOp) return failure('need-connect');
+      if (isMemory && link?.collectDraft && !pinned) return failure('denied');
+      if (isMemory && !memoryAccess(request, link, at)) {
+        // A denied disclosure does not revoke an otherwise valid management grant.
+        if (link?.authorized && (request.op === 'memoryAsk' || request.op === 'memoryExport')) {
+          return okResult({ state: link.asking ? 'busy' : 'invalid' });
+        }
+        return failure('denied');
+      }
+      if (setting) {
+        if (!session.taskWritable || (request.op === setting + 'Connect' && link && link.authorized !== true)) return failure('denied');
+        if (request.op === setting + 'Save') {
+          if (!link?.authorized || link.revision !== request.revision) return failure('denied');
+          if (at >= link.visibleUntil) return failure('unavailable');
+          // A timed-out write has an unknown outcome. Require an explicit read.
+          link.visibleUntil = 0;
+        }
+      }
+      if (isPreference && ((request.op === 'preferenceConnect' && link && link.authorized !== true) ||
+          (request.op === 'preferenceSave' && (!link?.authorized || link.revision !== request.revision)))) return failure('denied');
+      if (request.op === 'preferenceSave' && at >= link.visibleUntil) return failure('unavailable');
+      // A combined grant must originate in a fresh view on this exact bridge.
+      if (request.dual === true && link) return failure('denied');
+      if ((request.dual === true || link?.dualRequested) && (!pinned || !session.taskWritable)) return failure('denied');
+      const continuous = ['dialogSync', 'dialogSyncOff', 'dialogPulse'].includes(request.op);
+      if ((continuous || request.taskAccess === true) && (!pinned || link?.authorized !== true || !session.taskWritable)) return failure('denied');
+      const inspectDialog = request.op === 'dialogContext' || request.op === 'dialogWatch';
+      if ((inspectDialog || (request.op === 'dialogSend' && Object.hasOwn(request, 'revision'))) &&
+          link?.authorized !== true) return failure('denied');
+      if (track && (!pinned || !session.taskWritable || (request.op === 'trackConnect' && link) ||
+          (request.op === 'trackDecide' && (!link?.authorized || request.id !== link.id)))) return failure('denied');
+      if (isProposal && request.op === 'proposalDecide' &&
+          (!link?.authorized || !link.rows.has(request.id) || at >= link.visibleUntil)) return failure('denied');
+      if (isMail && !link?.authorized && !['mailConnect', 'mailRead', 'mailClose'].includes(request.op)) return failure('denied');
+      if (taskQuery && !link?.writable) return failure('denied');
+      if (!link) {
+        if (views.size >= MAX_VIEWS) {
+          const candidates = [...views.entries()].filter(([id, candidate]) => id !== view && candidate.authorized !== true)
+            .sort((a, b) => (a[1].lastUsed || a[1].created) - (b[1].lastUsed || b[1].created));
+          for (const [id, candidate] of candidates) {
+            if (views.size < MAX_VIEWS) break;
+            if (isDialog) transport.forget(candidate);
+            views.delete(id);
+          }
+        }
+        if (views.size >= MAX_VIEWS) return failure('slot-full');
+        // The two-minute request can be granted just before expiry.
+        link = { session, identity: createIdentity(), created: at, lastUsed: at, until: at + 17 * 60000 };
+        if (request.collect === 'draft-v1') link.collectDraft = true;
+        if (request.dual === true) link.dualRequested = true;
+        if (['once', 'context'].includes(request.recover)) link.allowReturn = true;
+        if (['context', 'continue'].includes(request.recover)) {
+          link.contextReturn = true;
+          link.historyKey = returning ? Buffer.from(ticket.historyKey) : randomBytes(32);
+        }
+        if (returning) {
+          discardReturn(connection); // One attempt, including unknown outcomes.
+          link.identity = ticket.identity;
+          link.returning = { until: ticket.until, remaining: ticket.remaining };
+        }
+        views.set(view, link);
+        createdThisRequest = true;
+      }
+      let changed = false;
+      const interrupted = () => failure(pinned && changed ? 'bridge-changed' : 'unavailable');
+      const bound = () => {
+        if (lifetime.signal.aborted || connection.aborted || peer.signal !== connection || peer.principal?.kind !== 'owner') {
+          forget(connection);
+          return false;
+        }
+        if (connections.get(connection) !== views) return false;
+        if (monitor.inspect(isApp, writable) !== session) changed = true;
+        return !changed;
+      };
       if (aborted.aborted) return failure('forbidden');
       if (request.op === 'memoryAsk' && !await memoryModel.configured()) {
-        return { ok: true, value: { state: 'offline' } };
+        return okResult({ state: 'offline' });
       }
       const configured = isDialog && request.op !== 'dialogClose' && !inspectDialog && await transport.configured();
       if (aborted.aborted || !bound() || Date.now() < at || Date.now() - at >= maxAge) {
@@ -438,7 +531,7 @@ function createTaskHandler(config, ctx, monitor) {
         if (track) {
           const value = receiveTrack(result, body, link, now, at);
           if (!['pending', 'ready'].includes(value.state)) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result && Object.hasOwn(result, 'plan')) return failure('unavailable');
         if (setting) {
@@ -446,7 +539,7 @@ function createTaskHandler(config, ctx, monitor) {
           const value = receive(result, body, link, now, at);
           if (['denied', 'closed', 'busy'].includes(value.state) ||
               (body.op === setting + 'Connect' && !['pending', 'ready'].includes(value.state))) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result && Object.hasOwn(result, 'blocked') && Object.hasOwn(result, 'outcome')) return failure('unavailable');
         if (result?.rule !== undefined || result?.usage !== undefined || result?.limit !== undefined || result?.paused === true || result?.paused === null) return failure('unavailable');
@@ -461,34 +554,43 @@ function createTaskHandler(config, ctx, monitor) {
         if (isMemory) {
           const value = receiveMemory(result, body, link, now);
           if (value.state === 'reference') {
-            // Release the mailbox in finally while waiting for the model.
+            // Release the queue slot before waiting for the model so nested reread never deadlocks.
             const live = () => views.get(view) === link && bound();
             const reread = () => requestTask({ ...payload, request: { op: 'memoryRead' } }, signal, peer);
+            completedOk = true;
+            releaseGate();
             return answerMemory(memoryModel, value, body, link, aborted, live, reread, { localAnswer });
           }
           if (['closed', 'denied', 'unconfigured'].includes(value.state) ||
               (body.op === 'memoryConnect' && (link.collectDraft === true ? value.state !== 'pending' :
                 !['pending', 'ready'].includes(value.state)))) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result.state === 'reference' || result.state === 'export') return failure('unavailable');
         if (isPreference) {
           const value = receivePreference(result, body, link, now);
           if (value.state === 'closed' || value.state === 'denied' ||
               (body.op === 'preferenceConnect' && !['pending', 'ready'].includes(value.state))) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result.style !== undefined || result.outcome !== undefined) return failure('unavailable');
         if (isProposal) {
           const value = receiveProposal(result, body, link, now, at);
           if (!['pending', 'ready'].includes(value.state)) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result.proposal !== undefined || result.state === 'decided') return failure('unavailable');
         if (isMail) {
+          if (result && typeof result === 'object' && !Array.isArray(result) &&
+              Object.keys(result).sort().join(',') === 'code,state' &&
+              ((result.state === 'setup' && result.code === 'mail-vault-unconfigured') ||
+               (result.state === 'unpaired' && result.code === 'mail-account-unpaired'))) {
+            views.delete(view);
+            return okResult({ state: result.state, code: result.code });
+          }
           const value = receiveMail(result, body, link, now);
           if (['denied', 'closed', 'busy'].includes(value.state)) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result.mail !== undefined) return failure('unavailable');
         if (isDialog) {
@@ -518,7 +620,7 @@ function createTaskHandler(config, ctx, monitor) {
             }
           }
           if (['denied', 'closed', 'busy'].includes(value.state)) views.delete(view);
-          return { ok: true, value };
+          return okResult(value);
         }
         if (result.dialog !== undefined || result.inference !== undefined) return failure('unavailable');
         if (!approvals && result.approvals !== undefined) return failure('unavailable');
@@ -541,7 +643,10 @@ function createTaskHandler(config, ctx, monitor) {
             }
             expiry = data.expires;
           }
-          if (result.state === 'ready') link.until = result.until;
+          if (result.state === 'ready') {
+            link.until = result.until;
+            link.authorized = true;
+          }
           if (!isApp && !isReading && !taskQuery) {
             if (result.state === 'ready' && Array.isArray(result.items)) {
               for (const item of result.items) {
@@ -565,14 +670,18 @@ function createTaskHandler(config, ctx, monitor) {
           }
           result.remainingMs = Math.min(result.state === 'pending' ? 120000 : 30000, result.until - now, expiry - now);
         }
-        return { ok: true, value: result };
+        return okResult(result);
       }
       return failure('timeout');
     } catch (error) {
       return failure(error?.code === 'EEXIST' ? 'busy' : 'unavailable');
     } finally {
-      if (returning && !link.authorized && views.get(view) === link) views.delete(view);
-      busy = false;
+      if (views && link && views.get(view) === link && !link.authorized &&
+          (returning || (createdThisRequest && !completedOk))) {
+        if (isDialog) transport.forget(link);
+        views.delete(view);
+      }
+      releaseGate();
     }
   }
   return { requestTask, forget, dispose: () => lifetime.abort() };

@@ -230,16 +230,16 @@ test('neither a different window nor another owner connection can inherit a moun
   const before = f.posts;
   assert.notEqual(await f.epoch(second), f.login);
   for (const request of [read, watch(f.revision)]) {
-    error(await f.rpc(request, { view }), 'denied');
-    error(await f.rpc(request, { peer: second }), 'denied');
+    error(await f.rpc(request, { view }), 'need-connect');
+    error(await f.rpc(request, { peer: second }), 'need-connect');
     error(await f.rpc(request, { marker: id() }), 'bridge-changed');
   }
   assert.equal(f.posts, before);
   const guest = { ...f.peer, principal: { kind: 'guest' } };
   error(await f.rpc(watch(f.revision), { peer: guest }), 'forbidden');
   assert.notEqual(await f.epoch(), f.login);
-  error(await f.rpc(watch(f.revision)), 'denied');
-  error(await f.rpc(read), 'denied');
+  error(await f.rpc(watch(f.revision)), 'need-connect');
+  error(await f.rpc(read), 'need-connect');
   assert.equal(f.posts, before);
 });
 
@@ -248,7 +248,7 @@ test('QQ revoke and owner rotation invalidate a remembered view even if the old 
   f.qq('撤销对话');
   assert.deepEqual((await f.rpc(watch(f.revision))).value, { state: 'denied' });
   assert.equal(f.workspace.dialogActive(f.id), false);
-  error(await f.rpc(read), 'denied');
+  error(await f.rpc(read), 'need-connect');
   const other = await fixture(t);
   other.principal = 'owner:67890';
   assert.notEqual(await other.snapshot(), other.marker);
@@ -264,12 +264,12 @@ test('an expired grant cannot return by rolling back the clock or retaining its 
   const f = await fixture(t);
   const original = Date.now;
   t.mock.method(Date, 'now', () => f.until);
-  error(await f.rpc(watch(f.revision)), 'denied');
+  error(await f.rpc(watch(f.revision)), 'need-connect');
   assert.equal(f.workspace.dialogActive(f.id), false);
   t.mock.restoreAll();
   assert.equal(Date.now, original);
   error(await f.rpc(read), 'bridge-changed');
-  error(await f.rpc(watch(f.revision), { marker: await f.snapshot() }), 'denied');
+  error(await f.rpc(watch(f.revision), { marker: await f.snapshot() }), 'need-connect');
 });
 
 test('a host reload or a bridge generation change cannot return or publish a late private frame', async t => {
@@ -279,7 +279,7 @@ test('a host reload or a bridge generation change cannot return or publish a lat
   const marker = await f.snapshot();
   assert.notEqual(marker, f.marker);
   error(await f.rpc(watch(f.revision)), 'bridge-changed');
-  error(await f.rpc(read, { marker }), 'denied');
+  error(await f.rpc(read, { marker }), 'need-connect');
   const other = await fixture(t);
   other.qq('接续对话 接续内容').committed();
   const pending = await other.rpc(read, { afterPoll() { other.restart(); } });

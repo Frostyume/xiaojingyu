@@ -108,10 +108,10 @@ test('instances, process locks, key rotation and access changes retire the previ
   }
 });
 
-test('offline, malformed, stale or non-private snapshots contain no session, even with the old key on recovery', async t => {
+test('offline or non-private snapshots contain no session, even with the old key on recovery', async t => {
   const f = fixture(t);
   for (const patch of [{ workspaceApps: false, workspaceTasks: false }, { storage: false },
-    { stateWritable: false }, { instance: '' }, { at: Date.now() - 30001 }, { workspacePublic: 'bad' }]) {
+    { stateWritable: false }, { workspacePublic: 'bad' }]) {
     const original = (await f.snapshot()).value.bridgeSession;
     f.publish(patch);
     const { value } = await f.snapshot();
@@ -124,6 +124,65 @@ test('offline, malformed, stale or non-private snapshots contain no session, eve
   assert.deepEqual((await f.snapshot()).value, { state: 'offline' });
   f.publish();
   assert.notEqual((await f.snapshot()).value.bridgeSession, prior);
+});
+
+test('brief invalid or stale heartbeats keep the session within the grace window, then reset cleanly', async t => {
+  const f = fixture(t);
+  const realNow = Date.now();
+  let clock = realNow;
+  t.mock.method(Date, 'now', () => clock);
+  t.after(() => t.mock.restoreAll());
+
+  // Single invalid read keeps bridgeSession, current reference and an in-flight request alive.
+  f.publish({ at: clock });
+  await f.send(connect);
+  const first = (await f.snapshot()).value.bridgeSession;
+  const pending = f.send(list);
+  f.publish({ at: clock, instance: '' });
+  assert.equal((await f.snapshot()).value.bridgeSession, first);
+  f.publish({ at: clock });
+  assert.equal((await pending).state, 'ready');
+  assert.equal((await f.snapshot()).value.bridgeSession, first);
+
+  // A single stale read also keeps the session while remaining TTL and failure count stay in bounds.
+  f.publish({ at: clock - 30001 });
+  assert.equal((await f.snapshot()).value.bridgeSession, first);
+  f.publish({ at: clock });
+  assert.equal((await f.snapshot()).value.bridgeSession, first);
+
+  // Third consecutive failure exceeds failure budget and drops the session; recovery mints a new id.
+  for (let i = 0; i < 3; i++) {
+    clock += 1000;
+    f.publish({ at: clock, instance: '' });
+    const value = (await f.snapshot()).value;
+    if (i < 2) assert.equal(value.bridgeSession, first);
+    else {
+      assert.equal(Object.hasOwn(value, 'bridgeSession'), false);
+      assert.equal(value.state, 'invalid');
+    }
+  }
+  f.publish({ at: clock });
+  const afterFailures = (await f.snapshot()).value.bridgeSession;
+  assert.notEqual(afterFailures, first);
+
+  // Two failures separated by >=10s exceed the time budget on the second failure.
+  clock += 1000;
+  f.publish({ at: clock, instance: '' });
+  assert.equal((await f.snapshot()).value.bridgeSession, afterFailures);
+  clock += 10_000;
+  f.publish({ at: clock, instance: '' });
+  assert.equal(Object.hasOwn((await f.snapshot()).value, 'bridgeSession'), false);
+  f.publish({ at: clock });
+  const afterWindow = (await f.snapshot()).value.bridgeSession;
+  assert.notEqual(afterWindow, afterFailures);
+
+  // Remaining TTL <= 2s cannot be stretched by the grace cache.
+  clock += 1000;
+  f.publish({ at: clock });
+  assert.equal((await f.snapshot()).value.bridgeSession, afterWindow);
+  clock += 28_000;
+  f.publish({ at: clock, instance: '' });
+  assert.equal(Object.hasOwn((await f.snapshot()).value, 'bridgeSession'), false);
 });
 
 test('a stale screen cannot start its first challenge after restart, even with the same transport key', async t => {
@@ -186,7 +245,7 @@ test('a valid task view works over fresh heartbeats, then rejects a changed inst
   assert.equal((await f.request(list)).error.code, 'denied');
   f.noPost();
   f.publish();
-  assert.equal((await f.request(list)).error.code, 'denied');
+  assert.equal((await f.request(list)).error.code, 'need-connect');
   f.noPost();
   assert.equal((await f.send(connect, ready(), 'b'.repeat(32))).state, 'ready');
 });
@@ -200,7 +259,7 @@ test('a transient permission change detected by snapshot does not re-authorize o
   await f.snapshot();
   assert.equal((await f.request(connect)).error.code, 'denied');
   f.noPost();
-  assert.equal((await f.request(list)).error.code, 'denied');
+  assert.equal((await f.request(list)).error.code, 'need-connect');
   f.noPost();
 });
 
@@ -219,7 +278,7 @@ test('a correctly encrypted late result is discarded on launch change or transie
     const response = await wait;
     assert.equal(response.error.code, 'unavailable');
     assert.doesNotMatch(JSON.stringify(response), /private test content/);
-    assert.equal((await f.request(list, view)).error.code, 'denied');
+    assert.equal((await f.request(list, view)).error.code, 'need-connect');
     f.noPost();
   }
 });
@@ -227,15 +286,15 @@ test('a correctly encrypted late result is discarded on launch change or transie
 test('lost owner privileges, replaced peers and host reload all require a new explicit connection', async t => {
   const f = fixture(t);
   await f.send();
-  assert.equal((await f.request(list, tab, peer())).error.code, 'denied');
+  assert.equal((await f.request(list, tab, peer())).error.code, 'need-connect');
   f.owner.principal.kind = 'agent';
   assert.equal((await f.snapshot()).error.code, 'forbidden');
   f.owner.principal.kind = 'owner';
-  assert.equal((await f.request(list)).error.code, 'denied');
+  assert.equal((await f.request(list)).error.code, 'need-connect');
   f.noPost();
   await f.send();
   f.reload();
-  assert.equal((await f.request(list)).error.code, 'denied');
+  assert.equal((await f.request(list)).error.code, 'need-connect');
   const lost = { ...f.owner, signal: AbortSignal.abort() };
   assert.equal((await f.request(connect, tab, lost)).error.code, 'forbidden');
   f.noPost();
@@ -252,6 +311,6 @@ test('a late mailbox result cannot cross a loss and restoration of peer privileg
   const result = await wait;
   assert.equal(result.error.code, 'unavailable');
   assert.doesNotMatch(JSON.stringify(result), /abc123456789/);
-  assert.equal((await f.request({ op: 'mailRead' })).error.code, 'denied');
+  assert.equal((await f.request({ op: 'mailRead' })).error.code, 'need-connect');
   f.noPost();
 });

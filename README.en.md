@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-2.0.0--alpha.1-5B8DEF?style=flat-square">
-  <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_83_MCP_Tools-115AD1?style=flat-square"></a>
+  <a href="https://frostyume.github.io/xiaojingyu/"><img alt="handbook" src="https://img.shields.io/badge/Handbook-58_Features_%C2%B7_84_MCP_Tools-115AD1?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2024-339933?style=flat-square&logo=nodedotjs&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="dsh" src="https://img.shields.io/badge/DSH-0.3.0--rc.2-1B1F3B?style=flat-square">
@@ -34,13 +34,13 @@
 
 > [!TIP]
 > **Explore every feature → [Interactive Feature Handbook](https://frostyume.github.io/xiaojingyu/)**  
-> Browse all **10 categories / 58 entries** right on the homepage (including the new Standalone `/app` & Desktop Shell entry), press `/` in the top-right header to search **83 MCP tools** and **9 boards / 48 switches**, toggle light/dark & `中文 / EN`, and follow quickstart paths with screenshots.
+> Browse all **10 categories / 58 entries** right on the homepage (including the new Standalone `/app` & Desktop Shell entry), press `/` in the top-right header to search **84 MCP tools** and **9 boards / 48 switches**, toggle light/dark & `中文 / EN`, and follow quickstart paths with screenshots.
 
 ## Surfaces at a Glance
 
 | Surface | What it does | Default safety boundary |
 | --- | --- | --- |
-| **Standalone Web / Desktop Shell**<br>(`npm run standalone` · `apps/desktop-tauri/`) | **Zero DSH / zero QQ required**: open `http://127.0.0.1:3100/app` or run the native Windows desktop shell (system tray + `Alt+Space` hotkey); shares the exact `client.js` UI and connects directly to your OpenAI-compatible, DeepSeek or Ollama provider | Token stays in closure memory & private stdin/stdout pipe — never in URL, `localStorage` or CLI args; CSP locked to `127.0.0.1` |
+| **Standalone Web / Desktop Shell**<br>(`npm run standalone` · `apps/desktop-tauri/`) | **Zero DSH / zero QQ required**: open `http://127.0.0.1:3100/app` or run the native Windows desktop shell (system tray + `Alt+Space` hotkey, auto-falling back to `Ctrl+Alt+Space` if occupied); shares the exact `client.js` UI and connects directly to your OpenAI-compatible, DeepSeek or Ollama provider | Token stays in closure memory & private stdin/stdout pipe — never in URL, `localStorage` or CLI args; CSP locked to `127.0.0.1` |
 | **DSH Desktop Workspace**<br>(`whale-workspace`) | Sidebar hub (**Talk to Me / Today / Tasks / Live Status / 13-view Control Center**) with a 3-step onboarding wizard, proactive daily brief, local document extraction, opt-in EXIF-stripped vision, and zero-GPU lite TTS | Direct local owner pairing; **strict read/write split** (writes render 120s-TTL, single-use confirmation cards); console token stays host-side |
 | **QQ Groups & DMs**<br>(SnowLuma OneBot v11) | Deterministic rules filter chatter before waking the model; tracks cross-session threads, person dossiers and mood/energy; turns owner DM feedback into testable coding-agent proposals | `qq-chat` strips bash/file/sub-agent tools; empty allowlist ignores everyone; every send passes allowlist + secret audit |
 | **Mobile PWA & Optional Core**<br>(`/mobile` · `/api/governance/*`) | 390px 3-tab companion shell (Today Brief / Approvals & Checks / Live Status); optional Feishu adapter, loopback Ollama routing and the **Trust Governance & Sovereignty** panel | `/mobile` bypasses auth for 3 static GET shell files only; `/api/*` requires token; Feishu ships triple-locked off |
@@ -118,7 +118,7 @@ Drive **11 built-in tools** in natural language inside **Talk to Me**:
 npm run standalone
 ```
 
-Starts a self-contained local server (zero DSH, zero QQ) serving the exact same `client.js` workspace at `http://127.0.0.1:3100/app` (unlock with the token from `state/console-token`). For a native Windows window with system tray and `Alt+Space` global toggle, build `apps/desktop-tauri/` locally or via the `desktop-build.yml` workflow ([apps/desktop-tauri/README.md](apps/desktop-tauri/README.md)).
+Starts a self-contained local server (zero DSH, zero QQ) serving the exact same `client.js` workspace at `http://127.0.0.1:3100/app` (unlock with the token from `state/console-token`). For a native Windows window with system tray and `Alt+Space` global toggle (auto-falling back to `Ctrl+Alt+Space` if occupied), build `apps/desktop-tauri/` locally or via the `desktop-build.yml` workflow ([apps/desktop-tauri/README.md](apps/desktop-tauri/README.md)).
 
 ### Option A: Try the Desktop Workspace First (No QQ Needed)
 
@@ -162,7 +162,7 @@ Launches an isolated sandbox DSH Web, `whale-workspace` and simulated owner DM w
 
 | Document | Summary |
 | --- | --- |
-| **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 83 MCP tools & `/` instant search (start here)** |
+| **[Interactive Feature Handbook (GitHub Pages)](https://frostyume.github.io/xiaojingyu/)** | **All 10 categories / 58 features, 84 MCP tools & `/` instant search (start here)** |
 | [CHANGELOG.md](CHANGELOG.md) | Version changelog (`2.0.0-alpha.1` details included) |
 | [docs/README.md](docs/README.md) · [docs/FOLDER_MAP.md](docs/FOLDER_MAP.md) | Full docs index & directory/script map |
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | DSH desktop workspace & owner delegation guide |

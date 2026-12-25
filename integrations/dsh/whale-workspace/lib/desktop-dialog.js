@@ -47,6 +47,23 @@ const keys = {
 };
 const cardText = (value, max) => typeof value === 'string' && value.length >= 1 && value.length <= max &&
   !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(value);
+const dialogCodes = new Set(['busy', 'overlap', 'timeout', 'turn-failed', 'rejected', 'aborted', 'unavailable']);
+const dialogDefaultText = {
+  busy: '当前有一轮对话正在进行，请稍后再试。',
+  overlap: '上一轮对话尚未结束，请稍后再试。',
+  timeout: '模型响应超时，请稍后再试。',
+  'turn-failed': '本轮回复生成失败，请稍后重试。',
+  rejected: '本轮请求未被受理，请稍后重试。',
+  aborted: '本轮对话已中断。',
+  unavailable: '对话服务暂时不可用，请稍后重试。',
+};
+const unsafeDetail = /error|stack|sqlite|enoent|eacces|eperm|private:|owner:|bearer\s|token|secret|password|api[_-]?key|\.js:\d+|\\\\|(?:[a-z]:\\)|\/home\/|\/users\//iu;
+const safeDialogReason = (value, fallback) => {
+  const text = typeof value === 'string' ? value.slice(0, 200) : '';
+  return cardText(text, 200) && !unsafeDetail.test(text) ? text : fallback;
+};
+const safeDialogCode = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/i.test(value) && !/error/i.test(value)
+  ? value : 'unavailable';
 const personalProposalNames = new Set(desktopProposalTools);
 const personalReadNames = new Set(desktopReadTools);
 const proposalCardLimit = 120000;
@@ -345,13 +362,19 @@ function frame(epoch, page, state = page.state, archive = false) {
       const rowCards = archive ? [] : cards.filter(card => card.turn === row.turn).map(card => ({
         id: card.id, kind: card.kind, title: card.title, detail: card.detail, status: card.status,
         expires: card.expires, expiresInMs: Math.max(0, Math.min(300000, card.expires - now)), turn: card.turn,
+        ...(card.status === 'failed' ? { code: safeDialogCode(card.code),
+          reason: safeDialogReason(card.reason, '操作未能完成，请稍后重试。') } : {}),
       }));
       messages.push({ role: 'assistant', text: row.answer, ...(rowCards.length && { cards: rowCards }) });
     }
   }
   const tools = page.rows.at(-1)?.tools;
   return { ok: true, value: { state, messages, turn: page.active?.turn || '', epoch, ...(archive && { completed }),
-    ...(!archive && tools?.length ? { tools: tools.map(({ name, state, source }) => ({ name, state, ...(source && { source }) })) } : {}) } };
+    ...(!archive && tools?.length ? { tools: tools.map(({ name, state, source }) => ({ name, state, ...(source && { source }) })) } : {}),
+    ...(!archive && state === 'error' && page.error && dialogCodes.has(page.error.code) ? {
+      error: { code: page.error.code, text: safeDialogReason(page.error.text, dialogDefaultText[page.error.code]),
+        accepted: page.error.accepted === true },
+    } : {}) } };
 }
 
 // Reads do not allocate pages. When a new send or restore needs a slot,
@@ -390,6 +413,7 @@ function stop(page) {
     endTools(page.rows.at(-1));
     endTools(page.trace);
     page.state = 'stopped';
+    delete page.error;
     active.abort.abort();
   }
 }
@@ -522,9 +546,15 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     try { result = await link.apply(card, signal); } catch { result = null; }
     if (result?.ok === true) {
       card.status = 'done';
+      delete card.code;
+      delete card.reason;
       if (typeof result.detail === 'string' && cardText(result.detail, 200)) card.detail = result.detail;
     } else {
       card.status = 'failed';
+      card.code = safeDialogCode(result?.code);
+      card.reason = safeDialogReason(result?.reason ?? result?.message,
+        card.code === 'timeout' ? '确认请求响应超时，请核对后重试。'
+          : card.code === 'busy' ? '工作空间正忙，请稍后重试。' : '确认未能完成，请核对当前状态后重试。');
     }
     card.decidedAt = Date.now();
     return frame(entry.epoch, page);
@@ -558,6 +588,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     const row = { question: text, answer: '', complete: false,
       attached: imageAttachment !== undefined ? 'image' : attachment !== undefined ? 'text' : '', turn: active.turn };
     page.rows.push(row);
+    delete page.error;
     if (page.rows.length > 20) page.rows.shift();
     try {
       const result = await model.ask({ text, history, attachment, imageAttachment, model: choice, network, signal: active.abort.signal, current,
@@ -600,9 +631,15 @@ export function createDesktopDialog(ctx, bridgeRoot) {
         row.answer = typeof result.message === 'string' && cardText(result.message, 200) ? result.message : '当前无法完成对话，请稍后再试。';
         row.complete = false;
         page.state = result.code === 'vision-unsupported' ? 'ready' : 'error';
+        if (page.state === 'error' && dialogCodes.has(result.code)) {
+          page.error = { code: result.code,
+            text: safeDialogReason(result.dialogText ?? result.message, dialogDefaultText[result.code]),
+            accepted: result.accepted === true };
+        } else delete page.error;
         return;
       }
       row.answer = result.text;
+      delete page.error;
       if (!result.truncated && receipt && page.trace.tools.some(tool =>
         tool.name === 'clock' && tool.returned && tool.state === 'done')) {
         page.trace.clockMatch = clockMatch(receipt, row.answer);
@@ -611,12 +648,17 @@ export function createDesktopDialog(ctx, bridgeRoot) {
       // model inputs and from the indices used to build portable archives.
       row.complete = !row.attached && !result.truncated && !memoryEntryInput(result.text) && !paperRecallIntent(result.text) && !trackIntent(result.text);
       page.state = result.truncated ? 'stopped' : 'ready';
-    } catch {
+    } catch (error) {
       if (!current()) return;
       endTools(row);
       endTools(page.trace);
       dropPendingCards(page);
       row.answer = '';
+      if (error && dialogCodes.has(error.code)) {
+        page.error = { code: error.code,
+          text: safeDialogReason(error.dialogText, dialogDefaultText[error.code]),
+          accepted: error.accepted === true };
+      } else delete page.error;
       page.state = 'error';
     } finally {
       if (page.active === active) page.active = null;
@@ -730,6 +772,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
       page.rows.length = 0;
       page.cards = [];
       delete page.trace;
+      delete page.error;
       return snapshot(page);
     }
     if (op === 'stop') {
@@ -752,6 +795,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     const active = { turn, abort: new AbortController() };
     page.active = active;
     page.state = 'streaming';
+    delete page.error;
     page.trace = { at: Date.now(), path: 'pending', model: 'unknown', calls: 0, tools: [] };
     const current = () => live() && page.active === active && !active.abort.signal.aborted;
     const configured = await model.configured(choice);
@@ -763,6 +807,7 @@ export function createDesktopDialog(ctx, bridgeRoot) {
     if (!configured) {
       page.active = null;
       delete page.trace;
+      delete page.error;
       page.state = 'ready';
       return snapshot(page, 'offline');
     }

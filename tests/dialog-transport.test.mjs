@@ -152,7 +152,7 @@ test('paired dialog: encrypted owner watch detects a QQ update, blocks stale sen
     fs.writeFileSync(path.join(dir, answerFile), JSON.stringify(packet));
     return waiting;
   }
-  assert.equal((await ask(watch)).error.code, 'denied');
+  assert.equal((await ask(watch)).error.code, 'need-connect');
   assert.equal((await ask({ op: 'dialogConnect', dual: true })).error.code, 'denied');
   assert.equal(fs.existsSync(path.join(dir, requestFile)), false);
   const pending = await exchange({ op: 'dialogConnect' });
@@ -171,8 +171,8 @@ test('paired dialog: encrypted owner watch detects a QQ update, blocks stale sen
     { state: 'watch', until: current.until, changed: false });
   const calls = configChecks;
   assert.ok(calls > 0);
-  assert.equal((await ask(probe, 'c'.repeat(32))).error.code, 'denied');
-  assert.equal((await ask(probe, id, { ...peer, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await ask(probe, 'c'.repeat(32))).error.code, 'need-connect');
+  assert.equal((await ask(probe, id, { ...peer, signal: new AbortController().signal })).error.code, 'need-connect');
   assert.equal((await ask({ ...probe, turn: id })).error.code, 'bad-request');
   assert.deepEqual((await exchange(probe)).value, { state: 'watch', until: current.until, changed: false });
   chat.consent('接续对话 请继续上一个话题', Date.now()).committed();
@@ -192,7 +192,7 @@ test('paired dialog: encrypted owner watch detects a QQ update, blocks stale sen
   chat.consent('撤销对话', Date.now());
   const latest = { op: 'dialogWatch', revision: oldClient.revision };
   assert.deepEqual((await exchange(latest)).value, denied);
-  assert.equal((await ask(latest)).error.code, 'denied');
+  assert.equal((await ask(latest)).error.code, 'need-connect');
   assert.equal(fs.existsSync(path.join(dir, requestFile)), false);
 });
 

@@ -18,6 +18,20 @@ export const PROVIDER_CODES = Object.freeze({
   invalidResponse: 'provider-invalid-response',
 });
 
+const DIALOG_FAILURE_CODES = new Set(['busy', 'overlap', 'timeout', 'turn-failed', 'rejected', 'aborted', 'unavailable']);
+function dialogFailureForCode(code, accepted = false) {
+  const mapped = code === PROVIDER_CODES.timeout ? 'timeout'
+    : (code === 'provider-aborted' || code === 'aborted') ? 'aborted'
+    : (code === PROVIDER_CODES.upstreamError || code === PROVIDER_CODES.invalidResponse) ? 'turn-failed'
+    : 'unavailable';
+  const safeAccepted = mapped === 'unavailable' && code !== 'provider-upstream-error' ? false : accepted === true;
+  return { code: mapped, accepted: safeAccepted };
+}
+function attachDialogFailure(result, info) {
+  Object.defineProperty(result, 'dialogFailure', { value: info, enumerable: false, configurable: true });
+  return result;
+}
+
 function isLoopbackHost(hostname) {
   const host = String(hostname || '').toLowerCase();
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
@@ -211,10 +225,11 @@ export function createOpenAICompatProvider(options = {}) {
   }
 
   async function complete(params = {}) {
-    const fail = (code) => ({ ok: false, code, provider: id, local });
-    if (!urlCheck.ok) return fail(urlCheck.code);
+    const fail = (code, accepted = false) =>
+      attachDialogFailure({ ok: false, code, provider: id, local }, dialogFailureForCode(code, accepted));
+    if (!urlCheck.ok) return fail(urlCheck.code, false);
     const key = currentKey();
-    if (!local && !key) return fail(PROVIDER_CODES.missingApiKey);
+    if (!local && !key) return fail(PROVIDER_CODES.missingApiKey, false);
     try {
       const input = params && typeof params === 'object' ? params : {};
       const messages = Array.isArray(input.messages) ? input.messages : [];
@@ -235,12 +250,12 @@ export function createOpenAICompatProvider(options = {}) {
         body: JSON.stringify(payload),
         signal: input.signal,
       });
-      if (!res.ok) return fail(res.code);
-      if (!res.response.ok) return fail(PROVIDER_CODES.upstreamError);
-      if (res.parseFailed || !res.json || typeof res.json !== 'object') return fail(PROVIDER_CODES.invalidResponse);
+      if (!res.ok) return fail(res.code, input.signal?.aborted !== true);
+      if (!res.response.ok) return fail(PROVIDER_CODES.upstreamError, true);
+      if (res.parseFailed || !res.json || typeof res.json !== 'object') return fail(PROVIDER_CODES.invalidResponse, true);
       const choice = Array.isArray(res.json.choices) ? res.json.choices[0] : null;
       const message = choice && typeof choice === 'object' ? choice.message : null;
-      if (!message || typeof message !== 'object' || Array.isArray(message)) return fail(PROVIDER_CODES.invalidResponse);
+      if (!message || typeof message !== 'object' || Array.isArray(message)) return fail(PROVIDER_CODES.invalidResponse, true);
       const text = typeof message.content === 'string' ? message.content : '';
       const toolCalls = Array.isArray(message.tool_calls)
         ? message.tool_calls.map((call) => ({
@@ -267,7 +282,7 @@ export function createOpenAICompatProvider(options = {}) {
         usage: { promptTokens, completionTokens, totalTokens },
       };
     } catch {
-      return fail(PROVIDER_CODES.upstreamError);
+      return fail(PROVIDER_CODES.upstreamError, params?.signal?.aborted !== true);
     }
   }
 
@@ -306,7 +321,8 @@ export function createDshProviderAdapter({ id = 'dsh', defaultModel = 'deepseek-
 
   async function complete(params = {}) {
     if (typeof invoke !== 'function') {
-      return { ok: false, code: PROVIDER_CODES.invalidConfig, provider: providerId, local: false };
+      return attachDialogFailure({ ok: false, code: PROVIDER_CODES.invalidConfig, provider: providerId, local: false },
+        { code: 'unavailable', accepted: false });
     }
     const input = params && typeof params === 'object' ? params : {};
     try {
@@ -335,9 +351,14 @@ export function createDshProviderAdapter({ id = 'dsh', defaultModel = 'deepseek-
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         };
       }
-      return { ok: false, code: PROVIDER_CODES.invalidResponse, provider: providerId, local: false };
-    } catch {
-      return { ok: false, code: PROVIDER_CODES.upstreamError, provider: providerId, local: false };
+      return attachDialogFailure({ ok: false, code: PROVIDER_CODES.invalidResponse, provider: providerId, local: false },
+        { code: 'turn-failed', accepted: true });
+    } catch (error) {
+      const rawCode = typeof error?.code === 'string' ? error.code : '';
+      const info = DIALOG_FAILURE_CODES.has(rawCode)
+        ? { code: rawCode, accepted: error?.accepted === true }
+        : { code: 'unavailable', accepted: error?.accepted === true };
+      return attachDialogFailure({ ok: false, code: PROVIDER_CODES.upstreamError, provider: providerId, local: false }, info);
     }
   }
 
@@ -394,6 +415,7 @@ export function createProviderRouter({ providers = [], routing = null, dsh = {} 
     const routes = resolveModelRoutes({ tier, routing, dsh, groupProfile, privacy, localProviders });
     const attempted = [];
     const request = { messages, tools, temperature, maxTokens, signal };
+    let lastDialogFailure = { code: 'unavailable', accepted: false };
     if (privacy === 'local-only') {
       // 硬隔离二次核验：只调用 local === true 的 Provider；全部失败或无候选也绝不回退云端。
       for (const route of routes) {
@@ -403,14 +425,16 @@ export function createProviderRouter({ providers = [], routing = null, dsh = {} 
         const ok = result.ok === true;
         const code = ok ? '' : String(result.code || PROVIDER_CODES.upstreamError);
         attempted.push({ provider: route.provider, model: route.model, local: true, ok, code });
+        lastDialogFailure = result?.dialogFailure || dialogFailureForCode(code, code === PROVIDER_CODES.timeout);
         if (ok) return { ...result, attempted };
       }
-      return { ok: false, code: PROVIDER_CODES.localProviderUnavailable, attempted };
+      return attachDialogFailure({ ok: false, code: PROVIDER_CODES.localProviderUnavailable, attempted }, lastDialogFailure);
     }
     for (const route of routes) {
       const provider = map.get(route.provider);
       if (!provider) {
         attempted.push({ provider: route.provider, model: route.model, local: false, ok: false, code: PROVIDER_CODES.invalidConfig });
+        lastDialogFailure = { code: 'unavailable', accepted: false };
         continue;
       }
       const isLocal = provider.local === true;
@@ -418,9 +442,10 @@ export function createProviderRouter({ providers = [], routing = null, dsh = {} 
       const ok = result.ok === true;
       const code = ok ? '' : String(result.code || PROVIDER_CODES.upstreamError);
       attempted.push({ provider: route.provider, model: route.model, local: isLocal, ok, code });
+      lastDialogFailure = result?.dialogFailure || dialogFailureForCode(code, code === PROVIDER_CODES.timeout);
       if (ok) return { ...result, attempted };
     }
-    return { ok: false, code: PROVIDER_CODES.allProvidersFailed, attempted };
+    return attachDialogFailure({ ok: false, code: PROVIDER_CODES.allProvidersFailed, attempted }, lastDialogFailure);
   }
 
   return Object.freeze({ list, complete });

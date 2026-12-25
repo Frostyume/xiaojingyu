@@ -25,6 +25,7 @@
 // 行数超过上限时按内存态重写（自动去重 + 丢弃被覆盖的旧采样）。
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   DEFAULT_PRICE_TABLE,
   ZERO_BUCKETS,
@@ -897,13 +898,18 @@ export function createTokenLedger({
     return ids;
   }
 
+  /** summary 与 conversation 共用的桶键：未归属会话用短哈希，避免 sid 前缀撞名。 */
+  function bucketKeyOf(sid) {
+    const key = keyOf(sid) ?? (baselines.get(sid)?.key) ?? null;
+    return key ?? `未归属:${crypto.createHash('sha1').update(String(sid)).digest('hex').slice(0, 8)}`;
+  }
+
   /** 汇总：全局 + 每个会话。 */
   function summary({ limit = 200 } = {}) {
     const index = buildIndex();
     const byKey = new Map();
     for (const sid of allSessionIds()) {
-      const key = keyOf(sid) ?? (baselines.get(sid)?.key) ?? null;
-      const bucketKey = key ?? `未归属:${sid.slice(0, 8)}`;
+      const bucketKey = bucketKeyOf(sid);
       if (!byKey.has(bucketKey)) byKey.set(bucketKey, []);
       byKey.get(bucketKey).push(sid);
     }
@@ -941,7 +947,7 @@ export function createTokenLedger({
       priceVersion: priceTable.version,
       currency: priceTable.currency,
       symbol: priceTable.symbol,
-      nowTier: ratesAt(undefined, now(), priceTable),
+      nowTier: ratesAt(priceTable.fallbackModel, now(), priceTable),
       priceTable: {
         version: priceTable.version,
         currency: priceTable.currency,
@@ -970,7 +976,7 @@ export function createTokenLedger({
     if (typeof key !== 'string' || !key) return null;
     const sids = [];
     for (const sid of allSessionIds()) {
-      if (keyOf(sid) === key) sids.push(sid);
+      if (bucketKeyOf(sid) === key) sids.push(sid);
     }
     if (!sids.length) return null;
     const index = buildIndex();

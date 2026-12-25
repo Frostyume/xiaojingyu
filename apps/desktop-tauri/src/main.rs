@@ -11,10 +11,55 @@ struct AppState {
     bridge: Arc<BridgeHandle>,
 }
 
-/// 一次性把启动令牌交给 /app/host-bridge.js（仅主窗口有 ACL）。
+/// 把当前有效启动令牌交给 /app/host-bridge.js（仅本机回环主窗口可读，刷新后可重复获取）。
 #[tauri::command]
-fn take_launch_token(state: State<'_, AppState>) -> Option<String> {
+fn take_launch_token(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Option<String> {
+    if window.label() != "main" {
+        return None;
+    }
+    let Ok(url) = window.url() else {
+        return None;
+    };
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.port() != Some(state.bridge.port())
+    {
+        return None;
+    }
     state.bridge.take_token()
+}
+
+#[cfg(windows)]
+fn show_fatal_dialog(title: &str, body: &str) {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    let wide = |s: &str| -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide(body).as_ptr(),
+            wide(title).as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_fatal_dialog(title: &str, body: &str) {
+    eprintln!("{title}\n{body}");
 }
 
 fn validate_snowluma_url(raw: &str) -> Result<tauri::Url, String> {
@@ -128,7 +173,17 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![take_launch_token, open_snowluma_webui])
         .setup(|app| {
-            let bridge = BridgeHandle::launch()?;
+            let bridge = match BridgeHandle::launch() {
+                Ok(handle) => handle,
+                Err(msg) => {
+                    let body = format!(
+                        "{msg}\n\n建议排查：\n1. 确认没有其它小鲸鱼实例正在运行，稍后重试。\n2. 查看配置目录下 state/bridge.log 与 state/bridge-last-error.json 了解详细原因。\n3. 若此前异常关机或刚升级系统，可直接重试，旧锁会自动清理。"
+                    );
+                    eprintln!("[xiaojingyu] 启动失败：{body}");
+                    show_fatal_dialog("小鲸鱼启动失败", &body);
+                    std::process::exit(1);
+                }
+            };
             eprintln!(
                 "[xiaojingyu] 独立工作台已就绪 127.0.0.1:{}（reused={}）",
                 bridge.port(),

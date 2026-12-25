@@ -46,8 +46,12 @@ fs.mkdirSync(logDir, { recursive: true });
 const logFile = path.join(logDir, 'breeze-tunnel.log');
 const pidFile = path.join(logDir, 'breeze-tunnel.pid');
 const lockFile = path.join(logDir, 'breeze-tunnel.lock');
+const LOG_ROTATE_BYTES = 1024 * 1024;
 const fileLog = (msg) => {
   try {
+    try {
+      if (fs.statSync(logFile).size > LOG_ROTATE_BYTES) fs.renameSync(logFile, `${logFile}.1`);
+    } catch {}
     fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}\n`);
   } catch {}
 };

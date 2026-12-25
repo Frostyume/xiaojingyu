@@ -74,7 +74,7 @@ import { normalizeNovelSource, readChapter } from '../services/social/outer-worl
 import { evaluateUrl, redactUrlForAudit } from '../services/social/outer-world/policy.js';
 import { createRateLimiter } from '../services/social/outer-world/ratelimit.js';
 import { probeSubtitleTool, fetchSubtitleTrack } from '../services/social/outer-world/media/subtitle.js';
-import { attachSupervisor, queueFeedback, claimInstance, requestRestart, supervisorView, runtimeBuild, receiveStatus } from '../runtime/kernel/supervisor.js';
+import { attachSupervisor, queueFeedback, claimInstance, requestRestart, supervisorView, runtimeBuild, receiveStatus, systemBootAt } from '../runtime/kernel/supervisor.js';
 import { openDatabase, pruneDatabase, dailyBackup, snapshotFileStamp } from '../runtime/kernel/db.js';
 import { ReplyCheckpoints, DirectReplyLog, Outbox, deadEntry } from '../runtime/kernel/outbox.js';
 import { JobQueue } from '../runtime/kernel/jobs.js';
@@ -149,11 +149,11 @@ import { requestWake } from '../runtime/orchestration/orchestrator-wake.js';
 import { wakeControllerViaCli, wakeStatus, reconcileInterruptedWake } from '../runtime/control/controller-cli.js';
 import { reconcileTaskSessions, defaultDbFile } from '../runtime/orchestration/qoder-sessions.js';
 import { DEFAULT_QUIET_HOURS, normalizeQuietHours, isQuietNow, quietEndAt } from '../services/persona/quiet-hours.js';
-import { loadImageStore, saveImageStore, assertImageIndexCurrent, findImage, searchImages, formatImageList, addImageBuffer, imageFilePath, buildImageContext, buildImageStrategyHint } from '../services/media/image-lib.js';
+import { loadImageStore, saveImageStore, assertImageIndexCurrent, findImage, searchImages, countImages, formatImageList, addImageBuffer, imageFilePath, buildImageContext, buildImageStrategyHint } from '../services/media/image-lib.js';
 import { fetchEsportsFeed, buildEsportsFeedBlock, buildEsportsFeedFromSearch, isS16Content } from '../services/social/esports-feed.js';
 import { parseScheduleMatches, parseOfficialSchedule, mergeScheduleMatches, buildScheduleLines, nextScheduleMatch, shouldSkipResultBroadcast, shanghaiDateKey, shanghaiHourMinute, addDaysKey, STAGE_SCHEDULE, OFFICIAL_SCHEDULE_URL } from '../services/social/esports-schedule.js';
 import { decideBroadcast, reviewBroadcastAudit, pruneBroadcastJournal, resultMatchKey, createSkipAuditThrottle } from '../services/social/broadcast-limits.js';
-import { webSearch } from '../services/social/web-search.js';
+import { webSearch, getSearchHealth } from '../services/social/web-search.js';
 import { isQVersionWhaleSticker } from '../services/media/vision.js';
 import { ANIME_STICKER_DIR, PIXEL_STICKER_DIR, STICKER_STYLES, loadReplyStickers, normalizeStickerStyle, pickReplySticker, replyStickerCount, replyStickerMoods, replyStickerScenes, stickerTurnGate, STICKER_TURN_WINDOW_MS, normalizeRecentPixelBases, mergeRecentPixelBases } from '../services/media/pixel-stickers.js';
 import { ANIME_SCENE_STICKER_DIR, SCENE_STICKER_DIR, inferSceneFromText, loadSceneStickers, pickSceneSticker, sceneStickerCount, sceneStickerScenes } from '../services/media/scene-stickers.js';
@@ -1941,9 +1941,33 @@ let activeActionLedger = null;
 let jobQueue = null; // The exit handlers must also see results awaiting durable storage.
 function acquireLock() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  ownsInstanceLock = claimInstance(LOCK_FILE, process.pid, pid => process.kill(pid, 0));
+  let rejectDetail = null;
+  ownsInstanceLock = claimInstance(LOCK_FILE, process.pid, pid => process.kill(pid, 0), {
+    verifyProcess: true,
+    startedAt: Date.now() - (typeof process.uptime === 'function' ? process.uptime() : 0) * 1000,
+    entry: typeof process.argv?.[1] === 'string' ? path.basename(process.argv[1]) : '',
+    onReject: info => { rejectDetail = info; },
+  });
   if (!ownsInstanceLock) {
-    console.error('[bridge] 已有实例或无法证明旧锁失效，已停止启动。');
+    let lockPid = rejectDetail?.lockPid ?? null;
+    let lockMtime = null;
+    try {
+      const stat = fs.lstatSync(LOCK_FILE);
+      lockMtime = Math.round(stat.mtimeMs);
+      const raw = fs.readFileSync(LOCK_FILE, 'utf8').trim();
+      if (/^[1-9]\d*$/.test(raw)) lockPid = Number(raw);
+    } catch {}
+    const bootAt = typeof systemBootAt === 'function' ? systemBootAt() : 0;
+    const reason = rejectDetail?.reason || 'lock-held';
+    const message = reason === 'owner-alive'
+      ? `已有桥接实例在运行（PID ${lockPid ?? '未知'}），本次启动已安全退出。`
+      : `已有实例或无法证明旧锁失效（${reason}${lockPid ? `，锁 PID ${lockPid}` : ''}），已停止启动。`;
+    try {
+      atomicWriteJson(path.join(STATE_DIR, 'bridge-last-error.json'), {
+        code: 'bridge-lock-held', message, lockPid, lockMtime, bootAt, reason, at: Date.now(), pid: process.pid,
+      });
+    } catch {}
+    console.error('[bridge] ' + message);
     process.exit(2);
   }
 }
@@ -1951,7 +1975,10 @@ function acquireLock() {
 function releaseLock() {
   if (!ownsInstanceLock) return;
   try {
-    if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK_FILE);
+    if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === String(process.pid)) {
+      fs.unlinkSync(LOCK_FILE);
+      try { fs.unlinkSync(LOCK_FILE + '.owner'); } catch {}
+    }
     ownsInstanceLock = false;
   } catch {}
 }
@@ -4628,6 +4655,28 @@ async function main() {
     setInterval(() => void processDueReminders(), 30000).unref?.();
   }
 
+  // 轻量语音只读探测：懒创建一次，status() 纯同步不拉进程，供状态接口展示 lite-sapi 可用性。
+  let liteTtsProbe = null;
+  function liteTtsStatus() {
+    try {
+      if (!liteTtsProbe) {
+        liteTtsProbe = createLiteTts(
+          { engine: String(process.env.WHALE_TTS_LITE_ENGINE || '').trim() || TTS_LITE_DEFAULTS.engine },
+          { onnxBin: String(process.env.WHALE_TTS_ONNX_BIN || '').trim() }
+        );
+      }
+      return liteTtsProbe.status();
+    } catch { return null; }
+  }
+
+  function liveTtsSnapshot() {
+    return { ok: liveTtsOnline === true, provider: liveTtsProvider, checkedAt: liveTtsCheckedAt, lite: liteTtsStatus() };
+  }
+
+  function searchHealthSnapshot() {
+    try { return getSearchHealth(); } catch { return null; }
+  }
+
   async function refreshLiveTts() {
     const breeze = cfg.tts?.breeze;
     const breezeBase = String(breeze?.baseUrl || '').replace(/\/+$/, '');
@@ -4674,14 +4723,31 @@ async function main() {
     tunnelFailStreak += 1;
     // 慢链路上单次探测超时很常见；连续两次失败才判定掉线，避免反复重建与刷屏。
     if (tunnelFailStreak < 2) return;
-    if (Date.now() - lastTunnelSpawnAt < 5 * 60 * 1000) return;
+    // 连续失败退避：5m → 15m → 30m → 1h 封顶，隧道长期离线时不再反复拉重建进程。
+    const backoffMs = [5, 15, 30, 60][Math.min(tunnelFailStreak - 2, 3)] * 60 * 1000;
+    if (Date.now() - lastTunnelSpawnAt < backoffMs) return;
     lastTunnelSpawnAt = Date.now();
     try {
       const child = spawn(process.execPath, [path.join(ROOT, 'tools', 'ensure-breeze-tunnel.mjs')], {
         cwd: ROOT,
         detached: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
+      });
+      let tail = '';
+      const capture = (stream) => {
+        if (!stream || typeof stream.on !== 'function') return;
+        try { stream.setEncoding?.('utf8'); } catch {}
+        stream.on('data', (chunk) => {
+          tail = (tail + String(chunk ?? '')).split(/\r?\n/).slice(-4).join('\n').slice(-500);
+        });
+        try { stream.unref?.(); } catch {}
+      };
+      capture(child.stdout);
+      capture(child.stderr);
+      child.on?.('exit', (code, signal) => {
+        const summary = tail.trim();
+        log(`[tts] 隧道重建进程退出：code=${code ?? 'null'} signal=${signal || '无'}${summary ? ` 尾部=${summary}` : ''}`);
       });
       child.unref();
       log('[tts] Breeze 隧道离线，已触发自动重建');
@@ -4897,7 +4963,8 @@ async function main() {
         maxResults: Number(searchCfg.maxResults) || 8,
         maxUses: Number(searchCfg.maxUses) || 5,
         maxTokens: Number(searchCfg.maxTokens) || 4096,
-        timeoutMs: Number(searchCfg.timeoutMs) || 35000
+        timeoutMs: Number(searchCfg.timeoutMs) || 35000,
+        health: searchHealthSnapshot()
       },
       esports: {
         enabled: esportsFeedGateOpen(),
@@ -4987,9 +5054,11 @@ async function main() {
       ownerFeatures: ownerFeaturesSnapshot(),
       qzone: {
         enabled: cfg.simulation?.innerLife?.qzone?.enabled !== false,
+        featureOn: featureEnabled(cfg, 'qzone'),
         paused: inner?.qzone?.paused === true,
         today: Number(inner?.counts?.qzone) || 0,
-        nextAt: Number(inner?.next?.qzone) || 0,
+        // 总开关关闭时不发过期 nextAt：面板不该显示一个永远不会到来的排期。
+        nextAt: featureEnabled(cfg, 'qzone') ? (Number(inner?.next?.qzone) || 0) : 0,
         requireApproval: cfg.simulation?.innerLife?.qzone?.requireApproval !== false,
         visibility: qzoneReview?.visibility ?? (Number(cfg.simulation?.innerLife?.qzone?.visibility ?? 4) || 1),
         maxPerDay: Number(cfg.simulation?.innerLife?.qzone?.maxPerDay) || 2,
@@ -5096,6 +5165,7 @@ async function main() {
     };
     const statusFor = (id) => {
       if (id === 'qzone') {
+        if (!featureEnabled(cfg, 'qzone')) return { line: '总开关已关闭：空间不会发说说、也不会检查评论', tone: 'muted' };
         if (qz.paused) return { line: '已暂停：回主人私聊「开说说」恢复', tone: 'warn', attention: true };
         if (qz.pendingDraft?.deliveryPending) return { line: '空间发布待核对，请检查目标和发件队列', tone: 'warn', attention: true };
         if (qz.pendingDraft) return { line: `有 1 条草稿等你审核${qz.pendingDraft.expiresAt ? `（${fmt(qz.pendingDraft.expiresAt)} 前有效）` : ''}`, tone: 'warn', attention: true };
@@ -5285,6 +5355,19 @@ async function main() {
           ? { line: `已拉黑 ${count} 人；完整名单只在主人私聊发`, tone: 'ok' }
           : { line: '黑名单是空的；说「别理某某」或「拉黑 QQ号」即可拉黑', tone: 'muted' };
       }
+      if (id === 'outerWorld') {
+        const circuit = outerWorldStore.circuit.get();
+        if (outerWorldStore.circuit.isOpen()) {
+          return {
+            line: `熔断已打开：连续失败 ${circuit.fails} 次，出门暂停${circuit.lastError ? `（${String(circuit.lastError).slice(0, 60)}）` : ''}`,
+            tone: 'warn',
+            attention: true,
+            circuit
+          };
+        }
+        if (circuit.fails > 0) return { line: `最近失败 ${circuit.fails} 次，会自动重试`, tone: 'warn', circuit };
+        return { line: '阅读与出门按计划进行', tone: 'ok', circuit };
+      }
       if (id === 'consoleLanAccess') {
         return cfg.consoleLanAccess === true
           ? { line: '配置已开启：重启桥接后局域网可访问，数据接口强制令牌', tone: 'warn' }
@@ -5314,6 +5397,7 @@ async function main() {
         state,
         statusLine: status.line,
         statusTone: status.tone,
+        ...(status.circuit ? { circuit: status.circuit } : {}),
         attention: status.attention === true || (enabled && dependencies.some((item) => !item.ok)),
         dependencies,
         advanced: advancedFieldsFor(card, cfg),
@@ -5489,7 +5573,7 @@ async function main() {
           accountOnline: snow?.accountOnline,
           lastPacketAgoMs: snow?.lastPacketAgoMs ?? null
         },
-        tts: { ok: liveTtsOnline === true, checkedAt: liveTtsCheckedAt, provider: liveTtsProvider }
+        tts: liveTtsSnapshot()
       },
       // 控制台访问范围（只读状态，供实时页/移动端展示；不含令牌与网卡地址）。
       console: {
@@ -5568,6 +5652,7 @@ async function main() {
 
   let stickerRevision = 0;
   let stickerSaveFailed = false;
+  let stickerInflight = null;
   function saveStickerStoreSafe(next = stickerEntries) {
     if (!stickerStoreWritable) return false;
     try {
@@ -5581,27 +5666,11 @@ async function main() {
     }
   }
 
-  // 从 SnowLuma OneBot 拉取 QQ 账号收藏表情（fetch_custom_face_detail），并合并进本地库。
-  // force=true 时忽略 TTL 强制刷新；失败时返回 null（调用方决定是否使用缓存）。
-  async function syncStickerLibrary(force = false) {
-    if (cfg.simulation?.sticker?.enabled === false) return null;
-    // 启动预热发生在 WS 打开之前；此时 bot.request 必然报 “closed before opening”。
-    // 这不是同步失败，先直接用本地缓存，等连接建立后调用方会再同步。
-    if (!snowlumaHealth.connected) {
-      return stickerEntries.length
-        ? { entries: stickerEntries, syncedAt: stickerSyncedAt, fromCache: true }
-        : null;
-    }
-    const rawTtl = Number(cfg.simulation?.sticker?.syncTtlMs);
-    const ttl = Number.isFinite(rawTtl) ? Math.max(0, rawTtl) : 60000;
-    const now = Date.now();
-    if (!force && stickerSyncedAt && now - stickerSyncedAt < ttl) {
-      return { entries: stickerEntries, syncedAt: stickerSyncedAt, fromCache: true };
-    }
+  async function runStickerLibrarySync() {
     try {
       const count = Math.min(500, Math.max(1, Number(cfg.simulation?.sticker?.maxListCount) || 100));
       const revision = stickerRevision;
-      const response = await bot.request('fetch_custom_face_detail', { count });
+      const response = await withTimeout(bot.request('fetch_custom_face_detail', { count }), 8000, 'fetch_custom_face_detail');
       if (!response || response.status !== 'ok' || response.retcode !== 0) {
         throw new Error(`fetch_custom_face_detail 失败: ${response?.wording || response?.retcode || 'unknown'}`);
       }
@@ -5626,6 +5695,35 @@ async function main() {
     }
   }
 
+  // 从 SnowLuma OneBot 拉取 QQ 账号收藏表情（fetch_custom_face_detail），并合并进本地库。
+  // force=true 时忽略 TTL 强制刷新；失败时返回 null（调用方决定是否使用缓存）。
+  // cacheFirst=true（GET /api/stickers）有本地缓存立即返回，不强等远端同步。
+  async function syncStickerLibrary(force = false, { cacheFirst = false } = {}) {
+    if (cfg.simulation?.sticker?.enabled === false) return null;
+    if (cacheFirst && !force && stickerEntries.length > 0) {
+      return { entries: stickerEntries, syncedAt: stickerSyncedAt, fromCache: true };
+    }
+    // 启动预热发生在 WS 打开之前；此时 bot.request 必然报 “closed before opening”。
+    // 这不是同步失败，先直接用本地缓存，等连接建立后调用方会再同步。
+    if (!snowlumaHealth.connected) {
+      return stickerEntries.length
+        ? { entries: stickerEntries, syncedAt: stickerSyncedAt, fromCache: true }
+        : null;
+    }
+    const rawTtl = Number(cfg.simulation?.sticker?.syncTtlMs);
+    const ttl = Number.isFinite(rawTtl) ? Math.max(0, rawTtl) : 60000;
+    const now = Date.now();
+    if (!force && stickerSyncedAt && now - stickerSyncedAt < ttl) {
+      return { entries: stickerEntries, syncedAt: stickerSyncedAt, fromCache: true };
+    }
+    if (stickerInflight) return stickerInflight;
+    const run = runStickerLibrarySync().finally(() => {
+      if (stickerInflight === run) stickerInflight = null;
+    });
+    stickerInflight = run;
+    return run;
+  }
+
   // 返回给 AI 的表情列表（带本地认知）。
   async function listStickersForAgent(query = '', count = 48, force = false) {
     const synced = await syncStickerLibrary(force);
@@ -5635,6 +5733,8 @@ async function main() {
 
   // 取单个表情的图片字节（多模态用）。
   async function getStickerImageData(stickerId) {
+    const local = findSticker(stickerEntries, stickerId);
+    if (local) return local;
     const synced = await syncStickerLibrary(false);
     const entry = findSticker(synced?.entries ?? stickerEntries, stickerId);
     if (!entry) {
@@ -7406,9 +7506,10 @@ async function main() {
 
   async function applyStandaloneDshSelection(sessionId, model, reasoningEffort) {
     if (!dshReady) throw new Error('independent-chat-unavailable');
-    const provider = String(cfg.dsh?.provider || 'deepseek-account').trim() || 'deepseek-account';
-    const selectedModel = String(model || cfg.dsh?.model || 'deepseek-flash').trim() || 'deepseek-flash';
-    const selectedEffort = String(reasoningEffort || cfg.dsh?.reasoningEffort || '').trim();
+    const standaloneSel = cfg.standaloneModel?.source === 'dsh' ? cfg.standaloneModel : null;
+    const provider = String(standaloneSel?.provider || cfg.dsh?.provider || 'deepseek-account').trim() || 'deepseek-account';
+    const selectedModel = String(model || standaloneSel?.model || cfg.dsh?.model || 'deepseek-flash').trim() || 'deepseek-flash';
+    const selectedEffort = String(reasoningEffort || standaloneSel?.reasoningEffort || cfg.dsh?.reasoningEffort || '').trim();
     const key = [modelSelectionEpoch, provider, selectedModel, selectedEffort, reasoningEffortUnsupported ? 1 : 0].join('|');
     if (standaloneDesktopModelKey === key) return;
     const params = { sessionId, provider, model: selectedModel };
@@ -7429,12 +7530,33 @@ async function main() {
     standaloneDesktopModelKey = key;
   }
 
+  const standaloneDialogText = Object.freeze({
+    busy: '当前有一轮对话正在进行，请稍后再试。',
+    overlap: '上一轮回复尚未结束，请稍后再试。',
+    timeout: '模型响应超时，请稍后再试。',
+    'turn-failed': '本轮对话生成失败，请稍后重试。',
+    rejected: '本轮请求未被模型服务受理，请稍后重试。',
+    aborted: '本轮对话已中断。',
+    unavailable: '对话服务暂时不可用，请稍后再试。',
+  });
+
+  function standaloneDialogError(code, accepted) {
+    const safeCode = Object.hasOwn(standaloneDialogText, code) ? code : 'unavailable';
+    const error = new Error('independent-chat-' + safeCode);
+    error.code = safeCode;
+    error.dialogText = standaloneDialogText[safeCode];
+    error.accepted = accepted === true;
+    return error;
+  }
+
   async function invokeDshStandaloneTurn({ messages, model, reasoningEffort, signal } = {}) {
     let sessionId = null;
     let onAbort = null;
     let claimed = false;
+    let acceptedPrompt = false;
     try {
-      if (!dshReady || !inboundModeReady || signal?.aborted) throw new Error('independent-chat-unavailable');
+      if (signal?.aborted) throw standaloneDialogError('aborted', false);
+      if (!dshReady || !inboundModeReady) throw new Error('independent-chat-unavailable');
       if (standaloneTurnInFlight) throw new Error('independent-chat-busy');
       standaloneTurnInFlight = true;
       claimed = true;
@@ -7455,6 +7577,7 @@ async function main() {
           },
           accept() {
             waiter.accepted = true;
+            acceptedPrompt = true;
             if (waiter.done) resolve(waiter.output);
           }
         };
@@ -7486,9 +7609,24 @@ async function main() {
         throw new Error('independent-chat-failed');
       }
       return output;
-    } catch {
+    } catch (error) {
       if (sessionId && sessionId === standaloneDesktopSessionId) invalidateStandaloneDesktopSession();
-      throw new Error('independent-chat-unavailable');
+      if (Object.hasOwn(standaloneDialogText, error?.code)) {
+        throw standaloneDialogError(error.code, error.accepted === true);
+      }
+      const message = String(error?.message ?? '');
+      if (error?.code === 'ETIMEDOUT') throw standaloneDialogError('timeout', acceptedPrompt);
+      if (message === 'independent-chat-aborted') throw standaloneDialogError('aborted', acceptedPrompt);
+      if (message === 'independent-chat-busy') throw standaloneDialogError('busy', acceptedPrompt);
+      if (message === 'independent-chat-turn-overlap') throw standaloneDialogError('overlap', acceptedPrompt);
+      if (message === 'independent-chat-empty' || message === 'independent-chat-rejected') {
+        throw standaloneDialogError('rejected', acceptedPrompt);
+      }
+      if (message === 'independent-chat-turn-failed') {
+        throw standaloneDialogError('turn-failed', true);
+      }
+      if (message === 'independent-chat-failed') throw standaloneDialogError('turn-failed', acceptedPrompt);
+      throw standaloneDialogError('unavailable', acceptedPrompt);
     } finally {
       if (claimed) standaloneTurnInFlight = false;
       if (signal && onAbort) signal.removeEventListener?.('abort', onAbort);
@@ -9620,13 +9758,7 @@ async function main() {
             return { source: 'fallback', groups: [] };
           }
         },
-        onSelectDshModel: ({ provider, model, reasoningEffort } = {}) => {
-          cfg.dsh = {
-            ...(cfg.dsh || {}),
-            provider: String(provider || cfg.dsh?.provider || 'deepseek-account'),
-            model: String(model || cfg.dsh?.model || 'deepseek-flash'),
-            ...(reasoningEffort ? { reasoningEffort: String(reasoningEffort) } : {}),
-          };
+        onSelectDshModel: () => {
           reasoningEffortUnsupported = false;
           modelSelectionEpoch += 1;
         },
@@ -9658,6 +9790,9 @@ async function main() {
         },
         resetStandaloneRouter: () => standaloneApp?.resetRouter?.(),
         getProviderList: () => standaloneApp?.activeRouter?.()?.list?.() ?? [],
+        log: (msg) => log(String(msg ?? '')),
+        getTtsStatus: () => liveTtsSnapshot(),
+        getSearchStatus: () => searchHealthSnapshot(),
       })
       : async () => false;
     const blockIfEmergencyStop = (pathname, sendJson) => {
@@ -9905,13 +10040,17 @@ async function main() {
             allowGroups: cfg.allow?.groups ?? [],
             allowPrivate: cfg.allow?.private ?? [],
             simulationPaused: simulation.paused,
-            consoleAuthEnabled: cfg.consoleAuth?.enabled !== false,
+            consoleAuthEnabled: authRequired,
+            consoleAuthConfigured: cfg.consoleAuth?.enabled !== false,
+            consoleLanAccess,
             // 上游健康只给操作者看：它包含网关诊断信息（good/hint），
             // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
             replyCheckpointConflicts: replyCheckpoints.conflictCount,
             ...privateTurnStatus(),
             supervisor: heartbeat && { ...heartbeat, ...supervisorStatus(snowluma) },
             snowluma,
+            tts: liveTtsSnapshot(),
+            search: searchHealthSnapshot(),
             activity: readActivityTail(100)
           });
           return;
@@ -10768,7 +10907,7 @@ async function main() {
         if (req.method === 'GET' && url.pathname === '/api/presets') {
           let presets = [];
           try {
-            const { presets: list } = unwrap(await api.agentPresets.list({}), 'agentPreset.list');
+            const { presets: list } = unwrap(await withTimeout(api.agentPresets.list({}), 2000, 'agentPreset.list'), 'agentPreset.list');
             presets = list.filter(p => p?.id && !p.broken).map((p) => ({ id: p.id, trust: p.trust ?? 'system' }));
           } catch {}
           sendJson({ presets });
@@ -14855,12 +14994,19 @@ async function main() {
         }
         if (req.method === 'GET' && url.pathname === '/api/library/images') {
           const query = String(url.searchParams.get('query') ?? '').trim();
-          const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-          const list = searchImages(imageEntries, query, { limit });
+          const rawLimit = Number(url.searchParams.get('limit'));
+          const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 100;
+          const rawOffset = Number(url.searchParams.get('offset'));
+          const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
+          const list = searchImages(imageEntries, query, { limit, offset });
+          const total = countImages(imageEntries, query);
           sendJson({
             ok: true,
-            total: imageEntries.length,
+            total,
             count: list.length,
+            offset,
+            limit,
+            hasMore: offset + list.length < total,
             entries: list.map((e) => ({
               id: e.id,
               name: e.name,
@@ -15226,9 +15372,9 @@ async function main() {
           const query = String(url.searchParams.get('query') ?? '').trim();
           const maxCount = Math.max(1, Number(cfg.simulation?.sticker?.maxListCount) || 100);
           const count = Math.min(500, Math.max(1, Math.min(Number(url.searchParams.get('count')) || 48, maxCount)));
-          // GET 不再触发强制同步（写副作用不能挂在读接口上）：请用 POST /api/stickers/sync。
+          // GET 有本地缓存立即返回，不挂写副作用也不强等远端同步：请用 POST /api/stickers/sync。
           try {
-            const synced = await syncStickerLibrary(false);
+            const synced = await syncStickerLibrary(false, { cacheFirst: true });
             const list = formatStickerList(synced?.entries ?? stickerEntries, query, count);
             sendJson({ ok: true, ...list, ...stickerListStatus(synced) });
           } catch (error) {
@@ -25834,10 +25980,70 @@ async function main() {
     log(`（bot_status 订阅不可用（SnowLuma 运行时较旧？）：${error?.message ?? error}）`);
   }
 
+  // ── 离线重连降噪：只记状态跃迁与节流摘要，不再每轮 SDK 退避刷 close+error+自愈多行 ──
+  let linkDownSince = 0;
+  let linkFailRounds = 0;
+  let linkSummaryAt = 0;
+  let linkEdgeLogged = false;
+  let linkStandbyQuiet = false;
+  let linkLastNoiseAt = 0;
+  let healFailStreak = 0;
+  let healCooldownMs = 10000;
+  const LINK_SUMMARY_EVERY_MS = 10 * 60 * 1000;
+  const LINK_NOISE_DEDUPE_MS = 1500;
+  const HEAL_COOLDOWN_LADDER_MS = [30000, 60000, 120000, 300000, 600000];
+
+  function snowlumaStandbyQuiet() {
+    // get_status 可达（goodError 空、checkedAt 新鲜）但 QQ 未上线 → 待挂载静默态。
+    // 与 webuiReady=true && hookAutoLoad=false 等价，但不依赖 hookAutoLoad（null=未知）。
+    return snowlumaHealth.accountOnline === false && !snowlumaHealth.goodError
+      && snowlumaHealth.goodCheckedAt > 0 && Date.now() - snowlumaHealth.goodCheckedAt < 3 * SNOWLUMA_STATUS_POLL_MS;
+  }
+
+  function noteLinkNoise(line) {
+    const now = Date.now();
+    if (!linkDownSince) linkDownSince = now;
+    linkFailRounds += 1;
+    if (now - linkLastNoiseAt < LINK_NOISE_DEDUPE_MS) return; // 同轮 close+error 合并成一条
+    linkLastNoiseAt = now;
+    if (snowlumaStandbyQuiet()) {
+      if (!linkStandbyQuiet) {
+        linkStandbyQuiet = true;
+        healFailStreak = 0;
+        healCooldownMs = 10000; // 网关刚可达：恢复及时自愈，别被长冷却卡住
+        log('SnowLuma 网关在线但 QQ 未挂载：进入低频探测静默态（挂载后自动恢复）');
+      }
+      return;
+    }
+    linkStandbyQuiet = false;
+    if (!linkEdgeLogged) {
+      linkEdgeLogged = true;
+      linkSummaryAt = now;
+      log(line);
+      return;
+    }
+    if (now - linkSummaryAt >= LINK_SUMMARY_EVERY_MS) {
+      log(`SnowLuma 仍离线：累计 ${linkFailRounds} 次重连事件（最近：${line}）`);
+      linkFailRounds = 0;
+      linkSummaryAt = now;
+    }
+  }
+
   bot.on('open', () => {
     // 用实际连接地址（自愈后可能与 config 里的初值不同，别打印过期的那个）
     const connectedUrl = bot.url ?? cfg.snowluma.wsUrl;
     snowlumaHealth.connected = true;
+    if (linkDownSince && Date.now() - linkDownSince > 60000) {
+      log(`SnowLuma 重连恢复（本次离线约 ${Math.round((Date.now() - linkDownSince) / 60000)} 分钟）`);
+    }
+    linkDownSince = 0;
+    linkFailRounds = 0;
+    linkSummaryAt = 0;
+    linkEdgeLogged = false;
+    linkStandbyQuiet = false;
+    linkLastNoiseAt = 0;
+    healFailStreak = 0;
+    healCooldownMs = 10000;
     log('SnowLuma 已连接');
     // 连接恢复后立刻把积压的出站消息发出去（不必等 worker 的下一轮 tick）。
     if (outbox) void outbox.drain(20).catch((error) => log(`[outbox] 连接后补发失败：${error?.message ?? error}`));
@@ -25932,24 +26138,30 @@ async function main() {
   let tokenHealAt = 0;
   async function healTokenIfStale(reason) {
     const now = Date.now();
-    if (now - tokenHealAt < 10000) return;   // 节流：close 事件会连续触发
+    if (now - tokenHealAt < healCooldownMs) return;   // 节流：close 事件会连续触发；连败时冷却递增
     tokenHealAt = now;
     try {
       const r = await discoverSnowLumaConnection({ cfg, timeoutMs: 4000 });
       if (!r.ok) {
-        log(`⚠️ token 自愈失败（${reason}）：${r.error}`);
+        healFailStreak += 1;
+        healCooldownMs = HEAL_COOLDOWN_LADDER_MS[Math.min(healFailStreak - 1, HEAL_COOLDOWN_LADDER_MS.length - 1)];
+        if (healFailStreak === 1) log(`⚠️ token 自愈失败（${reason}）：${r.error}`);
         return;
       }
+      healFailStreak = 0;
+      healCooldownMs = 10000;
       await applyHealedTokens(r);
       log(`   自愈完成：账号 ${r.self?.user_id ?? '?'}（${reason}）`);
     } catch (error) {
-      log(`⚠️ token 自愈异常：${error?.message ?? error}`);
+      healFailStreak += 1;
+      healCooldownMs = HEAL_COOLDOWN_LADDER_MS[Math.min(healFailStreak - 1, HEAL_COOLDOWN_LADDER_MS.length - 1)];
+      if (healFailStreak === 1) log(`⚠️ token 自愈异常：${error?.message ?? error}`);
     }
   }
 
   bot.on('close', (info) => {
     snowlumaHealth.connected = false;
-    log(`SnowLuma 连接断开（code=${info?.code ?? '?'}），重连中…`);
+    noteLinkNoise(`SnowLuma 连接断开（code=${info?.code ?? '?'}），重连中…`);
     // 连不上时最常见的原因就是换了 QQ 账号 → token 变了；顺手自愈。
     // 注意 1006 在**每次启动**都可能出现一次：HTTP token 与 WS token 是两个不同的值，
     // config.json 里存的是前者，WS 需要用自愈发现的那个（详见 bot.connect() 处的说明）。
@@ -25958,14 +26170,14 @@ async function main() {
   bot.on('error', (error) => {
     // SDK 在 WS 升级被拒（401 / 建连失败）时可能**只 emit error、不 emit close**，
     // 于是挂在 close 上的 token 自愈永远不会触发 —— 表现为「桥接活着但收发全废」，
-    // 用户只能靠手工改 token 绕过去（issue #19）。这里同样尝试一次（内部有 10s 节流）。
+    // 用户只能靠手工改 token 绕过去（issue #19）。这里同样尝试一次（内部有节流与连败冷却）。
     const detail = error && typeof error === 'object'
       ? [error.code, error.message, error.reason, error.type].filter(Boolean).join(' | ')
       : String(error ?? '');
     // 空对象/无字段的 error 在日志里只会变成 “error {}”，既不可读又会被巡检误判；
     // 保留事件本身，但不把空对象当错误详情打印。
-    if (detail) log(`SnowLuma 错误：${detail}`);
-    else log('SnowLuma 连接事件（无详情），尝试自愈');
+    if (detail) noteLinkNoise(`SnowLuma 错误：${detail}`);
+    else noteLinkNoise('SnowLuma 连接事件（无详情），尝试自愈');
     void healTokenIfStale(`WS 事件 ${detail || '(无详情)'}`.slice(0, 200));
   });
 
@@ -26027,13 +26239,52 @@ async function main() {
 
   // 空间评论轮询：只检测自己说说的新评论；能解析出内容就回复，拿不到内容则私下提醒主人。
   let qzoneCommentCheckBusy = false;
+  // QQ 离线/连续失败时退避（30m→1h→2h 封顶），不再每 5 分钟空转刷错误日志。
+  let qzoneCheckFailStreak = 0;
+  let qzoneCheckSkipUntil = 0;
+  let qzoneOfflineNoted = false;
+  const QZONE_BACKOFF_BASE_MS = 30 * 60 * 1000;
+  const QZONE_BACKOFF_CAP_MS = 2 * 60 * 60 * 1000;
+  function qzoneBackoffMs(streak) {
+    return Math.min(QZONE_BACKOFF_CAP_MS, QZONE_BACKOFF_BASE_MS * 2 ** Math.max(0, streak - 1));
+  }
   const runQzoneCommentCheck = () => {
     if (qzoneCommentCheckBusy || !innerLife) return;
     if (!featureEnabled(cfg, 'qzoneCommentReply')) return;
     if (cfg.simulation?.innerLife?.enabled !== true) return;
+    const now = Date.now();
+    if (snowlumaHealth.connected !== true) {
+      qzoneCheckSkipUntil = Math.max(qzoneCheckSkipUntil, now + qzoneBackoffMs(Math.max(1, qzoneCheckFailStreak)));
+      if (!qzoneOfflineNoted) {
+        qzoneOfflineNoted = true;
+        log('[inner] QQ 网关离线：空间评论轮询进入退避（恢复连接后自动继续）');
+      }
+      return;
+    }
+    if (qzoneOfflineNoted) {
+      qzoneOfflineNoted = false;
+      qzoneCheckFailStreak = 0;
+      qzoneCheckSkipUntil = 0;
+      log('[inner] QQ 网关已恢复：空间评论轮询继续');
+    }
+    if (now < qzoneCheckSkipUntil) return;
     qzoneCommentCheckBusy = true;
     Promise.resolve(innerLife.checkQzoneComments?.())
-      .catch((error) => log(`[inner] 空间评论检查失败（忽略）：${error?.message ?? error}`))
+      .then(() => {
+        if (qzoneCheckFailStreak >= 3) log('[inner] 空间评论检查已恢复');
+        qzoneCheckFailStreak = 0;
+        qzoneCheckSkipUntil = 0;
+      })
+      .catch((error) => {
+        qzoneCheckFailStreak += 1;
+        if (qzoneCheckFailStreak >= 3) {
+          const backoff = qzoneBackoffMs(qzoneCheckFailStreak - 2);
+          qzoneCheckSkipUntil = Date.now() + backoff;
+          log(`[inner] 空间评论检查连续失败 ${qzoneCheckFailStreak} 次，退避 ${Math.round(backoff / 60000)} 分钟：${error?.message ?? error}`);
+        } else {
+          log(`[inner] 空间评论检查失败（忽略）：${error?.message ?? error}`);
+        }
+      })
       .finally(() => { qzoneCommentCheckBusy = false; });
   };
   setTimeout(runQzoneCommentCheck, 90 * 1000).unref?.();

@@ -3,11 +3,11 @@
 
 use serde_json::Value;
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const LOOPBACK_PREFIX: &str = "http://127.0.0.1:";
 const LAUNCHER_RELS: &[&str] = &["tools/standalone-launcher.mjs", "scripts/standalone-launcher.mjs"];
@@ -70,10 +70,40 @@ fn terminate(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn clean_excerpt(raw: &str, max_chars: usize) -> String {
+    let clean: String = raw.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    let joined = clean
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let chars: Vec<char> = joined.chars().collect();
+    let start = chars.len().saturating_sub(max_chars);
+    chars[start..].iter().collect()
+}
+
+fn stderr_summary(tail: &Arc<Mutex<String>>) -> String {
+    tail.lock()
+        .ok()
+        .map(|text| clean_excerpt(&text, 300))
+        .unwrap_or_default()
+}
+
+fn sanitize_code(raw: Option<&str>) -> String {
+    let code: String = raw
+        .unwrap_or("unknown")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if code.is_empty() { "unknown".to_string() } else { code }
+}
+
 pub struct BridgeHandle {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
-    _stdout: Mutex<Option<BufReader<ChildStdout>>>,
+    _rx: Mutex<mpsc::Receiver<String>>,
     port: u16,
     reused: bool,
     url: String,
@@ -93,7 +123,7 @@ impl BridgeHandle {
             .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if let Ok(state_dir) = env::var("XIAOJINGYU_STATE_DIR") {
             if !state_dir.trim().is_empty() {
                 command.arg("--state-dir").arg(state_dir);
@@ -109,31 +139,126 @@ impl BridgeHandle {
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法启动独立工作台启动器：{error}"))?;
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
             terminate(&mut child);
             return Err("启动器缺少私有 stdio 管道".to_string());
         };
-        let mut reader = BufReader::new(stdout);
 
-        let mut ready_line = String::new();
-        let ready = match reader.read_line(&mut ready_line) {
-            Ok(n) if n > 0 => parse_ready(&ready_line),
-            _ => None,
-        };
-        let Some((url, port, reused)) = ready else {
-            terminate(&mut child);
-            return Err("拒绝启动器握手：URL 必须以 http://127.0.0.1: 开头且端口有效".to_string());
-        };
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let stderr_sink = Arc::clone(&stderr_tail);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut buf = [0u8; 2048];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut tail) = stderr_sink.lock() {
+                            tail.push_str(&String::from_utf8_lossy(&buf[..n]));
+                            if tail.len() > 8192 {
+                                let mut start = tail.len() - 8192;
+                                while !tail.is_char_boundary(start) {
+                                    start += 1;
+                                }
+                                tail.drain(..start);
+                            }
+                        }
+                    }
+                }
+            }
+        });
 
-        // 经私有 stdin 管道一次性申请令牌；ready 事件本身绝不含令牌。
-        let mut launch_token = None;
-        if writeln!(stdin, "{{\"cmd\":\"get-token\"}}").is_ok() && stdin.flush().is_ok() {
-            for _ in 0..8 {
-                let mut line = String::new();
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if tx.send(line.trim_end().to_string()).is_err() {
+                            break;
+                        }
+                    }
                 }
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut ready = None;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(line) => {
+                    let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
+                        continue;
+                    };
+                    match event.get("event").and_then(Value::as_str) {
+                        Some("ready") => match parse_ready(&line) {
+                            Some(parsed) => {
+                                ready = Some(parsed);
+                                break;
+                            }
+                            None => {
+                                terminate(&mut child);
+                                return Err(
+                                    "拒绝启动器握手：URL 必须以 http://127.0.0.1: 开头且端口有效"
+                                        .to_string(),
+                                );
+                            }
+                        },
+                        Some("error") => {
+                            let code = sanitize_code(event.get("code").and_then(Value::as_str));
+                            let message = clean_excerpt(
+                                event.get("message").and_then(Value::as_str).unwrap_or(&code),
+                                300,
+                            );
+                            let summary = stderr_summary(&stderr_tail);
+                            terminate(&mut child);
+                            let detail = if summary.is_empty() {
+                                String::new()
+                            } else {
+                                format!("；日志摘要：{summary}")
+                            };
+                            return Err(format!("启动失败（{code}）：{message}{detail}"));
+                        }
+                        _ => continue,
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break
+                }
+            }
+        }
+        let Some((url, port, reused)) = ready else {
+            terminate(&mut child);
+            let summary = stderr_summary(&stderr_tail);
+            let detail = if summary.is_empty() {
+                String::new()
+            } else {
+                format!("；日志摘要：{summary}")
+            };
+            return Err(format!("启动器未完成握手（进程已退出或 25 秒超时）{detail}"));
+        };
+
+        // 经私有 stdin 管道申请启动令牌；ready 事件本身绝不含令牌。
+        let mut launch_token = None;
+        if writeln!(stdin, "{{\"cmd\":\"get-token\"}}").is_ok() && stdin.flush().is_ok() {
+            let token_deadline = Instant::now() + Duration::from_secs(5);
+            for _ in 0..16 {
+                let remaining = token_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let Ok(line) = rx.recv_timeout(remaining) else {
+                    break;
+                };
                 let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
                     continue;
                 };
@@ -155,7 +280,7 @@ impl BridgeHandle {
         Ok(Self {
             child: Mutex::new(child),
             stdin: Mutex::new(Some(stdin)),
-            _stdout: Mutex::new(Some(reader)),
+            _rx: Mutex::new(rx),
             port,
             reused,
             url,
@@ -175,9 +300,9 @@ impl BridgeHandle {
         &self.url
     }
 
-    /// 一次性取出并清空启动令牌，二次调用恒为 `None`。
+    /// 读取当前有效启动令牌，供同一主窗口刷新后重复使用。
     pub fn take_token(&self) -> Option<String> {
-        self.launch_token.lock().ok().and_then(|mut slot| slot.take())
+        self.launch_token.lock().ok().and_then(|slot| slot.clone())
     }
 
     /// 通知启动器优雅退出（释放单实例锁/心跳/台账），超时后兜底强杀。

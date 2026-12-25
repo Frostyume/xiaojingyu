@@ -23,7 +23,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `runtime/` | **不依赖 QQ 的运行时内核**，按职责分五个子目录（见第二节） |
 | `services/` | **业务能力**：人格、媒体、社交；`social/life/adapters/` 含 `arxiv`、`github`、`paper`、`rss`、`calendar-ics`、`calendar-caldav`（默认关） |
 | `channels/` | **外部协议适配**：`qq/gateway.js`（SnowLuma OneBot v11）、`dsh/client.js`（DSH RPC 与事件流）、`dsh/managed-web.js` / `managed-web-guard.js`（受管 DSH Web 沙箱启动与守卫） |
-| `mcp/` | 三个 MCP server：`host.js`（宿主代理）、`qq-actions.js`（QQ 动作）、`web-search.js`（受限搜索） |
+| `mcp/` | 四个 MCP server：`qq-actions.js`（`snowluma`，QQ 动作）、`host.js`（`snowluma-host`，宿主只读探活）、`web-search.js`（`web-search-safe`，受限搜索）、`life-safe.js`（`life-safe`，生活管家状态/简报/查询/订阅） |
 | `console/` | 控制台的**服务端半**：鉴权、只读状态页、策略 |
 | `features/` | **可插拔功能**：每个子目录一个 `index.js` manifest（`daily-report`、`rich-cards`） |
 | `web/` | 浏览器静态资源：`deck.html`（控制台）、`live.html`（实时状态页）、`assets/`（鲸鱼像素图） |

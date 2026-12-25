@@ -66,15 +66,15 @@ function fixture(t) {
 test('approval panel: only a writable task view can request proposals and their expiry never shortens its grant', async t => {
   const { call, answer, health, owner, hasRequest } = fixture(t);
   const read = { op: 'list', page: 0 };
-  assert.equal((await call(approvals)).error.code, 'denied');
+  assert.equal((await call(approvals)).error.code, 'need-connect');
   assert.equal((await call({ ...approvals, code: '123456' })).error.code, 'bad-request');
   const pending = { state: 'pending', readOnly: false, until: start + 120000, code: 'a'.repeat(12) };
   await answer({ op: 'connect' }, pending);
   assert.equal((await call(approvals)).error.code, 'denied');
   assert.equal(hasRequest(), false);
   await answer(read, list);
-  assert.equal((await call(approvals, 'b'.repeat(32))).error.code, 'denied');
-  assert.equal((await call(approvals, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(approvals, 'b'.repeat(32))).error.code, 'need-connect');
+  assert.equal((await call(approvals, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
   const sample = plans();
   sample.approvals.rows.reverse();
@@ -86,7 +86,7 @@ test('approval panel: only a writable task view can request proposals and their 
   assert.deepEqual((await answer(approvals, empty)).value, { ...empty, remainingMs: 30000 });
   assert.deepEqual((await answer(read, list)).value, { ...list, remainingMs: 30000 });
   health.at = until;
-  assert.equal((await call(approvals)).error.code, 'denied');
+  assert.equal((await call(approvals)).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
 });
 

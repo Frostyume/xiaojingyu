@@ -418,6 +418,72 @@ test('routes-services: POST /api/services/llm/select validates input, persists s
   assert.deepEqual(statusOut.body.llm.active, {
     source: 'provider', provider: 'openai', model: 'gpt-4o-mini', reasoningEffort: '',
   });
+  assert.deepEqual(cfg.dsh, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' });
+  assert.deepEqual(statusOut.body.llm.dshDefault, {
+    provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+  });
+
+  for (const flag of [{ reset: true }, { followDshDefault: true }]) {
+    await callRoute(handle, 'POST', '/api/services/llm/select', {
+      source: 'dsh', provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'high',
+    });
+    const resetsBefore = routerResets;
+    const resetOut = await callRoute(handle, 'POST', '/api/services/llm/select', flag);
+    assert.equal(resetOut.status, 200);
+    assert.equal(resetOut.body.ok, true);
+    assert.equal(cfg.standaloneModel, undefined);
+    assert.equal(persisted.at(-1).standaloneModel, undefined);
+    assert.equal(routerResets, resetsBefore + 1);
+    assert.deepEqual(cfg.dsh, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' });
+    assert.deepEqual(resetOut.body.active, {
+      source: 'dsh', provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    });
+  }
+});
+
+test('routes-services: llm dshDefault keeps first-read snapshot and standalone selection stays decoupled from cfg.dsh', async (t) => {
+  const root = tempDir(t);
+  const stateDir = path.join(root, 'state');
+  const cfg = { dsh: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } };
+  let liveModel = 'deepseek-flash';
+  const handle = createServicesRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getStateDir: () => stateDir,
+    isDshReady: () => true,
+    getDshProvider: () => 'deepseek-account',
+    getDshModel: () => liveModel,
+    getDshEffort: () => 'low',
+    onSelectDshModel: (selection) => { liveModel = selection.model; },
+    writeConfigFile: () => {},
+    resetStandaloneRouter: () => {},
+  });
+
+  const before = await callRoute(handle, 'GET', '/api/services/status');
+  assert.deepEqual(before.body.llm.dshDefault, {
+    provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+  });
+
+  const picked = await callRoute(handle, 'POST', '/api/services/llm/select', {
+    source: 'dsh', provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'high',
+  });
+  assert.equal(picked.status, 200);
+  assert.equal(liveModel, 'deepseek-v4-pro');
+  assert.deepEqual(cfg.dsh, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' });
+
+  const after = await callRoute(handle, 'GET', '/api/services/status');
+  assert.deepEqual(after.body.llm.dshDefault, {
+    provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+  });
+  assert.deepEqual(after.body.llm.active, {
+    source: 'dsh', provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'high',
+  });
+
+  await callRoute(handle, 'POST', '/api/services/llm/select', { reset: true });
+  const restored = await callRoute(handle, 'GET', '/api/services/status');
+  assert.deepEqual(restored.body.llm.active, {
+    source: 'dsh', provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+  });
 });
 
 test('routes-services: POST /api/services/llm/save handles custom id, models normalization, deleteProvider and never persists API keys', async (t) => {
@@ -871,6 +937,42 @@ test('routes-personal: POST /api/delegations/create validates goal/time and crea
   });
   assert.equal(agent.action, 'respond');
   assert.equal(agent.status, 403);
+});
+
+test('routes-personal: POST /api/delegations/create returns commitment next_check_at, requestedNextCheckAt and warnings', async (t) => {
+  const root = tempDir(t);
+  const cfg = { ownerQQ: '123456789' };
+  let nextResult = {};
+  const taskService = { create: () => nextResult };
+  const handle = createPersonalRouteHandler({
+    getCfg: () => cfg,
+    getRoot: () => root,
+    getOwnerCommitments: () => ({ tasks: taskService }),
+  });
+
+  const targetAt = Date.now() + 3600_000;
+  nextResult = {
+    created: true,
+    commitment: { id: 'c_clamped00000001', next_check_at: targetAt + 120000 },
+    warnings: ['next-check-adjusted'],
+  };
+  const adjusted = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '核对账单', nextCheckAt: targetAt });
+  assert.equal(adjusted.status, 200);
+  assert.deepEqual(adjusted.body, {
+    ok: true,
+    id: 'c_clamped00000001',
+    goal: '核对账单',
+    nextCheckAt: targetAt + 120000,
+    requestedNextCheckAt: targetAt,
+    warnings: ['next-check-adjusted'],
+  });
+
+  nextResult = { created: true, commitment: { id: 'c_plain0000000001' } };
+  const fallback = await callRoute(handle, 'POST', '/api/delegations/create', { goal: '写摘要', nextCheckAt: targetAt });
+  assert.equal(fallback.status, 200);
+  assert.equal(fallback.body.nextCheckAt, targetAt);
+  assert.equal(fallback.body.requestedNextCheckAt, targetAt);
+  assert.deepEqual(fallback.body.warnings, []);
 });
 
 test('routes-personal: POST /api/onboarding/save requires a passing probe, patches config and never enables mailSend.enabled', async (t) => {

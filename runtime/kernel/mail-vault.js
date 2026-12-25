@@ -184,6 +184,7 @@ export function createMailVault({ stateDir, keyFile, now = Date.now, checkKey = 
   const binding = (r, purpose) => ['mail-data-v1', r.owner, r.alias, r.grant, purpose];
   return {
     link, list, get, rotate, unlink,
+    initialized() { return fs.existsSync(file); },
     box(row, purpose, value) { return encode(readKey(), binding(row, purpose), value); },
     unbox(row, purpose, value) { return decode(readKey(), binding(row, purpose), value); },
   };

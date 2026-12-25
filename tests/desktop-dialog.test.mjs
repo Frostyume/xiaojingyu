@@ -950,7 +950,7 @@ test('paired desktop RPC: withdrawal during preparation or after a tool request 
     assert.equal(f.requests.length, { missing: 0, prepare: 0, tool: 1, finished: 2, logout: 0, live: 2 }[mode], mode);
     if (mode === 'logout') {
       const stale = await f.dispatch('tasks', { request: { op: 'dialogRead' }, view }, controller().signal, f.peer);
-      assert.equal(stale.error.code, 'denied');
+      assert.equal(stale.error.code, 'need-connect');
       assert.equal(fs.existsSync(path.join(dir, requestFile)), false);
       continue;
     }

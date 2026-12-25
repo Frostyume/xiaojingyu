@@ -26,7 +26,9 @@ export function handleLiveRequest({ req, res, url, root, headers, snapshot, send
       sendJson({ ok: false, error: 'not found' }, 404);
       return true;
     }
-    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400', ...headers });
+    const assetHeaders = { ...headers };
+    delete assetHeaders['Cache-Control'];
+    res.writeHead(200, { ...assetHeaders, 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
     try { res.end(fs.readFileSync(path.join(root, 'web', 'assets', name))); } catch { res.end(); }
     return true;
   }
@@ -35,12 +37,14 @@ export function handleLiveRequest({ req, res, url, root, headers, snapshot, send
     return true;
   }
   if (pathname === '/api/live/stream') {
+    const streamHeaders = { ...headers };
+    delete streamHeaders['Cache-Control'];
     res.writeHead(200, {
+      ...streamHeaders,
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
-      'x-accel-buffering': 'no',
-      ...headers
+      'x-accel-buffering': 'no'
     });
     res.write('retry: 3000\n\n');
     const send = () => {

@@ -127,9 +127,8 @@ test('expired, replaced and revoked approvals cannot be revived by a delayed com
   }
 });
 
-test('catalog binding rejects malformed rows, no accounts, duplicate aliases and overflow', () => {
+test('catalog binding rejects malformed rows, duplicate aliases and overflow as denied', () => {
   for (const change of [
-    f => { f.accounts = []; },
     f => { f.accounts[0].grant = 'bad'; },
     f => { f.accounts[0].provider = 'other'; },
     f => { f.accounts[0].alias = 'me@example.invalid'; },
@@ -137,16 +136,44 @@ test('catalog binding rejects malformed rows, no accounts, duplicate aliases and
     f => { f.accounts.push({ ...f.accounts[0], grant: 'b'.repeat(32) }); },
     f => { f.accounts = Array.from({ length: 33 }, (_, n) => ({ ...f.accounts[0], alias: 'a' + n, grant: f.next() })); },
     f => { f.mail.accounts = () => { throw new Error('sensitive'); }; },
+    f => { f.mail.accounts = () => { throw Object.assign(new Error('sensitive'), { code: 'other-code' }); }; },
   ]) {
     const f = fixture(false);
     change(f);
-    assert.deepEqual(f.rpc('mailConnect'), { state: 'denied' });
+    const result = f.rpc('mailConnect');
+    assert.deepEqual(result, { state: 'denied' });
+    assert.doesNotMatch(JSON.stringify(result), /sensitive/);
   }
   const f = fixture(false);
   f.accounts[0].until = instant + 60000;
   assert.equal(f.rpc('mailConnect').until, instant + 60000);
   f.start();
   assert.equal(f.rpc('mailRead').until, instant + 60000);
+});
+
+test('mailConnect distinguishes vault setup, empty unpaired accounts and real denials', () => {
+  const empty = fixture(false);
+  empty.accounts = [];
+  assert.deepEqual(empty.rpc('mailConnect'), { state: 'unpaired', code: 'mail-account-unpaired' });
+  assert.equal(empty.rpc('mailRead').state, 'denied');
+  assert.deepEqual(empty.rpc('mailConnect'), { state: 'unpaired', code: 'mail-account-unpaired' });
+
+  const unconfigured = fixture(false);
+  unconfigured.mail.accounts = () => {
+    throw Object.assign(new Error('no vault'), { code: 'mail-vault-unconfigured' });
+  };
+  assert.deepEqual(unconfigured.rpc('mailConnect'), { state: 'setup', code: 'mail-vault-unconfigured' });
+  assert.equal(unconfigured.rpc('mailRead').state, 'denied');
+
+  const unpairedCode = fixture(false);
+  unpairedCode.mail.accounts = () => {
+    throw Object.assign(new Error('no account'), { code: 'mail-account-unpaired' });
+  };
+  assert.deepEqual(unpairedCode.rpc('mailConnect'), { state: 'unpaired', code: 'mail-account-unpaired' });
+
+  const conflict = fixture(false);
+  assert.equal(conflict.rpc('mailConnect', {}, 'alpha').state, 'pending');
+  assert.equal(conflict.rpc('mailConnect', {}, 'beta').state, 'busy');
 });
 
 test('an async fetch is single-flight, header-only, copied on read and never extended by later data', async () => {

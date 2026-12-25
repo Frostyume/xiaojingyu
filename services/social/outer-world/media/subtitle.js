@@ -4,10 +4,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
-let probeCache = { key: '', at: 0, value: null };
+const PROBE_NEG_TTL_MS = 30 * 1000;
+const PROBE_TIMEOUT_MS = 3000;
+const MISSING_TOOL = Object.freeze({ ok: false, reason: 'dependency-missing' });
+const probeCache = new Map();
+const probeInflight = new Map();
 
 function candidates({ ytDlpPath, envPath, pathBin } = {}) {
   const env = envPath !== undefined ? envPath : process.env.YT_DLP_PATH;
@@ -18,25 +22,82 @@ function candidates({ ytDlpPath, envPath, pathBin } = {}) {
   ].filter((item) => item.bin);
 }
 
-/** 探测可执行文件；结果按候选集合缓存，避免状态页反复 spawn。 */
-export function probeSubtitleTool(options = {}) {
-  const list = candidates(options);
-  const key = list.map((item) => `${item.source}:${item.bin}`).join('|');
-  const now = Date.now();
-  if (probeCache.key === key && now - probeCache.at < PROBE_TTL_MS) return probeCache.value;
-  let value = { ok: false, reason: 'dependency-missing' };
-  for (const item of list) {
-    try {
-      const run = spawnSync(item.bin, ['--version'], { timeout: 5000, windowsHide: true, encoding: 'utf8' });
-      const version = String(run.stdout ?? '').trim().split(/\r?\n/)[0];
-      if (run.status === 0 && version) {
-        value = { ok: true, bin: item.bin, source: item.source, version };
-        break;
-      }
-    } catch {}
+function candidateKey(list) {
+  return list.map((item) => `${item.source}:${item.bin}`).join('|');
+}
+
+function cachedProbe(key, now = Date.now()) {
+  const entry = probeCache.get(key);
+  if (!entry) return null;
+  const ttl = entry.value.ok ? PROBE_TTL_MS : PROBE_NEG_TTL_MS;
+  if (now - entry.at >= ttl) {
+    probeCache.delete(key);
+    return null;
   }
-  probeCache = { key, at: now, value };
-  return value;
+  return entry.value;
+}
+
+function runProbeVersion(bin) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, ['--version'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch {
+      resolve('');
+      return;
+    }
+    let stdout = '';
+    let settled = false;
+    const finish = (text) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(text);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish('');
+    }, PROBE_TIMEOUT_MS);
+    timer.unref?.();
+    child.stdout?.on('data', (chunk) => { if (stdout.length < 8192) stdout += String(chunk); });
+    child.on('error', () => finish(''));
+    child.on('close', (code) => {
+      const version = code === 0 ? String(stdout || '').trim().split(/\r?\n/)[0].trim() : '';
+      finish(version);
+    });
+  });
+}
+
+/** 异步探测 yt-dlp：single-flight 合并并发，正缓存 10 分钟、负缓存 30 秒，单次 3s 超时。 */
+export function probeSubtitleToolAsync(options = {}) {
+  const list = candidates(options);
+  const key = candidateKey(list);
+  const hit = cachedProbe(key);
+  if (hit) return Promise.resolve(hit);
+  if (probeInflight.has(key)) return probeInflight.get(key);
+  const job = (async () => {
+    for (const item of list) {
+      const version = await runProbeVersion(item.bin);
+      if (version) return { ok: true, bin: item.bin, source: item.source, version };
+    }
+    return { ok: false, reason: 'dependency-missing' };
+  })().then((value) => {
+    probeCache.set(key, { at: Date.now(), value });
+    return value;
+  }, () => MISSING_TOOL).finally(() => {
+    probeInflight.delete(key);
+  });
+  probeInflight.set(key, job);
+  return job;
+}
+
+/** 同步读缓存，绝不阻塞事件循环；未命中时后台触发异步探测并先返回未就绪状态。 */
+export function probeSubtitleTool(options = {}) {
+  const key = candidateKey(candidates(options));
+  const hit = cachedProbe(key);
+  if (hit) return hit;
+  probeSubtitleToolAsync(options).catch(() => {});
+  return MISSING_TOOL;
 }
 
 /** 去掉 VTT 时间轴、序号与样式标签，只留字幕文本。 */
@@ -88,7 +149,7 @@ export async function fetchSubtitleTrack({ url, workDir, lang = 'zh-Hans', timeo
   if (!/^https?:\/\//i.test(target)) return { ok: false, reason: 'invalid-url' };
   const dir = String(workDir ?? '').trim();
   if (!dir) return { ok: false, reason: 'invalid-workdir' };
-  const tool = probeSubtitleTool(probeOptions);
+  const tool = await probeSubtitleToolAsync(probeOptions);
   if (!tool.ok) return tool;
   try { fs.mkdirSync(dir, { recursive: true }); } catch { return { ok: false, reason: 'workdir-failed' }; }
   const output = path.join(dir, 'sub-%(id)s.%(ext)s');

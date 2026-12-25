@@ -775,6 +775,8 @@ window.__ModuleLoader__.load({
       function applyAppearance(mode) {
         appearanceMode = normalizeAppearance(mode);
         root.setAttribute('data-appearance', appearanceMode);
+        const themeMeta = typeof doc.querySelector === 'function' ? doc.querySelector('meta[name="theme-color"]') : null;
+        if (themeMeta) themeMeta.setAttribute('content', appearanceMode === 'standard' ? '#07111f' : '#fafaf8');
         dsStage?.setActive?.(appearanceMode === 'standard');
         notifyAppearance();
       }
@@ -824,21 +826,84 @@ window.__ModuleLoader__.load({
           if (appearanceFlight === flight) appearanceFlight = null;
         });
       }
-      let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null, webuiUrl: '', webuiReady: false, hookAutoLoad: false };
+      let snowlumaRuntime = { managed: false, connected: false, launcherExists: false, autoStart: false, lastError: '', lastExitCode: null, webuiUrl: '', webuiReady: false, hookAutoLoad: null, phase: '' };
       let snowlumaRuntimeFlight = null, snowlumaRuntimeLoaded = false;
       const servicesWatchers = new Set(), snowlumaWatchers = new Set(), standaloneAutoTried = new Set();
-      let standaloneAutoChain = Promise.resolve();
+      const standaloneAutoCooldown = new Map(), taskRetryTimers = new Set(), memoryRetryTimers = new Set(), preferenceRetryTimers = new Set();
+      let standaloneAutoChain = Promise.resolve(), autoStepFlight = null, foregroundRunning = 0;
+      const foregroundIdleWaiters = new Set();
+      function waitTimer(timers, ms, run) {
+        const id = setTimeout(() => {
+          timers.delete(id);
+          if (disposed) return;
+          run();
+        }, ms);
+        timers.add(id);
+        return id;
+      }
+      function clearTimerSet(timers) {
+        for (const id of timers) clearTimeout(id);
+        timers.clear();
+      }
+      function coordinatedForeground(work) {
+        const run = () => {
+          if (disposed) return undefined;
+          foregroundRunning++;
+          let result;
+          try { result = work(); } catch (error) { foregroundRunning--; wakeForegroundIdle(); throw error; }
+          return Promise.resolve(result).then(value => {
+            foregroundRunning--;
+            wakeForegroundIdle();
+            return value;
+          }, error => {
+            foregroundRunning--;
+            wakeForegroundIdle();
+            throw error;
+          });
+        };
+        if (!autoStepFlight) return run();
+        return autoStepFlight.then(run, run);
+      }
+      function wakeForegroundIdle() {
+        if (foregroundRunning > 0) return;
+        const waiters = [...foregroundIdleWaiters];
+        foregroundIdleWaiters.clear();
+        for (const wake of waiters) wake();
+      }
+      function waitForegroundIdle() {
+        if (!foregroundRunning) return Promise.resolve();
+        return new Promise(resolve => {
+          const check = () => {
+            if (foregroundRunning === 0) resolve();
+            else foregroundIdleWaiters.add(check);
+          };
+          foregroundIdleWaiters.add(check);
+        });
+      }
 
       const EFFORT_LEVELS = [
         { id: 'off', name: '关闭', description: '不进行额外思考，响应更快。' },
         { id: 'low', name: '低', description: '轻量思考，适合简单问答。' },
         { id: 'medium', name: '中', description: '平衡速度与质量。' },
         { id: 'high', name: '高', description: '更充分的推理，适合复杂任务。' },
-        { id: 'max', name: '极高', description: '最充分推理，耗时与消耗更高。' },
+        { id: 'max', name: '最大', description: '最充分推理，耗时与消耗更高。' },
       ];
       const STANDARD_EFFORTS = new Set(EFFORT_LEVELS.map(item => item.id));
       const STANDARD_EFFORT_NAMES = Object.fromEntries(EFFORT_LEVELS.map(item => [item.id, item.name]));
-      const EFFORT_DESCRIPTIONS = Object.fromEntries(EFFORT_LEVELS.map(item => [item.id, item.description]));
+      const EFFORT_DESCRIPTIONS = { ...Object.fromEntries(EFFORT_LEVELS.map(item => [item.id, item.description])), xhigh: '接近上限的推理深度，耗时与消耗更高。' };
+      const EFFORT_LABELS = { off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' };
+      const EFFORT_ENGLISH = /^(off|none|low|minimal|medium|mid|high|xhigh|max|maximum)$/i;
+      const effortLabel = (id, name) => {
+        const text = String(name ?? '').trim();
+        const key = String(id ?? '').trim().toLowerCase();
+        if (text && !EFFORT_ENGLISH.test(text)) return text;
+        return EFFORT_LABELS[key] || EFFORT_LABELS[text.toLowerCase()] || text || key;
+      };
+      const effortDescription = (id, description) => {
+        const text = String(description ?? '').trim();
+        if (text && !/^[a-z0-9 ,.'()\-]+$/i.test(text)) return text;
+        return EFFORT_DESCRIPTIONS[String(id ?? '').trim().toLowerCase()] || text;
+      };
       const PROVIDER_LABELS = { deepseek: 'DeepSeek 官方', openai: 'OpenAI 兼容', ollama: '本地 Ollama' };
       const MODEL_LABELS = {
         'deepseek-flash': 'DeepSeek Flash', 'deepseek-v4-flash': 'DeepSeek Flash',
@@ -869,7 +934,8 @@ window.__ModuleLoader__.load({
           lastExitCode: Number.isInteger(value.lastExitCode) ? value.lastExitCode : null,
           webuiUrl: typeof value.webuiUrl === 'string' ? value.webuiUrl : '',
           webuiReady: value.webuiReady === true,
-          hookAutoLoad: value.hookAutoLoad === true,
+          hookAutoLoad: typeof value.hookAutoLoad === 'boolean' ? value.hookAutoLoad : null,
+          phase: typeof value.phase === 'string' ? value.phase : '',
         };
         for (const listener of [...snowlumaWatchers]) {
           try { listener(snowlumaRuntime); } catch { /* UI sync is best effort. */ }
@@ -916,6 +982,11 @@ window.__ModuleLoader__.load({
           .replace(/\b(?:access[_-]?token|api[_-]?key|token|secret|password|passwd|authorization)\b\s*[:=]\s*[^\s,;]+/gi, '[已脱敏]');
         return text.length > 240 ? text.slice(0, 237) + '…' : text;
       }
+      const CX_SNOW_PHASES = new Set(['connected', 'starting', 'awaiting-login', 'standby', 'crashed', 'unconfigured']);
+      const cxSnowPhase = snow => {
+        const value = typeof snow?.phase === 'string' ? snow.phase : '';
+        return CX_SNOW_PHASES.has(value) ? value : '';
+      };
       function snowlumaSnapshot() {
         if (snowlumaRuntimeLoaded) return snowlumaRuntime;
         return isObject(servicesStatus?.snowluma) ? servicesStatus.snowluma : snowlumaRuntime;
@@ -984,12 +1055,20 @@ window.__ModuleLoader__.load({
         function paint() {
           box.replaceChildren();
           const snow = snowlumaSnapshot();
+          const phase = cxSnowPhase(snow);
           const managed = snow.managed === true || snowlumaRuntime.managed === true;
           const webuiReady = snow.webuiReady === true || snowlumaRuntime.webuiReady === true;
-          if (managedText && managed && snow.connected !== true) {
+          const connected = phase ? phase === 'connected' : snow.connected === true;
+          const starting = phase ? phase === 'starting' : managed && !connected;
+          const gateReady = phase ? !['unconfigured', 'standby', 'crashed'].includes(phase) : managed || webuiReady;
+          if (managedText && starting) {
             box.append(element('span', 'SnowLuma 启动中…', 'wh-snowluma-state'));
+          } else if (managedText && phase === 'awaiting-login') {
+            box.append(element('span', '网关已就绪，等待登录 / 挂载 QQ', 'wh-snowluma-state'));
+          } else if (managedText && phase === 'crashed') {
+            box.append(element('span', 'SnowLuma 已退出，可重新启动', 'wh-snowluma-state'));
           }
-          if (managed || webuiReady) {
+          if (gateReady) {
             const openNote = element('span', '', 'wh-snowluma-state');
             openNote.hidden = true;
             openNote.setAttribute('role', 'status');
@@ -1013,7 +1092,7 @@ window.__ModuleLoader__.load({
               if (!httpOk(value) || json.ok === false) {
                 note = '启动失败：' + snowlumaErrorText(json.error || json.message || ('HTTP ' + (value?.status || 'err')));
               } else {
-                note = '已发送启动请求，若首次登录请在弹出窗口扫码';
+                note = '已发送启动请求，就绪后点「打开 QQ 网关登录」在网关界面登录/挂载 QQ';
                 void refreshServicesStatus();
               }
             } catch (error) {
@@ -1179,7 +1258,7 @@ window.__ModuleLoader__.load({
       function effortDisplayName(status, active, effort) {
         if (!effort) return '';
         const choices = effortChoices(status, active);
-        return choices.find(item => item.id === effort)?.name || STANDARD_EFFORT_NAMES[effort] || effort;
+        return effortLabel(effort, choices.find(item => item.id === effort)?.name || STANDARD_EFFORT_NAMES[effort]);
       }
       function parseModelList(text) {
         const seen = new Set(), list = [];
@@ -1305,6 +1384,7 @@ window.__ModuleLoader__.load({
       const brand = element('strong', '', 'wh-brand');
       brand.append(brandMark(), element('span', '小鲸鱼'));
       const more = popover('wh-more', '更多功能', 'down', false);
+      more.summary.setAttribute('aria-label', '更多功能');
       const options = popover('wh-options', '工作空间选项', 'more');
       // Opt in only from an idle, visible paired page. Neither the host's
       // other navigation paths nor an unmount grant permission to keep a link.
@@ -2028,7 +2108,7 @@ window.__ModuleLoader__.load({
         for (const editor of privateEditors) editor.forget();
         forgetPreference();
         resetMemory();
-        forgetTasks();
+        forgetTasks(true);
         page = key;
         if (key !== 'chat') desktop?.closeModelMenu?.();
         centerEntry = key === 'center' && typeof preset === 'string' ? preset : '';
@@ -2189,7 +2269,10 @@ window.__ModuleLoader__.load({
             shortcuts.append(snowWrap);
             const updateSnowSide = () => {
               const snow = snowlumaSnapshot();
-              const state = snow.connected === true ? '已连 QQ'
+              const snowPhase = cxSnowPhase(snow);
+              const state = snowPhase
+                ? snowPhase === 'connected' ? '已连 QQ' : ['starting', 'awaiting-login'].includes(snowPhase) ? '待挂载' : '未启动'
+                : snow.connected === true ? '已连 QQ'
                 : (snow.managed === true || snow.webuiReady === true) ? '待挂载' : '未启动';
               snowStatus.textContent = state;
               snowBtn.dataset.state = state === '已连 QQ' ? 'connected' : state === '待挂载' ? 'pending' : 'off';
@@ -2292,13 +2375,19 @@ window.__ModuleLoader__.load({
         tomorrowExpired: '明日安排已过期，请重新读取委托。',
         timeout: '暂未收到回执。请先刷新核对结果，避免重复操作。', changed: '委托发生了变化，本次未修改。请核对最新内容。',
         time: '请选一个有效的未来时间。', saved: '已保存，下方是最新的委托。', bad: '未能确认操作结果，请刷新核对。',
+        writeBusy: '系统正忙，本次未提交，请稍后重试。',
+        connectBusy: '连接正忙，正在自动重试…',
+        connectBusyFailed: '连接正忙，自动重试未完成，请点击重试。',
+        'slot-full': '当前打开视图过多，请关闭部分页面或稍后重试。',
+        'need-connect': '尚未连接，请先连接（点击连接按钮）。',
       };
       let tasks = null, taskCall, taskTimeout, taskExpiry, selected = '', intent = '', taskView, appView, returnPage = 0;
       let taskCreateNotice = '';
       let createOpen = false, createBusy = false, createMsg = '', createDraft = { goal: '', time: '明天 09:00' };
       let paperEntry, readingView, readingJump = false, readingHit = '';
       let taskDeadline = 0, taskQueryAccess = false;
-      function forgetTasks() {
+      function forgetTasks(releaseApp = false) {
+        clearTimerSet(taskRetryTimers);
         paperEntry?.panel.replaceChildren();
         paperEntry = null;
         approvedTask = null;
@@ -2309,6 +2398,7 @@ window.__ModuleLoader__.load({
         clearTimeout(taskExpiry);
         clearNotificationPolicy();
         tasks = null;
+        if (releaseApp) appView = null;
         taskDeadline = 0;
         readingJump = false;
         readingHit = '';
@@ -3534,15 +3624,18 @@ window.__ModuleLoader__.load({
       const desktopCardStates = { pending: '待确认 · 2 分钟内有效', applying: '正在执行…', done: '已执行',
         cancelled: '已取消，未写入', failed: '未能执行，请核对后再试', expired: '已过期，请重新发起' };
       function validDesktopCard(card) {
-        if (!card || typeof card !== 'object' || Array.isArray(card) ||
-            Object.keys(card).sort().join(',') !== 'detail,expires,expiresInMs,id,kind,status,title,turn') return false;
+        if (!card || typeof card !== 'object' || Array.isArray(card)) return false;
+        const allowed = new Set(['detail', 'expires', 'expiresInMs', 'id', 'kind', 'status', 'title', 'turn', 'code', 'reason']);
+        if (Object.keys(card).some(key => !allowed.has(key))) return false;
         if (!dialogToken(card.id) || !dialogToken(card.turn) || !Object.hasOwn(desktopCardLabels, card.kind) ||
             !Object.hasOwn(desktopCardStates, card.status)) return false;
         if (!Number.isSafeInteger(card.expires) || card.expires <= 0 ||
             !Number.isSafeInteger(card.expiresInMs) || card.expiresInMs < 0 || card.expiresInMs > 300000) return false;
         const text = (value, max) => typeof value === 'string' && !!value.trim() && value.length <= max &&
           !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(value);
-        return text(card.title, 60) && text(card.detail, 240);
+        return text(card.title, 60) && text(card.detail, 240) &&
+          (card.code === undefined || (typeof card.code === 'string' && /^[a-z0-9_-]{1,64}$/i.test(card.code))) &&
+          (card.reason === undefined || text(card.reason, 240));
       }
       function desktopCard(card, act) {
         const box = element('section', '', 'wh-desk-card wh-desk-card-' + card.status);
@@ -3551,6 +3644,15 @@ window.__ModuleLoader__.load({
         const head = element('div', '', 'wh-desk-card-head');
         head.append(element('strong', card.title), element('small', desktopCardLabels[card.kind] + ' · ' + desktopCardStates[card.status]));
         box.append(head, element('p', card.detail));
+        if (card.status === 'failed' || card.code || card.reason) {
+          if (card.code === 'mail-send-uncertain-locked') {
+            box.append(element('p', '邮件发送结果未确认，已锁定自动重发以避免重复投递。请先在邮箱已发件或发件记录中核对，不要重复提交。', 'wh-desk-card-note'));
+          } else if (card.reason) {
+            box.append(element('p', '失败原因：' + card.reason + (card.code ? '（' + card.code + '）' : ''), 'wh-desk-card-note'));
+          } else if (card.code) {
+            box.append(element('p', '错误码：' + card.code, 'wh-desk-card-note'));
+          }
+        }
         if (card.status === 'pending' && card.expiresInMs > 0) {
           const tools = element('div', '', 'wh-desk-card-actions');
           const confirm = button('确认执行', () => { if (typeof act === 'function') act(card, true); });
@@ -3668,7 +3770,7 @@ window.__ModuleLoader__.load({
         stop.className = 'wh-stop';
         const foot = element('div', '', 'wh-compose-row');
         let model = 'auto', network = false, agentPrompt;
-        let modelMenuNode = null, modelMenuPane = 'root', modelMenuQuery = '', modelMenuNote = '', modelMenuBusy = false;
+        let modelMenuNode = null, modelMenuPane = 'root', modelMenuQuery = '', modelMenuNote = '', modelMenuBusy = false, modelMenuStamp = '';
         const modelNames = { auto: '自动', 'deepseek-flash': 'Flash', 'deepseek-pro': 'Pro' };
         const modelBox = element('div', '', 'wh-model-picker');
         const mode = button('', () => openModelPicker());
@@ -3724,6 +3826,7 @@ window.__ModuleLoader__.load({
           doc.removeEventListener?.('keydown', modelMenuKeydown, true);
           paintTrigger();
           modelMenuBusy = false;
+          modelMenuStamp = '';
           if (focus && !disposed && mode.isConnected !== false) mode.focus();
         }
         function modelMenuOutside(event) {
@@ -3848,6 +3951,19 @@ window.__ModuleLoader__.load({
           if (!status) { closeModelMenu(); return; }
           const active = activeSelection(status);
           const menu = modelMenuNode;
+          const groups = modelMenuPane === 'model' ? modelGroups(status) : [];
+          const levels = modelMenuPane === 'effort' ? effortChoices(status, active) : [];
+          const stamp = JSON.stringify({
+            pane: modelMenuPane, note: modelMenuNote, busy: modelMenuBusy, network,
+            active: [active.source, active.provider, active.model, active.reasoningEffort],
+            root: modelMenuPane === 'root' ? [
+              modelDisplayName(status, active), effortDisplayName(status, active, effectiveEffort(status, active)),
+            ] : [],
+            groups: groups.map(group => [group.id, group.source, group.label, group.tag, group.models.map(item => [item.id, item.name])]),
+            levels: levels.map(level => [level.id, level.name, level.description || '']),
+          });
+          if (stamp === modelMenuStamp && menu.dataset.pane === modelMenuPane && (menu.childNodes?.length || menu.children?.length)) return;
+          modelMenuStamp = stamp;
           menu.replaceChildren();
           menu.dataset.pane = modelMenuPane;
           if (modelMenuBusy) menu.setAttribute('aria-busy', 'true');
@@ -3910,7 +4026,6 @@ window.__ModuleLoader__.load({
             back.className = 'wh-model-back';
             head.append(back);
             menu.append(head);
-            const groups = modelGroups(status);
             const total = groups.reduce((sum, group) => sum + group.models.length, 0);
             const matches = (group, item) => {
               const query = modelMenuQuery.trim().toLowerCase();
@@ -3981,7 +4096,6 @@ window.__ModuleLoader__.load({
           back.className = 'wh-model-back';
           head.append(back);
           menu.append(head);
-          const levels = effortChoices(status, active);
           const currentEffort = effectiveEffort(status, active);
           const selectable = active.source !== 'none' && !!active.provider && !!active.model;
           const list = element('div', '', 'wh-model-list');
@@ -3993,8 +4107,9 @@ window.__ModuleLoader__.load({
             row.setAttribute('aria-checked', String(selected));
             row.disabled = modelMenuBusy || !selectable;
             const copy = element('span', '', 'wh-model-option-copy');
-            copy.append(element('span', level.name, 'wh-model-option-name'));
-            if (level.description) copy.append(element('small', level.description, 'wh-model-option-id'));
+            copy.append(element('span', effortLabel(level.id, level.name), 'wh-model-option-name'));
+            const levelNote = effortDescription(level.id, level.description);
+            if (levelNote) copy.append(element('small', levelNote, 'wh-model-option-id'));
             row.append(copy, element('span', selected ? '✓' : '', 'wh-model-check'));
             list.append(row);
           }
@@ -4192,6 +4307,9 @@ window.__ModuleLoader__.load({
         docChoose.className = 'wh-file-doc';
         docChoose.setAttribute('aria-label', '解析文档');
         docChoose.title = '在本机解析 PDF / DOCX / Markdown / TXT，只显示分段摘录';
+        if (typeof docChoose.prepend === 'function') {
+          docChoose.replaceChildren(glyph('document'), element('span', '解析文档'));
+        }
         let docReview = null, docAbort = null, docRequest = 0;
         function fileBusy() { return !!(reading || picked || ownerCheck); }
         function allowFile() {
@@ -4279,8 +4397,12 @@ window.__ModuleLoader__.load({
             : '附件只在本页保留，发送前需确认。切页或隐藏后移除。';
         }
         function consoleReady() {
-          return api.local === true && Number.isInteger(current.consolePort) &&
-            current.consolePort > 0 && current.consolePort <= 65535;
+          return canCallServices();
+        }
+        function consoleGateText(suffix) {
+          if (api.standalone !== true && !api.local) return '本机控制台未连接（仅本机回环可用），' + suffix;
+          if (current.state === 'expired') return '状态已过期，正在重新核对，请稍后重试。';
+          return '尚未核对到本机控制台端口，正在重新核对，请稍后重试。';
         }
         async function blobToBase64(blob, signal) {
           const bytes = new Uint8Array(await desktopFileRead(blob.arrayBuffer(), signal));
@@ -4370,7 +4492,7 @@ window.__ModuleLoader__.load({
             if (session.frame?.epoch !== epoch) return;
             if (!consoleReady()) {
               meta.textContent = file.name;
-              note.textContent = '本机控制台未连接（仅本机回环可用），无法在本机解析文档。';
+              note.textContent = consoleGateText('无法在本机解析文档。');
               return;
             }
             note.textContent = '正在本机解析（不上传原文件）…';
@@ -4491,7 +4613,7 @@ window.__ModuleLoader__.load({
             async function optInImage() {
               if (!open() || ownerCheck || sanitizing || sanitized) return;
               if (!consoleReady()) {
-                note.textContent = '本机控制台未连接（仅本机回环可用），无法执行去 EXIF 入模预处理。';
+                note.textContent = consoleGateText('无法执行去 EXIF 入模预处理。');
                 return;
               }
               if (!item.blob) { note.textContent = '图片数据不可用，请重新选择。'; return; }
@@ -5012,7 +5134,8 @@ window.__ModuleLoader__.load({
           const messages = frame.messages;
           const cardsStamp = row => JSON.stringify((row?.cards || []).map(card => ({
             id: card?.id, kind: card?.kind, status: card?.status, title: card?.title,
-            detail: card?.detail, expired: Number.isFinite(Number(card?.expiresInMs)) ? Number(card.expiresInMs) <= 0 : false,
+            detail: card?.detail, code: card?.code, reason: card?.reason,
+            expired: Number.isFinite(Number(card?.expiresInMs)) ? Number(card.expiresInMs) <= 0 : false,
           })));
           // Keep the compose field, selection and earlier messages stable as the last reply streams in.
           let first = 0;
@@ -5640,9 +5763,13 @@ window.__ModuleLoader__.load({
             if (op === 'decide') {
               const shown = [...frame.messages].reverse().flatMap(row => row.cards || [])
                 .find(card => card.id === opts.card.id);
+              const reasonText = shown?.status === 'failed' && typeof shown.reason === 'string' && dialogText(shown.reason, 240)
+                ? ' 原因：' + shown.reason : '';
+              const lockedText = shown?.code === 'mail-send-uncertain-locked'
+                ? ' 邮件发送结果未确认，已锁定自动重发，请先在发件记录核对。' : '';
               say(shown?.status === 'done' ? '已执行，可在对应页面查看结果。' :
                 shown?.status === 'cancelled' ? '已取消，没有写入任何内容。' :
-                shown?.status === 'failed' ? '未能执行，请先到对应页面核对，避免重复提交。' :
+                shown?.status === 'failed' ? '未能执行，请先到对应页面核对，避免重复提交。' + reasonText + lockedText :
                 shown?.status === 'expired' ? '提案已过期，请重新发起。' : '');
             } else if (frame.state === 'streaming') {
               if (notices.children.length) say('');
@@ -5667,7 +5794,38 @@ window.__ModuleLoader__.load({
               }
             }
             else if (frame.state === 'stopped') say('已停止生成，可以继续提问。');
-            else if (frame.state === 'error') say('回复未完成，本次请求可能已计费。可重新编辑提问，确认后发送。');
+            else if (frame.state === 'error') {
+              const err = isObject(frame.error) ? frame.error : null;
+              const hasDetail = err && dialogText(err.text, 240) && (err.accepted === false || err.accepted === true);
+              if (hasDetail && err.accepted === false) {
+                say('回复未完成：' + err.text + '（未发出 / 未计费）');
+                if (!notices.querySelector?.('.wh-desk-edit-retry')) {
+                  const editAgain = button('重新编辑提问', () => {
+                    if (!live() || session.frame !== frame || busy()) return;
+                    const lastAsk = frame.messages.findLast(row => row.role === 'user');
+                    if (lastAsk) fill(lastAsk.text);
+                  });
+                  editAgain.className = 'wh-primary wh-desk-edit-retry';
+                  notices.append(editAgain);
+                }
+              } else if (hasDetail) {
+                say('回复未完成：' + err.text + '。本次请求可能已计费。');
+                const ask = frame.messages.findLast(row => row.role === 'user');
+                if (ask && !ask.attachment) {
+                  const retryTurn = button('重试本轮', () => {
+                    if (!live() || busy() || session.unconfirmed || session.frame !== frame) return;
+                    void request('send', ask.text);
+                  });
+                  retryTurn.className = 'wh-primary wh-desk-retry-turn';
+                  const editAgain = button('重新编辑提问', () => {
+                    if (!live() || session.frame !== frame || busy()) return;
+                    fill(ask.text);
+                  });
+                  editAgain.className = 'wh-desk-edit-retry';
+                  notices.append(retryTurn, editAgain);
+                }
+              } else say('回复未完成，本次请求可能已计费。可重新编辑提问，确认后发送。');
+            }
             else say('');
             if (desktopFeedback && op === 'read') {
               notices.prepend?.(element('span', desktopFeedback));
@@ -5971,6 +6129,7 @@ window.__ModuleLoader__.load({
               if (when) input.value = when.replace(' ', 'T');
               label.append(input);
               extra.push(label);
+              if (op === 'reschedule') extra.push(element('small', '默认静默时段 23:30–08:30 顺延', 'wh-note'));
               // Suggestions only fill the editable time. The task's latest
               // revision and the ordinary explicit confirmation still govern the write.
               const data = fromDay?.data;
@@ -7386,7 +7545,10 @@ window.__ModuleLoader__.load({
           page: frame.page, items: matches, total: matches.length, result: frame.result };
       }
 
-      async function taskRequest(request) {
+      function taskRequest(request) {
+        return coordinatedForeground(() => taskRequestNow(request));
+      }
+      async function taskRequestNow(request, retryAttempt = 0) {
         if (disposed || clearTaskScreen(doc.hidden) || doc.hidden) return;
         const target = approvedTask;
         if (target) {
@@ -7428,9 +7590,11 @@ window.__ModuleLoader__.load({
         taskCall = call;
         readingHit = '';
         if (finding || request.op === 'readingClose') readingJump = false;
+        const prevTasks = tasks, prevTaskDeadline = taskDeadline;
         clearTimeout(taskExpiry);
         clearNotificationPolicy();
         taskDeadline = 0;
+        let hostBusyRetry = null;
         const start = Date.now();
         const exporting = request.op === 'export' && page === 'tasks' && tasks?.state === 'ready';
         const expected = exporting && { total: tasks.total, until: tasks.until };
@@ -7451,6 +7615,37 @@ window.__ModuleLoader__.load({
           if (disposed || taskCall !== call) return;
           if (doc.hidden) { clearTaskScreen(true); return; }
           if (call.signal.aborted) throw new Error();
+          if (result?.ok === false) {
+            const code = result.error?.code || 'bad';
+            if (code === 'busy') {
+              const connectOp = ['connect', 'appConnect', 'readingConnect'].includes(request.op);
+              const writeOp = Object.hasOwn(verbs, request.op) ||
+                ['appApply', 'appCancel', 'appPrepare'].includes(request.op);
+              taskDeadline = prevTaskDeadline;
+              if (prevTasks?.state === 'ready' && taskDeadline > Date.now()) {
+                taskExpiry = setTimeout(() => { forgetTasks(); render(); }, taskDeadline - Date.now());
+              }
+              const keepPrev = prevTasks && prevTasks.state !== 'working';
+              if (connectOp) {
+                const failedAll = retryAttempt >= 2;
+                if (!failedAll) hostBusyRetry = { attempt: retryAttempt + 1, delay: retryAttempt === 0 ? 350 : 800 };
+                tasks = keepPrev ? { ...prevTasks, result: failedAll ? 'connectBusyFailed' : 'connectBusy' } :
+                  { state: failedAll ? 'connectBusyFailed' : 'connectBusy' };
+              } else if (writeOp) {
+                tasks = keepPrev ? { ...prevTasks, result: 'writeBusy' } : { state: 'writeBusy' };
+              } else {
+                tasks = keepPrev ? prevTasks : { state: 'busy' };
+              }
+              return;
+            }
+            if (code === 'slot-full' || code === 'need-connect') {
+              if (app) appView = null;
+              else if (reading) readingView = null;
+              else if (request.op !== 'disconnect') taskView = null;
+              tasks = { state: code };
+              return;
+            }
+          }
           tasks = result?.ok ? result.value : { state: result?.error?.code || 'bad' };
           if (target) {
             if (Date.now() < start || target !== approvedTask || bridgeSession !== target.bridge) {
@@ -7548,6 +7743,12 @@ window.__ModuleLoader__.load({
               (app && page === 'social' && content.querySelector('.wh-apps button')) ||
               content.querySelector('.wh-tasks button');
             focus?.focus();
+            if (hostBusyRetry && !disposed && !doc.hidden) {
+              const { attempt, delay } = hostBusyRetry;
+              waitTimer(taskRetryTimers, delay, () => {
+                if (!taskCall && !doc.hidden) void taskRequestNow(request, attempt);
+              });
+            }
           }
         }
       }
@@ -7593,6 +7794,11 @@ window.__ModuleLoader__.load({
         replyAccepted: '已提交到 QQ 主人私聊。请在 QQ 核对是否送达。',
         replyInvalid: '本次回答未获接受。问题或授权可能已失效，不会重发。',
         closeUnknown: '未能核实断开结果。可在 QQ 主人私聊发送“撤销记忆”。',
+        writeBusy: '系统正忙，本次未提交，请稍后重试。',
+        connectBusy: '连接正忙，正在自动重试…',
+        connectBusyFailed: '连接正忙，自动重试未完成，请点击重试。',
+        'slot-full': '当前打开视图过多，请关闭部分页面或稍后重试。',
+        'need-connect': '尚未连接，请先连接（点击连接按钮）。',
       };
       const memoryPanel = element('section', '', 'wh-tasks wh-memory');
       memoryPanel.setAttribute('aria-label', '私人记忆');
@@ -7816,6 +8022,7 @@ window.__ModuleLoader__.load({
         memoryDeadline = memoryStarted = 0;
         memoryNotice = memoryRisk;
         if (release) {
+          clearTimerSet(memoryRetryTimers);
           memoryView = memoryGrant = memoryPending = null;
           memoryCollect = false;
         }
@@ -7830,12 +8037,16 @@ window.__ModuleLoader__.load({
         paintMemory();
         return true;
       }
-      async function askMemory(op, changes) {
+      function askMemory(op, changes, retrying = false) {
+        return coordinatedForeground(() => askMemoryNow(op, changes, retrying, 0));
+      }
+      async function askMemoryNow(op, changes, retrying = false, retryAttempt = 0) {
         const connecting = op === 'memoryConnect', closing = op === 'memoryClose', asking = op === 'memoryAsk';
         const exporting = op === 'memoryExport', inbox = op === 'memoryInbox', replying = op === 'memoryReply';
         const draftInbox = op === 'memoryDraftInbox';
         if (disposed || !memoryPage() || doc.hidden || memoryCall || checkMemory() || !memoryEntryLive() ||
-            (!dialogAccess() && !(current.state === 'expired' && (memoryView || (memoryEntry && current.privateRoute)))) || (connecting ? memoryView : !memoryView)) return;
+            (!dialogAccess() && !(current.state === 'expired' && (memoryView || (memoryEntry && current.privateRoute)))) ||
+            (connecting ? (retrying ? !memoryView : !!memoryView) : !memoryView)) return;
         const chatInbox = page === 'chat' && memoryEntry?.inbox;
         if (memoryEntry && !chatInbox && !memoryEntry.text && (connecting || op === 'memoryRead')) return;
         if (memoryEntry && memoryCollect && !memoryGrant && !closing) return;
@@ -7873,13 +8084,18 @@ window.__ModuleLoader__.load({
           deadline = Math.min(memoryDeadline, started + (asking ? 30000 : 10000));
           if (!exporting) memoryRisk = asking ? 'askUnknown' : 'writeUnknown';
         }
+        const prevMemoryFrame = memoryFrame, prevMemoryGrant = memoryGrant, prevMemoryPending = memoryPending;
+        const prevMemoryStarted = memoryStarted, prevMemoryDeadline = memoryDeadline, prevMemoryReply = memoryReply;
         if (connecting) {
           watchGrant();
-          memoryView = randomId();
-          memoryCollect = page === 'memory' && !memoryEntry && memoryPanel.querySelector('.wh-memory-collect')?.checked === true;
+          if (!retrying || !memoryView) memoryView = randomId();
+          if (!retrying) {
+            memoryCollect = page === 'memory' && !memoryEntry && memoryPanel.querySelector('.wh-memory-collect')?.checked === true;
+          }
           if (memoryCollect) request.collect = 'draft-v1';
         }
         if (draftInbox) memoryCollect = false;
+        if (!retrying) clearTimerSet(memoryRetryTimers);
         resetMemory();
         mobileCall = inbox || replying || !!request.mobile;
         exportSelection = selection;
@@ -7915,6 +8131,37 @@ window.__ModuleLoader__.load({
           }
           paintMemory(true);
         };
+        const restoreBusy = (noticeKey, retryDelay = 0) => {
+          if (disposed || memoryCall !== call) return;
+          clearTimeout(memoryTimer);
+          memoryCall = null;
+          memoryTimer = null;
+          memoryRisk = '';
+          mobileCall = false;
+          exportSelection = null;
+          clearMemoryCandidate();
+          memoryNotice = noticeKey;
+          if ((changes || replying) && prevMemoryFrame && prevMemoryDeadline > Date.now()) {
+            memoryFrame = prevMemoryFrame;
+            memoryGrant = prevMemoryGrant;
+            memoryPending = prevMemoryPending;
+            memoryReply = prevMemoryReply;
+            memoryStarted = prevMemoryStarted;
+            memoryDeadline = prevMemoryDeadline;
+            memoryTimer = setTimeout(() => {
+              if (memoryFrame === prevMemoryFrame) checkMemory(doc.hidden, true);
+            }, Math.max(0, memoryDeadline - Date.now()));
+          } else {
+            memoryFrame = null;
+            memoryDeadline = memoryStarted = 0;
+          }
+          paintMemory(true);
+          if (retryDelay > 0) {
+            waitTimer(memoryRetryTimers, retryDelay, () => {
+              if (!memoryCall && !doc.hidden && memoryView) void askMemoryNow('memoryConnect', undefined, true, retryAttempt + 1);
+            });
+          }
+        };
         const failed = () => finish(memoryRisk || (draftInbox ? 'draftUnavailable' : inbox ? 'inboxUnavailable' : closing ? 'closeUnknown' : exporting ? 'exportFailed' : 'unavailable'));
         memoryTimer = setTimeout(failed, deadline - started);
         paintMemory();
@@ -7936,7 +8183,14 @@ window.__ModuleLoader__.load({
               return;
             }
             if (code === 'denied' || code === 'forbidden') { finish(memoryRisk || 'denied', true); return; }
-            if (code === 'busy') { finish(memoryRisk || 'busy', connecting); return; }
+            if (code === 'busy') {
+              if (connecting) {
+                if (retryAttempt < 2) restoreBusy('connectBusy', retryAttempt === 0 ? 350 : 800);
+                else restoreBusy('connectBusyFailed', 0);
+              } else restoreBusy(changes ? 'writeBusy' : 'busy', 0);
+              return;
+            }
+            if (code === 'slot-full' || code === 'need-connect') { memoryRisk = ''; finish(code, true); return; }
           }
           const frame = result?.ok === true && result.value;
           const now = Date.now();
@@ -8167,7 +8421,14 @@ window.__ModuleLoader__.load({
             else status.textContent += memoryRisk ? ' 请到记忆管理核对结果，不要重复提交。' : ' 草稿已清除，需要时请收起后重新输入。';
             if (memoryView) tools.append(action('断开记忆', 'memoryClose'));
           } else if (memoryView) {
-            tools.append(action('重新读取记忆', 'memoryRead', 'wh-primary'), action('断开记忆', 'memoryClose'));
+            if (memoryNotice === 'connectBusyFailed' || memoryNotice === 'connectBusy') {
+              const retry = button('重试', () => {
+                if (retry.isConnected !== false) void askMemory('memoryConnect', undefined, true);
+              });
+              retry.className = 'wh-primary';
+              tools.append(retry);
+            } else tools.append(action('重新读取记忆', 'memoryRead', 'wh-primary'));
+            tools.append(action('断开记忆', 'memoryClose'));
           } else if (dialogAccess() || (memoryEntry && current.privateRoute)) {
             if (!memoryEntry) {
               tools.className += ' wh-resource-connect';
@@ -8383,6 +8644,11 @@ window.__ModuleLoader__.load({
         unavailable: '暂时无法核对偏好。请检查桥接版本和主人权限。',
         closeUnknown: '暂未核实断开结果，请重新读取偏好核对授权。',
         unknown: '未能核实更改结果。请先重新读取偏好，避免重复提交。',
+        writeBusy: '系统正忙，本次未提交，请稍后重试。',
+        connectBusy: '连接正忙，正在自动重试…',
+        connectBusyFailed: '连接正忙，自动重试未完成，请点击重试。',
+        'slot-full': '当前打开视图过多，请关闭部分页面或稍后重试。',
+        'need-connect': '尚未连接，请先连接（点击连接按钮）。',
       };
       let preferenceView, preferenceGrant, preferenceFrame, preferenceCall, preferenceTimer;
       let preferenceStarted = 0, preferenceDeadline = 0, preferenceChoice = '', preferenceNotice = '', preferenceWriting = false;
@@ -8414,7 +8680,10 @@ window.__ModuleLoader__.load({
         preferenceStarted = preferenceDeadline = 0;
         preferenceChoice = '';
         preferenceNotice = preferenceWriting ? 'unknown' : '';
-        if (release) preferenceView = preferenceGrant = null;
+        if (release) {
+          clearTimerSet(preferenceRetryTimers);
+          preferenceView = preferenceGrant = null;
+        }
         content.querySelector('.wh-preference')?.replaceChildren();
       }
       function checkPreference(hidden = false, elapsed = false) {
@@ -8426,11 +8695,14 @@ window.__ModuleLoader__.load({
         paintPreference();
         return true;
       }
-      async function askPreference(op) {
+      function askPreference(op, retrying = false) {
+        return coordinatedForeground(() => askPreferenceNow(op, retrying, 0));
+      }
+      async function askPreferenceNow(op, retrying = false, retryAttempt = 0) {
         const connecting = op === 'preferenceConnect', closing = op === 'preferenceClose', saving = op === 'preferenceSave';
         if (disposed || page !== 'memory' || doc.hidden || preferenceCall || checkPreference() ||
             (!dialogAccess() && !(current.state === 'expired' && preferenceView)) ||
-            (connecting ? preferenceView : !preferenceView)) return;
+            (connecting ? (retrying ? !preferenceView : !!preferenceView) : !preferenceView)) return;
         const request = { op };
         const started = Date.now();
         let deadline = started + 10000;
@@ -8441,7 +8713,11 @@ window.__ModuleLoader__.load({
           deadline = Math.min(deadline, preferenceDeadline);
           preferenceWriting = true;
         }
-        if (connecting) { watchGrant(); preferenceView = randomId(); }
+        if (connecting) {
+          watchGrant();
+          if (!retrying || !preferenceView) preferenceView = randomId();
+        }
+        if (!retrying) clearTimerSet(preferenceRetryTimers);
         forgetPreference();
         const call = preferenceCall = new AbortController();
         preferenceStarted = started;
@@ -8476,7 +8752,20 @@ window.__ModuleLoader__.load({
           if (result?.ok === false) {
             const code = result.error?.code;
             if (code === 'denied' || code === 'forbidden') { finish('denied', true); return; }
-            if (code === 'busy') { finish('busy', connecting); return; }
+            if (code === 'busy') {
+              preferenceWriting = false;
+              if (connecting) {
+                if (retryAttempt < 2) {
+                  finish('connectBusy', false);
+                  const delay = retryAttempt === 0 ? 350 : 800;
+                  waitTimer(preferenceRetryTimers, delay, () => {
+                    if (!preferenceCall && !doc.hidden && preferenceView) void askPreferenceNow('preferenceConnect', true, retryAttempt + 1);
+                  });
+                } else finish('connectBusyFailed', false);
+              } else finish(saving ? 'writeBusy' : 'busy', false);
+              return;
+            }
+            if (code === 'slot-full' || code === 'need-connect') { preferenceWriting = false; finish(code, true); return; }
             if (code === 'bad-request') { finish('unavailable', !saving); return; }
           }
           const frame = result?.ok === true && result.value;
@@ -8586,7 +8875,15 @@ window.__ModuleLoader__.load({
             '更改结果尚未核实。请重新连接并查看当前偏好，避免重复提交。' : preferenceNotes[preferenceNotice] ||
               (preferenceView ? preferenceNotes.hidden : scope + keep);
           if (preferenceView) {
-            tools.append(action('重新读取偏好', 'preferenceRead', 'wh-primary'), action('断开偏好', 'preferenceClose'));
+            if (preferenceNotice === 'connectBusy' || preferenceNotice === 'connectBusyFailed') {
+              const reconnect = (label, cls) => {
+                const el = button(label, () => { if (el.isConnected !== false) void askPreference('preferenceConnect', true); });
+                el.className = cls;
+                return el;
+              };
+              tools.append(reconnect('重试', 'wh-primary'), reconnect('连接对话偏好', ''));
+            } else tools.append(action('重新读取偏好', 'preferenceRead', 'wh-primary'));
+            tools.append(action('断开偏好', 'preferenceClose'));
           } else if (dialogAccess()) {
             tools.className += ' wh-resource-connect';
             tools.append(action('连接对话偏好', 'preferenceConnect', 'wh-primary'));
@@ -9841,7 +10138,7 @@ window.__ModuleLoader__.load({
 
       // Mail shares only its independent view nonce across the two entry points.
       // Never append a mailbox, mailbox command or draft to a dialog frame.
-      let mailView, mailGrant, mailFrame, mailCall, mailTimer, mailPoll, mailTimeout;
+      let mailView, mailGrant, mailFrame, mailCall, mailTimer, mailPoll, mailTimeout, mailFocusNotice = false;
       let mailClock, mailDeadline = 0, mailStarted = 0, mailBriefing = false, temporaryMail = false, preferredAlias = '';
       const mailPage = () => page === 'mail' || (page === 'chat' && temporaryMail);
       const mailAccess = () => dialogAccess() || (current.state === 'expired' && (mailView || dialogView));
@@ -10029,7 +10326,7 @@ window.__ModuleLoader__.load({
         if (sending && (!prior || Date.now() >= mailDeadline)) { checkMail(); return; }
         const alias = data.alias ?? prior?.alias;
         const wanted = connecting || reading ? preferredAlias : op === 'mailFetch' ? alias : '';
-        forgetTasks();
+        forgetTasks(connecting);
         if (connecting) watchGrant();
         forgetMail(connecting, !closing);
         preferredAlias = wanted;
@@ -10040,6 +10337,7 @@ window.__ModuleLoader__.load({
           if (disposed || mailCall !== call) return;
           forgetMail(release || closing, !closing && !release);
           mailFrame = { state: closing && !['denied', 'closed'].includes(state) ? 'closeUnknown' : state };
+          mailFocusNotice = ['setup', 'unpaired', 'denied', 'busy'].includes(mailFrame.state);
           render();
         };
         const view = mailView;
@@ -10059,7 +10357,8 @@ window.__ModuleLoader__.load({
             fail(state === 'closed' ? 'closed' : 'denied', true);
             return;
           }
-          if (state === 'busy') { fail('busy', connecting || value?.state === 'busy'); return; }
+          if (state === 'busy') { fail('busy', result?.ok ? (connecting || value?.state === 'busy') : false); return; }
+          if (value?.state === 'setup' || value?.state === 'unpaired') { fail(value.state, true); return; }
           if (closing || !validMail(value) || (sending && state !== 'ready')) {
             fail('unknown', connecting);
             return;
@@ -10192,6 +10491,7 @@ window.__ModuleLoader__.load({
         section.setAttribute('aria-label', '独立邮件授权');
         content.append(section);
         const active = () => !disposed && !doc.hidden && section.isConnected && frame === mailFrame && mailPage();
+        const panelButtons = [];
         const action = (text, run, cls = '') => {
           const node = button(text, () => {
             if (node.disabled || !node.isConnected || !active()) return;
@@ -10199,12 +10499,15 @@ window.__ModuleLoader__.load({
             if (node.isConnected && active()) run();
           });
           node.className = cls;
+          panelButtons.push(node);
           return node;
         };
         const note = (text, cls = 'wh-mail-status') => {
           const paragraph = element('p', text, cls);
           paragraph.setAttribute('role', 'status');
+          paragraph.setAttribute('aria-live', 'polite');
           section.append(paragraph);
+          return paragraph;
         };
         const bar = element('div', '', 'wh-task-tools');
         const heading = element('strong', mailBriefing ? '今天的重要邮件' : temporaryMail ? '临时邮件' : '查信与本地草稿');
@@ -10221,20 +10524,27 @@ window.__ModuleLoader__.load({
         const disconnect = () => askMail('mailClose');
         if (mailView && frame?.state !== 'pending') bar.append(action('断开邮件', disconnect));
         section.append(bar);
-        if (mailCall) { note('正在核对邮件状态…'); return; }
+        if (mailCall) {
+          section.setAttribute('aria-busy', 'true');
+          note('正在核对邮件状态…');
+        }
         if (frame?.state !== 'ready') {
           const notices = {
             closed: '邮件授权已断开。本机保存的草稿仍保留。',
-            denied: '本机尚未配对邮箱账户，或连接暂未就绪。可先在配置向导中预设邮件白名单规则，完成邮箱配对后再连接。',
+            setup: '尚未配置邮箱保险库（需本机终端执行 npm run mail -- init 初始化独立密钥）。',
+            unpaired: '已启用保险库但尚未绑定邮箱（需本机终端执行 npm run mail -- connect ... 完成绑定）。',
+            denied: '本机尚未配对邮箱账户，或邮件连接被拒绝。请核对邮箱账户授权与配对状态后再连接。',
             busy: '邮件通道正忙。请检查原窗口的申请或授权，稍后再试。',
             closeUnknown: '已清空本页，未能确认断开。请在 QQ 主人私聊发送“撤销邮件”。',
             hidden: '邮件已收起，重新读取时会核对授权。',
             timeout: '核对超时。请先重新读取邮件状态，不要重复操作。',
             unknown: '暂时无法核实结果，请先核对邮件状态或本地草稿，避免重复操作。',
           };
-          if (notices[frame?.state]) note(notices[frame.state]);
+          let statusNote = null;
+          if (notices[frame?.state]) statusNote = note(notices[frame.state]);
           if (!mailAccess()) {
             note('邮件暂不可用。请刷新运行状态，核对主人私聊和委托权限。');
+            if (mailCall) for (const node of panelButtons) node.disabled = true;
             return;
           }
           if (mailBriefing) note('我可以根据今天收到的未读邮件标题，帮你找出可能要回复、即将截止或时间有变的事项。先连接邮件，再选择账户查未读。');
@@ -10267,8 +10577,13 @@ window.__ModuleLoader__.load({
             if (page === 'mail') connect.prepend?.(glyph('pair'));
             controls.append(connect);
           }
-          if (frame?.state === 'denied') controls.append(button('打开配置向导', () => openOnboardingWizard()));
           section.append(controls);
+          if (mailCall) for (const node of panelButtons) node.disabled = true;
+          if (mailFocusNotice && statusNote && !mailCall) {
+            mailFocusNotice = false;
+            statusNote.tabIndex = -1;
+            statusNote.focus();
+          }
           return;
         }
 
@@ -10556,9 +10871,16 @@ window.__ModuleLoader__.load({
               element('p', '只想核对配对数量和组件状态？可单独授权应用台，在 QQ 主人私聊发送“撤销应用台”即可断开。'));
           } else section.append(element('h3', '我的应用'), element('p', '通过 QQ 主人私聊授权，查看连接和排程。可随时发送“撤销应用台”。'));
           if (current.state === 'expired' && !resumeScreen('appRead')) { section.append(primary('刷新运行状态', () => load())); return; }
-          if (appView) section.append(primary('重新读取应用', () => ask('appRead')));
-          if (current.state === 'expired') return;
-          section.append((appView ? button : primary)('连接应用台', () => ask('appConnect')));
+          if (appView) {
+            const busyConnect = tasks?.state === 'connectBusy' || tasks?.state === 'connectBusyFailed' ||
+              tasks?.result === 'connectBusy' || tasks?.result === 'connectBusyFailed';
+            section.append(primary(busyConnect ? '重试' : '重新读取应用',
+              () => ask(busyConnect ? 'appConnect' : 'appRead')));
+          } else {
+            if (current.state === 'expired') return;
+            section.append(primary('连接应用台', () => ask('appConnect')));
+            return;
+          }
           return;
         }
         const when = n => new Date(n).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric',
@@ -10568,7 +10890,7 @@ window.__ModuleLoader__.load({
           element('small', '授权至 ' + when(tasks.until)),
           button('刷新应用', () => ask('appRead')), button('断开应用台', () => ask('appClose')));
         section.append(toolbar);
-        if (tasks.result) notice(result[tasks.result] || noticesForTasks.bad);
+        if (tasks.result) notice(result[tasks.result] || noticesForTasks[tasks.result] || noticesForTasks.bad);
         if (page === 'mail') {
           if (info.mail) drawMail(section, info.mail, when);
           else section.append(element('p', '未收到邮箱绑定状态，请核对桥接版本和本机邮箱组件。'));
@@ -10642,7 +10964,12 @@ window.__ModuleLoader__.load({
         const details = element('details');
         details.append(element('summary', '查看其他功能开关'));
         details.append(element('p', '这里显示当前配置和缺少的依赖。更多设置请在原控制台核对。', 'wh-note'));
-        drawBoards(details, info.boards);
+        let boardsBuilt = false;
+        details.addEventListener('toggle', () => {
+          if (boardsBuilt || !details.open) return;
+          boardsBuilt = true;
+          drawBoards(details, Array.isArray(info.boards) ? info.boards : []);
+        });
         section.append(details);
       }
 
@@ -11715,8 +12042,18 @@ window.__ModuleLoader__.load({
                 const nextAt = Number(json.nextCheckAt);
                 const nextText = Number.isFinite(nextAt) && nextAt > 0
                   ? '（下次核对 ' + new Date(nextAt).toLocaleString('zh-CN', { hour12: false }) + '）' : '';
-                taskCreateNotice = typeof json.note === 'string' && json.note.trim()
+                const baseNotice = typeof json.note === 'string' && json.note.trim()
                   ? json.note.trim() : '已创建委托：' + createdGoal + nextText;
+                const reqAt = Number(json.requestedNextCheckAt);
+                let postponedText = '';
+                if (json.requestedNextCheckAt && json.nextCheckAt && json.requestedNextCheckAt !== json.nextCheckAt &&
+                    Number.isFinite(reqAt) && reqAt > 0 && Number.isFinite(nextAt) && nextAt > 0) {
+                  const fmt = stamp => new Date(stamp).toLocaleString('zh-CN', { hour12: false });
+                  postponedText = '已顺延至 ' + fmt(nextAt) + '（原 ' + fmt(reqAt) + ' 落在静默时段）';
+                }
+                const warnText = Array.isArray(json.warnings) ?
+                  json.warnings.filter(w => typeof w === 'string' && w.trim() && w.length <= 200).slice(0, 3).map(w => w.trim()).join(' ') : '';
+                taskCreateNotice = [postponedText, warnText, baseNotice].filter(Boolean).join(' ');
                 if (page === 'tasks' && tasks?.state === 'ready' && !taskCall) void taskRequest({ op: 'list', page: 0 });
                 else render();
               } catch (error) {
@@ -11727,7 +12064,7 @@ window.__ModuleLoader__.load({
             };
             const actions = element('div', '', 'wh-task-tools');
             actions.append(submit, cancel);
-            form.append(goalLabel, timeLabel, shortcuts, note, actions);
+            form.append(goalLabel, timeLabel, shortcuts, element('p', '默认静默时段 23:30–08:30 顺延', 'wh-note'), note, actions);
             wrap.append(form);
           };
           renderCreate();
@@ -11791,6 +12128,10 @@ window.__ModuleLoader__.load({
           if (tasks?.state) notice(noticesForTasks[tasks.state] || noticesForTasks.bad);
           section.append(element('p', '通过 QQ 主人私聊临时授权本页。只显示你的委托，可随时发送“撤销任务台”。'));
           if (current.state === 'expired' && !resumeScreen('list')) { section.append(primary('刷新运行状态', () => load())); return; }
+          if (taskView && tasks?.state === 'connectBusyFailed') {
+            section.append(primary('重试', () => ask('connect')));
+            return;
+          }
           if (taskView) section.append(primary('重新读取委托', () => open(0)));
           if (taskView && ['exported', 'incomplete'].includes(tasks?.state)) {
             section.append(button('断开授权', () => ask('disconnect')));
@@ -12214,8 +12555,7 @@ window.__ModuleLoader__.load({
         content.append(panel);
         let call = null;
 
-        const localPermitted = () => api.local === true && Number.isInteger(current.consolePort) &&
-          current.consolePort > 0 && current.consolePort <= 65535;
+        const localPermitted = () => canCallServices();
         const alive = () => !disposed && panel.isConnected && page === 'home';
         const sourceSpecs = [
           ['agenda', '日程', source => source.count],
@@ -12295,7 +12635,10 @@ window.__ModuleLoader__.load({
             body.replaceChildren();
             dateBadge.textContent = '';
             quietBadge.hidden = true;
-            note.textContent = '本机控制台未连接（仅本机回环与已核对端口可用），跨源简报暂不可用。';
+            note.textContent = !api.local && api.standalone !== true ?
+              '本机控制台未连接（仅本机回环可用），跨源简报暂不可用。' :
+              current.state === 'expired' ? '状态已过期，正在重新核对，跨源简报暂不可用。' :
+              '尚未核对到本机控制台端口，正在重新核对，跨源简报暂不可用。';
             return;
           }
           call?.abort();
@@ -12557,6 +12900,7 @@ window.__ModuleLoader__.load({
         pkmSaveNote.hidden = true;
         pkmSave.className = 'wh-primary';
         pkmSave.disabled = true;
+        pkmSave.title = '请先通过上方试检';
         pkmBox.append(element('h4', '本地知识库（PKM）目录试检'), pkmInput, pkmBtn, pkmOut, pkmSave, pkmSaveNote);
         const calBox = element('div', '', 'wh-onboard-probe');
         calBox.dataset.probe = 'calendar';
@@ -12580,6 +12924,7 @@ window.__ModuleLoader__.load({
         calSaveNote.hidden = true;
         calSave.className = 'wh-primary';
         calSave.disabled = true;
+        calSave.title = '请先通过上方试检';
         calBox.append(element('h4', '日历源地址校验'), calKind, calUrl, calBtn, calOut, calSave, calSaveNote);
         const mailBox = element('div', '', 'wh-onboard-probe');
         mailBox.dataset.probe = 'mail';
@@ -12603,6 +12948,7 @@ window.__ModuleLoader__.load({
         mailSaveNote.hidden = true;
         mailSave.className = 'wh-primary';
         mailSave.disabled = true;
+        mailSave.title = '请先通过上方试检';
         const mailSaveHint = element('small', '仅保存收件白名单与每日上限，不开启自动发信。', 'wh-onboard-save-hint');
         mailBox.append(element('h4', '邮件白名单规则校验'), mailRecipients, mailLimit, mailBtn, mailOut, mailSave, mailSaveHint, mailSaveNote);
         const probeSaves = {
@@ -12616,10 +12962,33 @@ window.__ModuleLoader__.load({
         const invalidateSave = kind => {
           const ctl = probeSaves[kind];
           ctl.btn.disabled = true;
+          ctl.btn.title = '请先通过上方试检';
           ctl.note.hidden = true;
           ctl.note.textContent = '';
           ctl.note.dataset.state = '';
         };
+        const notifySaveBlocked = kind => {
+          const ctl = probeSaves[kind];
+          if (!ctl || closed || disposed) return;
+          if (ctl.note.dataset.state !== 'ok') {
+            ctl.note.hidden = false;
+            ctl.note.dataset.state = 'blocked';
+            ctl.note.textContent = '请先通过上方试检：试检通过后才能保存并启用。';
+          }
+          statusLine.textContent = '请先通过上方试检（试检全程只读，通过后才能保存并启用）。';
+        };
+        const guardDisabledSave = event => {
+          if (closed || disposed) return;
+          for (const [kind, ctl] of Object.entries(probeSaves)) {
+            if (!ctl.btn.disabled) continue;
+            const rect = ctl.btn.getBoundingClientRect?.();
+            const inRect = rect && rect.width > 0 && rect.height > 0 && typeof event.clientX === 'number' &&
+              event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+            if (event.target === ctl.btn || inRect) { notifySaveBlocked(kind); break; }
+          }
+        };
+        pane2.addEventListener('pointerdown', guardDisabledSave, true);
+        pane2.addEventListener('click', guardDisabledSave, true);
         pkmInput.oninput = () => invalidateSave('pkm');
         calKind.onchange = () => invalidateSave('calendar');
         calUrl.oninput = () => invalidateSave('calendar');
@@ -12627,8 +12996,10 @@ window.__ModuleLoader__.load({
         mailLimit.oninput = () => invalidateSave('mail');
         async function saveProbe(kind) {
           const ctl = probeSaves[kind];
-          if (!ctl || ctl.btn.disabled || closed || disposed) return;
+          if (!ctl || closed || disposed) return;
+          if (ctl.btn.disabled) { notifySaveBlocked(kind); return; }
           ctl.btn.disabled = true;
+          ctl.btn.title = '请先通过上方试检';
           ctl.note.hidden = false;
           ctl.note.dataset.state = 'pending';
           ctl.note.textContent = '正在保存并启用…';
@@ -12643,6 +13014,7 @@ window.__ModuleLoader__.load({
             void loadStatus({ silent: true });
           } else {
             ctl.btn.disabled = false;
+            ctl.btn.title = '';
             ctl.note.dataset.state = 'blocked';
             ctl.note.textContent = '保存失败：' + failureText(result);
           }
@@ -12680,8 +13052,52 @@ window.__ModuleLoader__.load({
           }
           prevBtn.disabled = step === 1;
           nextBtn.disabled = step === 3;
+          const stepNotes = {
+            1: '第 1 步：选使用场景；可先预览变更，确认后才会写入配置（试检全程只读）。',
+            2: '第 2 步：试检全程只读 —— 不修改文件、不发起外网连接、不发送消息。',
+            3: '第 3 步：以下为当前运行自检，仅只读汇总；可随时点击「重新检测」。',
+          };
+          statusLine.textContent = stepNotes[step];
+          box.scrollTop = 0;
+          if (typeof box.scrollTo === 'function') {
+            try { box.scrollTo({ top: 0, behavior: 'instant' }); } catch { box.scrollTop = 0; }
+          }
         }
 
+        // 与配置 schema（FIELD_META / FEATURE_MODULES）一致的预设常用键中文标签；键名方言随构建同步映射
+        const schemaLabels = new Map([
+          ['features.life', '总开关：生活管家'],
+          ['features.lifeDigest', '总开关：生活简报'],
+          ['features.reminder', '总开关：定时提醒'],
+          ['features.share', '总开关：主动分享（旧链路）'],
+          ['features.shareModule', '总开关：分享引擎总闸'],
+          ['features.qzone', '总开关：空间说说'],
+          ['features.qzoneCommentReply', '总开关：空间评论回复'],
+          ['features.signature', '总开关：个性签名'],
+          ['features.dailyReport', '总开关：群日报'],
+          ['features.voice', '总开关：语音发送'],
+          ['features.outerWorld', '总开关：出门见闻'],
+          ['features.rice', '总开关：白饭余额感知'],
+          ['simulation.innerLife.enabled', '内心生活'],
+          ['simulation.dailyReport.enabled', '群日报'],
+          ['simulation.rice.enabled', '白饭余额感知'],
+          ['lifeButler.enabled', '生活管家总开关'],
+          ['lifeButler.digest.enabled', '早晚生活简报'],
+          ['reminders.enabled', '提醒'],
+        ]);
+        let schemaLabelsLoaded = false;
+        async function ensureSchemaLabels() {
+          if (schemaLabelsLoaded) return;
+          schemaLabelsLoaded = true;
+          const res = await callConsole({ method: 'GET', path: '/api/config/schema' });
+          if (!res || res.failed || res.status !== 200) { schemaLabelsLoaded = false; return; }
+          const fields = Array.isArray(res.json?.fields) ? res.json.fields : [];
+          for (const field of fields) {
+            if (field && typeof field.key === 'string' && field.key && typeof field.label === 'string' && field.label.trim()) {
+              schemaLabels.set(field.key, field.label.trim());
+            }
+          }
+        }
         const presetMeta = new Map();
         const presetCards = new Map();
         function renderPresets(presets) {
@@ -12723,7 +13139,10 @@ window.__ModuleLoader__.load({
           previewBtn.disabled = true;
           applyBtn.disabled = true;
           statusLine.textContent = '正在预览变更（仅校验，不写入配置）…';
-          const result = await callConsole({ method: 'POST', path: '/api/onboarding/preset', body: { presetId: selectedPreset, dryRun: true } });
+          const [result] = await Promise.all([
+            callConsole({ method: 'POST', path: '/api/onboarding/preset', body: { presetId: selectedPreset, dryRun: true } }),
+            ensureSchemaLabels(),
+          ]);
           if (!result) return;
           const json = result.json || {};
           if (result.failed || result.status !== 200 || json.ok !== true) {
@@ -12739,7 +13158,15 @@ window.__ModuleLoader__.load({
           for (const item of changes) {
             const key = String(item?.key || '');
             const flag = typeof item?.value === 'boolean' ? (item.value ? '开启' : '关闭') : String(item?.value);
-            list.append(element('li', key + ' → ' + flag));
+            const bareKey = key.includes('.') ? key.slice(key.indexOf('.') + 1) : '';
+            const label = String(item?.label || '').trim() || schemaLabels.get(key) || (bareKey && schemaLabels.get(bareKey)) || key;
+            const li = element('li', '', 'wh-onboard-change');
+            li.title = label === key ? (key + ' → ' + flag) : (label + '（' + key + ' → ' + flag + '）');
+            const headRow = element('div', '', 'wh-onboard-change-head');
+            headRow.append(element('strong', label, 'wh-onboard-change-label'),
+              element('span', flag, 'wh-onboard-change-flag'));
+            li.append(headRow, element('small', key + ' → ' + flag, 'wh-onboard-change-key'));
+            list.append(li);
           }
           if (!changes.length) list.append(element('li', '没有需要修改的配置项（当前配置已符合该预设）'));
           previewBox.append(list);
@@ -12830,10 +13257,12 @@ window.__ModuleLoader__.load({
               (samples.length ? ' · 示例：' + samples.join('、') : '');
             pkmOut.dataset.state = 'ok';
             pkmSave.disabled = false;
+            pkmSave.title = '';
           } else {
             pkmOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             pkmOut.dataset.state = 'blocked';
             pkmSave.disabled = true;
+            pkmSave.title = '请先通过上方试检';
           }
         }
         async function probeCalendar() {
@@ -12853,10 +13282,12 @@ window.__ModuleLoader__.load({
             calOut.textContent = '通过：' + String(json.message || '地址校验通过') + ' · 主机 ' + String(json.host || '');
             calOut.dataset.state = 'ok';
             calSave.disabled = false;
+            calSave.title = '';
           } else {
             calOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             calOut.dataset.state = 'blocked';
             calSave.disabled = true;
+            calSave.title = '请先通过上方试检';
           }
         }
         async function probeMail() {
@@ -12883,10 +13314,12 @@ window.__ModuleLoader__.load({
               ' 个、域名通配 ' + Number(json.domainCount || 0) + ' 个）· 每日上限 ' + Number(json.dailyLimit || 0) + ' 封';
             mailOut.dataset.state = 'ok';
             mailSave.disabled = false;
+            mailSave.title = '';
           } else {
             mailOut.textContent = '已拦截：' + (result.failed ? failureText(result) : String(json.message || failureText(result)));
             mailOut.dataset.state = 'blocked';
             mailSave.disabled = true;
+            mailSave.title = '请先通过上方试检';
           }
         }
 
@@ -12957,10 +13390,26 @@ window.__ModuleLoader__.load({
         starting: '正在确认模式', unreachable: '设置服务不可达', mode: '模式或管理员配置无效',
         'mode-write': '本地模式写入失败', presets: '无法取得有效预设清单', 'preset-unavailable': '当前聊天预设缺失或挂载失败',
       };
-      const cxClock = ts => ts ? new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) : '--:--:--';
+      const toMs = value => {
+        if (value === null || value === undefined || value === '') return 0;
+        if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+        const raw = String(value).trim();
+        if (!raw) return 0;
+        const numeric = Number(raw);
+        if (Number.isFinite(numeric)) return numeric;
+        const parsed = Date.parse(raw);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const cxModeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
+      const cxModeLabel = mode => cxModeLabels[mode] || mode || '—';
+      const cxClock = ts => {
+        const ms = toMs(ts);
+        return ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }) : '--:--:--';
+      };
       const cxAgo = ts => {
-        if (!ts) return '—';
-        const d = Date.now() - ts;
+        const ms = toMs(ts);
+        if (!ms) return '—';
+        const d = Date.now() - ms;
         if (d < 5000) return '刚刚';
         if (d < 60000) return Math.floor(d / 1000) + ' 秒前';
         if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
@@ -12968,8 +13417,9 @@ window.__ModuleLoader__.load({
         return Math.floor(d / 86400000) + ' 天前';
       };
       const cxCountdown = ts => {
-        if (!ts) return '未安排';
-        const d = ts - Date.now();
+        const ms = toMs(ts);
+        if (!ms) return '未安排';
+        const d = ms - Date.now();
         if (d <= 0) return '已到期';
         if (d < 60000) return Math.floor(d / 1000) + ' 秒';
         if (d < 3600000) return Math.floor(d / 60000) + ' 分';
@@ -13004,10 +13454,11 @@ window.__ModuleLoader__.load({
       const cxMeter = (name, value, max = 100, tone = '') => {
         const wrap = element('div', '', 'wh-meter');
         const head = element('div', '', 'wh-meter-head');
-        head.append(element('span', name), element('strong', String(Math.round(cxClamp(value, 0, max)))));
+        const numeric = value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+        head.append(element('span', name), element('strong', numeric ? String(Math.round(cxClamp(value, 0, max))) : '—'));
         const track = element('div', '', 'wh-meter-track');
         const fill = element('i', '', tone ? 'wh-tone-' + tone : '');
-        fill.style.width = cxClamp(value, 0, max) / max * 100 + '%';
+        fill.style.width = (numeric ? cxClamp(value, 0, max) / max * 100 : 0) + '%';
         track.append(fill);
         wrap.append(head, track);
         return wrap;
@@ -13099,12 +13550,12 @@ window.__ModuleLoader__.load({
       }
 
       function cxLiveHero(data, ui) {
-        const section = cxPanel('实时状态', data.mode || '');
+        const section = cxPanel('实时状态', data.mode ? cxModeLabel(data.mode) : '');
         const layout = element('div', '', 'wh-live-hero');
         layout.append(cxLvSprite(data, ui));
         const info = element('div', '', 'wh-live-hero-info');
         const self = data.self || {};
-        info.append(element('p', [cxText(self.name, '小鲸鱼'), self.userId ? 'QQ ' + self.userId : '', data.mode || '',
+        info.append(element('p', [cxText(self.name, '小鲸鱼'), self.userId ? 'QQ ' + self.userId : '', data.mode ? cxModeLabel(data.mode) : '',
           data.paused ? '已暂停' : ''].filter(Boolean).join(' · '), 'wh-live-self'));
         const pills = element('div', '', 'wh-pills');
         const pill = (name, ok, good, bad) => pills.append(element('span', name + ' · ' + (ok ? good : bad), 'wh-pill' + (ok ? ' wh-ok' : ' wh-bad')));
@@ -13225,6 +13676,7 @@ window.__ModuleLoader__.load({
         const inner = data.innerLife;
         if (!inner) { section.append(element('p', '内心生活尚未就绪。', 'wh-note')); return section; }
         const next = inner.next || {}, counts = inner.counts || {}, qzone = inner.qzone || {};
+        const qzoneOff = data.content?.features?.qzone === false;
         const list = element('ul', '', 'wh-timeline');
         const row = (name, hint, at) => {
           const li = element('li');
@@ -13233,14 +13685,15 @@ window.__ModuleLoader__.load({
         };
         row('反思', '整理今天的见识', next.reflection);
         row('好奇', '刷一刷候选见闻', next.curiosity);
-        row('空间说说', qzone.paused ? '已暂停' : '随缘发一条', next.qzone);
+        row('空间说说', qzoneOff ? '总开关已关闭' : qzone.paused ? '已暂停' : '随缘发一条', qzoneOff ? 0 : next.qzone);
         row('生活分享', '一句日常 + 场景贴纸（先审）', next.lifeShare);
         section.append(list);
         section.append(cxTiles([['好奇', cxInt(counts.curiosity), '次'], ['群分享', cxInt(counts.groupShare), '次'],
-          ['空间', cxInt(counts.qzone), '条']]));
+          ['空间', qzoneOff ? '已关闭' : cxInt(counts.qzone), qzoneOff ? '' : '条']]));
         const content = data.content || {};
         const bits = [];
-        if (qzone.paused) bits.push('空间：已暂停');
+        if (qzoneOff) bits.push('空间：总开关已关闭');
+        else if (qzone.paused) bits.push('空间：已暂停');
         else if (content.qzone?.requireApproval !== false) bits.push('空间：先审后发');
         else if (qzone.auto) bits.push('空间：自动发布');
         else bits.push('空间：前 ' + (content.qzone?.approvalFirst || 5) + ' 条需审核');
@@ -13507,8 +13960,9 @@ window.__ModuleLoader__.load({
           join([(share.targets || []).length > 1 ? share.targets.length + ' 个群轮流' : '单群',
             share.last ? '上次 ' + cxAgo(share.last.at) + '：' + cxCut(share.last.text, 70) : '还没有分享记录']));
         const qzone = content.qzone || {}, pDraft = inner.pendingDraft || qzone.pendingDraft, lastQz = inner.lastQzone || qzone.recent?.[0];
-        row('空间说说', inner.qzone?.paused || qzone.paused ? '已暂停' : pDraft ? (pDraft.deliveryPending ? '投递待核对' : '待审核') : '随缘发',
-          join(['今日 ' + cxInt(inner.counts?.qzone ?? 0) + ' 条', lastQz ? '最近 ' + cxAgo(lastQz.at) + '：' + cxCut(lastQz.text, 60) : '',
+        const qzoneOff = content.features?.qzone === false;
+        row('空间说说', qzoneOff ? '总开关已关闭' : inner.qzone?.paused || qzone.paused ? '已暂停' : pDraft ? (pDraft.deliveryPending ? '投递待核对' : '待审核') : '随缘发',
+          qzoneOff ? '关闭后不再自动发说说，历史内容保留。' : join(['今日 ' + cxInt(inner.counts?.qzone ?? 0) + ' 条', lastQz ? '最近 ' + cxAgo(lastQz.at) + '：' + cxCut(lastQz.text, 60) : '',
             pDraft ? '草稿等你确认' : '']));
         const life = content.lifeShare || {}, lastLs = inner.lastLifeShare || life.last;
         row('生活分享', life.pending ? '待审核' : life.enabled === false ? '已关闭' : '随缘写一条',
@@ -14232,17 +14686,26 @@ window.__ModuleLoader__.load({
         return wrap;
       }
 
-      function cxConfirm(label, message, action) {
+      function cxConfirm(label, message, action, tone = '') {
         const wrap = element('span', '', 'wh-confirm');
-        const ask = () => wrap.replaceChildren(button(label, () => wrap.replaceChildren(
-          element('span', message, 'wh-note'),
-          button('确认执行', () => {
+        const ask = () => {
+          const trigger = button(label, () => wrap.replaceChildren(
+            element('span', message, 'wh-note'),
+            confirmButton(),
+            button('取消', () => ask())));
+          if (tone) trigger.className = tone;
+          wrap.replaceChildren(trigger);
+        };
+        const confirmButton = () => {
+          const confirm = button('确认执行', () => {
             wrap.replaceChildren(element('span', '执行中…', 'wh-note'));
             // Callers often write `() => void act(...)`, so wait for the returned promise and for
             // every in-flight act() call. A finished or failed action must give the button back.
             Promise.resolve().then(action).then(() => cxIdle(), () => {}).then(() => { if (wrap.isConnected !== false) ask(); });
-          }),
-          button('取消', () => ask()))));
+          });
+          if (tone) confirm.className = tone;
+          return confirm;
+        };
         ask();
         return wrap;
       }
@@ -14382,9 +14845,9 @@ window.__ModuleLoader__.load({
         const bar = line.indexOf('|');
         return bar > 0 ? { name: line.slice(0, bar).trim(), url: line.slice(bar + 1).trim() } : { name: '', url: line };
       });
-      const cxFtDateTime = ms => {
-        if (!ms) return '—';
-        try { return new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false }); } catch { return '—'; }
+      const cxFtDateTime = value => {
+        const ms = toMs(value);
+        return ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '—';
       };
       const cxFtSafeUrl = url => {
         const raw = String(url || '').trim();
@@ -15062,7 +15525,7 @@ window.__ModuleLoader__.load({
           btn.append(element('strong', title), element('span', desc));
           return btn;
         };
-        const standardChoice = choice('standard', '✦ 标准模式（DeepSeek 深海星图）', '深海星空动态画布、鲸鱼座星图、星盘光环与磨砂玻璃卡片，专精 DeepSeek 小鲸鱼视觉。');
+        const standardChoice = choice('standard', '✦ 标准模式（DeepSeek 深海星图）', '深海星空动态画布、鲸鱼座星图、星盘光环与磨砂玻璃卡片，专属 DeepSeek 小鲸鱼视觉。');
         const minimalChoice = choice('minimal', '✧ 简约模式（清爽纸面）', '保留原版轻量留白纸面布局，低干扰专注阅读，关闭背景星图动效。');
         choices.append(standardChoice, minimalChoice);
         const note = element('p', '', 'wh-appearance-note');
@@ -15607,20 +16070,55 @@ window.__ModuleLoader__.load({
         return root;
       }
 
+      function cxSettledOk(r) {
+        return r?.status === 'fulfilled' && isObject(r.value) && r.value.ok !== false;
+      }
+      function cxFailText(r) {
+        if (r?.status === 'fulfilled' && isObject(r.value)) {
+          const code = r.value.code || (isObject(r.value.error) ? r.value.error.code : '');
+          if (code && cxNotices[code]) return cxNotices[code];
+          if (typeof r.value.error === 'string' && r.value.error.trim()) return r.value.error.trim();
+        }
+        const code = r?.reason?.code || r?.reason?.error?.code;
+        return cxNotices[code] || cxNotices.failed;
+      }
+      function cxAttachPanelError(panel, r, refresh, label = '') {
+        const line = element('p', (label ? label + '：' : '') + '读取失败：' + cxFailText(r), 'wh-note wh-alert-line');
+        line.setAttribute('role', 'status');
+        panel.append(line, button('重试', () => {
+          if (typeof refresh === 'function') void refresh();
+        }));
+      }
+      function cxRetryPanel(title, r, refresh) {
+        const panel = cxPanel(title, '读取失败');
+        cxAttachPanelError(panel, r, refresh);
+        return panel;
+      }
+
       async function cxViewOverview({ get, act, select, refresh }) {
-        const [status, presets, rice, outer, stickers, esports, dsh, activity, sessions, pending, svc] = await Promise.all([
+        const results = await Promise.allSettled([
           get('/api/status'), get('/api/presets'), get('/api/rice'), get('/api/outer-world/status'),
           get('/api/stickers/pending'), get('/api/esports/broadcasts?limit=50'), get('/api/dsh/model'),
           get('/api/simulation/activity'), get('/api/sessions'), get('/api/pending'),
-          get('/api/services/status').catch(() => null),
+          get('/api/services/status'),
         ]);
+        const val = (i, fallback) => cxSettledOk(results[i]) ? results[i].value : fallback;
+        const status = val(0, {}), presets = val(1, {}), rice = val(2, {}), outer = val(3, {});
+        const stickers = val(4, {}), esports = val(5, {}), dsh = val(6, {}), activity = val(7, {});
+        const sessions = val(8, {}), pending = val(9, {});
+        const svc = cxSettledOk(results[10]) ? results[10].value : null;
         const out = [];
         if (svc && svc.ok !== false && svc.bridge) {
           const svcPanel = cxPanel('一体化服务与网关', svc.bridge.engine === 'full' ? '全功能引擎' : '轻量模式');
           const snow = isObject(svc.snowluma) ? svc.snowluma : {};
           rememberSnowlumaStatus(snow);
-          const snowState = snow.connected ? '已连接' : snow.managed ? '托管启动中' : snow.launcherExists ? '按需待机' : '未配置路径';
-          const snowTone = snow.connected ? 'ok' : snow.managed ? 'warn' : '';
+          const snowPhase = cxSnowPhase(snow);
+          const snowState = snowPhase
+            ? ({ connected: '已连接', starting: '托管启动中', 'awaiting-login': '待登录挂载', standby: '按需待机', crashed: '已退出', unconfigured: '未配置路径' })[snowPhase]
+            : snow.connected ? '已连接' : snow.managed ? '托管启动中' : snow.launcherExists ? '按需待机' : '未配置路径';
+          const snowTone = snowPhase
+            ? snowPhase === 'connected' ? 'ok' : ['starting', 'awaiting-login', 'crashed'].includes(snowPhase) ? 'warn' : ''
+            : snow.connected ? 'ok' : snow.managed ? 'warn' : '';
           const llmReady = Boolean(svc.llm?.ready);
           svcPanel.append(cxTiles([
             ['核心引擎', svc.bridge.engine === 'full' ? '全功能' : '轻量', 'PID ' + svc.bridge.pid + ' · :' + svc.bridge.port + (svc.bridge.storageReady ? ' · SQLite' : ''), svc.bridge.storageReady ? 'ok' : 'warn'],
@@ -15693,97 +16191,113 @@ window.__ModuleLoader__.load({
           }));
           svcPanel.append(snowDet);
           out.push(svcPanel);
+        } else if (results[10].status === 'rejected') {
+          out.push(cxRetryPanel('一体化服务与网关', results[10], refresh));
         }
-        const modeLabels = { chat: '聊天模式', 'closed-agent': '封闭 Agent', reserved2: '群聊剧场', simulation: '群聊剧场', reserved: '旧仿真模式' };
-        const modeLabel = modeLabels[status.mode] || status.mode || '—';
+        const modeLabel = cxModeLabel(status.mode);
         const roleModeLabel = status.roleMode === 'silent' ? '静默' : '正常';
         const waiting = (pending.pending || []).length;
         const sessionCount = (sessions.sessions || []).length;
-        const snow = cxOvSnowluma(status.snowluma);
-        const metrics = cxPanel('运行指标', modeLabel);
-        const grid = cxTiles([
-          ['DSH', status.dshReady ? '就绪' : '未就绪', status.dshReady ? '桥接状态已同步' : (cxDshIssue[status.dshPolicyIssue] || '未就绪'), status.dshReady ? 'ok' : 'warn'],
-          snow.tile,
-          ['模式', modeLabel.replace('模式', ''), '角色 · ' + (status.role || '默认人格')],
-          ['角色', status.role || '默认人格', roleModeLabel],
-        ]);
-        grid.append(
-          cxOvTileButton('已建立会话', cxInt(sessionCount), '查看会话映射 ↗', '', () => select?.('sessions')),
-          cxOvTileButton('待处理请求', cxInt(waiting), '提问与工具审批 ↗', waiting ? 'warn' : '', () => select?.('sessions')),
-        );
-        metrics.append(grid);
-        if (snow.warn) metrics.append(snow.warn);
-        if (status.dshPolicyIssue) metrics.append(element('p', 'DSH 策略提示：' + (cxDshIssue[status.dshPolicyIssue] || '未就绪'), 'wh-note'));
-        if (status.supervisor?.consolePort) {
-          metrics.append(element('p', '本机控制台端口 ' + status.supervisor.consolePort + ' · 鉴权 ' +
-            (status.consoleAuthEnabled === false ? '已关闭' : '已开启'), 'wh-note'));
-        }
-        out.push(metrics);
+        if (cxSettledOk(results[0])) {
+          const snow = cxOvSnowluma(status.snowluma);
+          const metrics = cxPanel('运行指标', modeLabel);
+          const grid = cxTiles([
+            ['DSH', status.dshReady ? '就绪' : '未就绪', status.dshReady ? '桥接状态已同步' : (cxDshIssue[status.dshPolicyIssue] || '未就绪'), status.dshReady ? 'ok' : 'warn'],
+            snow.tile,
+            ['模式', modeLabel.replace('模式', ''), '角色 · ' + (status.role || '默认人格')],
+            ['角色', status.role || '默认人格', roleModeLabel],
+          ]);
+          grid.append(
+            cxOvTileButton('已建立会话', cxInt(sessionCount), '查看会话映射 ↗', '', () => select?.('sessions')),
+            cxOvTileButton('待处理请求', cxInt(waiting), '提问与工具审批 ↗', waiting ? 'warn' : '', () => select?.('sessions')),
+          );
+          metrics.append(grid);
+          if (snow.warn) metrics.append(snow.warn);
+          if (status.dshPolicyIssue) metrics.append(element('p', 'DSH 策略提示：' + (cxDshIssue[status.dshPolicyIssue] || '未就绪'), 'wh-note'));
+          if (status.supervisor?.consolePort) {
+            metrics.append(element('p', '本机控制台端口 ' + status.supervisor.consolePort + ' · 鉴权 ' +
+              (status.consoleAuthEnabled === false ? '已关闭' : '已开启'), 'wh-note'));
+          }
+          if (!cxSettledOk(results[8])) cxAttachPanelError(metrics, results[8], refresh, '会话统计');
+          if (!cxSettledOk(results[9])) cxAttachPanelError(metrics, results[9], refresh, '待处理统计');
+          out.push(metrics);
 
-        const presetField = cxField({
-          label: '封闭 Agent 使用的 DSH 预设', type: 'select', value: status.closedAgentPreset || '',
-          options: [{ value: '', label: '（DSH 默认 preset）' }, ...(presets.presets || []).map(item => ({
-            value: item.id, label: item.id + (item.trust === 'user' ? '（用户）' : '') }))],
-        });
-        const saveMode = (mode, label) => void act('切换到' + label, 'POST', '/api/mode',
-          { mode, closedAgentPreset: presetField.read() },
-          { describe: (json, ok) => !ok ? '❌ ' + (json.error || '切换失败') : json.dshSynced === false ? '当前 DSH 未注册桥接模式设置，已使用本地模式。' : '' });
-        presetField.input.onchange = () => saveMode(status.mode || 'chat', modeLabel);
-        const modes = cxPanel('运行模式', '选择后即时生效');
-        const chips = element('div', '', 'wh-chips');
-        for (const [value, label, sub] of [
-          ['chat', '聊天模式', '白名单内，随时对话'],
-          ['closed-agent', '封闭 Agent', '仅管理员，完整工具'],
-          ['simulation', '群聊剧场', '自主阅读、发言与潜水'],
-        ]) {
-          const chip = button('', () => saveMode(value, label));
-          chip.className = 'wh-ov-mode-chip';
-          chip.append(element('strong', label), element('small', sub));
-          chip.setAttribute('aria-pressed', String(status.mode === value));
-          chips.append(chip);
-        }
-        modes.append(chips, presetField, element('p', '切换后即时保存。仿真参数可在左侧对应页面调整；封闭 Agent 仅允许管理员私聊。', 'wh-note'));
-        out.push(modes);
+          const presetField = cxField({
+            label: '封闭 Agent 使用的 DSH 预设', type: 'select', value: status.closedAgentPreset || '',
+            options: [{ value: '', label: '（DSH 默认 preset）' }, ...(presets.presets || []).map(item => ({
+              value: item.id, label: item.id + (item.trust === 'user' ? '（用户）' : '') }))],
+          });
+          const saveMode = (mode, label) => void act('切换到' + label, 'POST', '/api/mode',
+            { mode, closedAgentPreset: presetField.read() },
+            { describe: (json, ok) => !ok ? '❌ ' + (json.error || '切换失败') : json.dshSynced === false ? '当前 DSH 未注册桥接模式设置，已使用本地模式。' : '' });
+          presetField.input.onchange = () => saveMode(status.mode || 'chat', modeLabel);
+          const modes = cxPanel('运行模式', '选择后即时生效');
+          const chips = element('div', '', 'wh-chips');
+          for (const [value, label, sub] of [
+            ['chat', '聊天模式', '白名单内，随时对话'],
+            ['closed-agent', '封闭 Agent', '仅管理员，完整工具'],
+            ['simulation', '群聊剧场', '自主阅读、发言与潜水'],
+          ]) {
+            const chip = button('', () => saveMode(value, label));
+            chip.className = 'wh-ov-mode-chip';
+            chip.append(element('strong', label), element('small', sub));
+            chip.setAttribute('aria-pressed', String(status.mode === value));
+            chips.append(chip);
+          }
+          modes.append(chips);
+          if (cxSettledOk(results[1])) modes.append(presetField);
+          else cxAttachPanelError(modes, results[1], refresh, '预设列表');
+          modes.append(element('p', '切换后即时保存。仿真参数可在左侧对应页面调整；封闭 Agent 仅允许管理员私聊。', 'wh-note'));
+          out.push(modes);
 
-        const silent = status.roleMode === 'silent';
-        const silentPanel = cxPanel('静默开关', silent ? '已静默' : '正常');
-        const silentRow = element('div', '', 'wh-chips');
-        const silentOn = button('开启静默', () => void act('开启静默', 'POST', '/api/role-mode', { mode: 'silent' }));
-        silentOn.setAttribute('aria-pressed', String(silent));
-        const silentOff = button('恢复正常', () => void act('恢复正常', 'POST', '/api/role-mode', { mode: 'active' }));
-        silentOff.setAttribute('aria-pressed', String(!silent));
-        silentRow.append(silentOn, silentOff);
-        silentPanel.append(silentRow, element('p', '静默时群友消息不投递 agent，仅管理员可对话。', 'wh-note'));
-        out.push(silentPanel);
-
-        const theatre = cxPanel('群聊剧场开关', activity.paused ? '已暂停' : '运行中');
-        theatre.append(button(activity.paused ? '恢复群聊剧场' : '暂停群聊剧场', () => void act(
-          activity.paused ? '恢复群聊剧场' : '暂停群聊剧场', 'POST', '/api/simulation/activity', { paused: !activity.paused })));
-        out.push(theatre);
-
-        const model = cxPanel('DSH 模型与思考强度', '下一条消息生效');
-        model.append(element('p', '模型：' + cxText(dsh.model) + ' ｜ 提供方：' + cxText(dsh.provider), 'wh-note'));
-        const effortDefault = dsh.providerDefault || dsh.default;
-        const effortField = cxField({
-          label: '思考强度', type: 'select', value: dsh.reasoningEffort || dsh.default || '',
-          options: (dsh.options || []).map(item => ({ value: item, label: item + (item === effortDefault ? '（默认）' : '') })),
-          onSave: value => void act('保存思考强度', 'POST', '/api/dsh/effort', { reasoningEffort: value }, {
-            describe: (json, ok) => ok ? '✅ 已设为 ' + (json.reasoningEffort || value) + '，下一条消息生效' : '❌ ' + (json.error || '保存失败'),
-          }),
-        });
-        for (const opt of effortField.input.options) {
-          const desc = dsh.labels?.[opt.value]?.description;
-          if (desc) opt.title = desc;
+          const silent = status.roleMode === 'silent';
+          const silentPanel = cxPanel('静默开关', silent ? '已静默' : '正常');
+          const silentRow = element('div', '', 'wh-chips');
+          const silentOn = button('开启静默', () => void act('开启静默', 'POST', '/api/role-mode', { mode: 'silent' }));
+          silentOn.setAttribute('aria-pressed', String(silent));
+          const silentOff = button('恢复正常', () => void act('恢复正常', 'POST', '/api/role-mode', { mode: 'active' }));
+          silentOff.setAttribute('aria-pressed', String(!silent));
+          silentRow.append(silentOn, silentOff);
+          silentPanel.append(silentRow, element('p', '静默时群友消息不投递 agent，仅管理员可对话。', 'wh-note'));
+          out.push(silentPanel);
+        } else {
+          out.push(cxRetryPanel('运行指标', results[0], refresh));
+          out.push(cxRetryPanel('运行模式', results[0], refresh));
+          out.push(cxRetryPanel('静默开关', results[0], refresh));
         }
-        model.append(effortField);
-        const effortParts = [];
-        if (dsh.providerDefault) effortParts.push('DSH 出厂默认是 ' + dsh.providerDefault);
-        effortParts.push(dsh.catalogSource === 'dsh' ? '档位取自 DSH 实际公布的能力' : '未能读取 DSH 能力，档位为内置清单');
-        model.append(element('p', effortParts.join('；') + '。', 'wh-note'));
-        if (dsh.globalSideEffect) {
-          model.append(element('p', '注意：切换会同时写入 DSH 的全局默认（~/.dsh/settings.yaml 的 agent-default-model），也就是 Web GUI 里新建会话的默认强度也会跟着变。', 'wh-note'));
-        }
-        out.push(model);
+
+        if (cxSettledOk(results[7])) {
+          const theatre = cxPanel('群聊剧场开关', activity.paused ? '已暂停' : '运行中');
+          theatre.append(button(activity.paused ? '恢复群聊剧场' : '暂停群聊剧场', () => void act(
+            activity.paused ? '恢复群聊剧场' : '暂停群聊剧场', 'POST', '/api/simulation/activity', { paused: !activity.paused })));
+          out.push(theatre);
+        } else out.push(cxRetryPanel('群聊剧场开关', results[7], refresh));
+
+        if (cxSettledOk(results[6])) {
+          const model = cxPanel('DSH 模型与思考强度', '下一条消息生效');
+          model.append(element('p', '模型：' + cxText(dsh.model) + ' ｜ 提供方：' + cxText(dsh.provider), 'wh-note'));
+          const effortDefault = dsh.providerDefault || dsh.default;
+          const effortField = cxField({
+            label: '思考强度', type: 'select', value: dsh.reasoningEffort || dsh.default || '',
+            options: (dsh.options || []).map(item => ({ value: item, label: item + (item === effortDefault ? '（默认）' : '') })),
+            onSave: value => void act('保存思考强度', 'POST', '/api/dsh/effort', { reasoningEffort: value }, {
+              describe: (json, ok) => ok ? '✅ 已设为 ' + (json.reasoningEffort || value) + '，下一条消息生效' : '❌ ' + (json.error || '保存失败'),
+            }),
+          });
+          for (const opt of effortField.input.options) {
+            const desc = dsh.labels?.[opt.value]?.description;
+            if (desc) opt.title = desc;
+          }
+          model.append(effortField);
+          const effortParts = [];
+          if (dsh.providerDefault) effortParts.push('DSH 出厂默认是 ' + dsh.providerDefault);
+          effortParts.push(dsh.catalogSource === 'dsh' ? '档位取自 DSH 实际公布的能力' : '未能读取 DSH 能力，档位为内置清单');
+          model.append(element('p', effortParts.join('；') + '。', 'wh-note'));
+          if (dsh.globalSideEffect) {
+            model.append(element('p', '注意：切换会同时写入 DSH 的全局默认（~/.dsh/settings.yaml 的 agent-default-model），也就是 Web GUI 里新建会话的默认强度也会跟着变。', 'wh-note'));
+          }
+          out.push(model);
+        } else out.push(cxRetryPanel('DSH 模型与思考强度', results[6], refresh));
 
         const extras = cxPanel('新能力', esports.error ? '读取失败：' + esports.error : '实时');
         extras.append(cxTiles([
@@ -15797,28 +16311,35 @@ window.__ModuleLoader__.load({
             : (esports.count !== undefined && esports.count !== null ? cxInt(esports.count) : '--'),
           '今日 DSH 已接收 · 待核对 ' + cxInt(esports.unconfirmed ?? 0) + ' · 拒收不重试 ' + cxInt(esports.rejected ?? 0)],
         ]));
+        for (const [idx, label] of [[2, '白饭'], [3, '出门见闻'], [4, '收藏补收'], [5, '赛果播报']]) {
+          if (!cxSettledOk(results[idx])) cxAttachPanelError(extras, results[idx], refresh, label);
+        }
         out.push(extras);
 
-        const sessionPanel = cxPanel('会话', sessionCount + ' 个');
-        sessionPanel.append(cxTable([
-          ['会话', row => row.name || row.key],
-          ['标识', row => row.key],
-          ['DSH 会话', row => row.sessionId || '—'],
-          ['上下文', row => row.context?.percent !== undefined ? row.context.percent + '%' : '—'],
-        ], sessions.sessions || []));
-        out.push(sessionPanel);
+        if (cxSettledOk(results[8])) {
+          const sessionPanel = cxPanel('会话', sessionCount + ' 个');
+          sessionPanel.append(cxTable([
+            ['会话', row => row.name || row.key],
+            ['标识', row => row.key],
+            ['DSH 会话', row => row.sessionId || '—'],
+            ['上下文', row => row.context?.percent !== undefined ? row.context.percent + '%' : '—'],
+          ], sessions.sessions || []));
+          out.push(sessionPanel);
+        } else out.push(cxRetryPanel('会话', results[8], refresh));
 
         const log = cxPanel('活动日志');
         log.append(element('pre', typeof status.activity === 'string' && status.activity ? status.activity : '暂无活动。', 'wh-log'));
         out.push(log);
 
-        const footnote = element('section', '', 'wh-panel wh-ov-footnote');
-        footnote.append(
-          element('span', '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' +
-            (status.allowPrivate || []).length + ' 位白名单好友', 'wh-note'),
-          button('管理访问范围 →', () => select?.('access')),
-        );
-        out.push(footnote);
+        if (cxSettledOk(results[0])) {
+          const footnote = element('section', '', 'wh-panel wh-ov-footnote');
+          footnote.append(
+            element('span', '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' +
+              (status.allowPrivate || []).length + ' 位白名单好友', 'wh-note'),
+            button('管理访问范围 →', () => select?.('access')),
+          );
+          out.push(footnote);
+        }
         return out;
       }
 
@@ -15872,13 +16393,17 @@ window.__ModuleLoader__.load({
         return cxFold('ft:overview', '运行时概览', body, ui, tag);
       }
 
-      async function cxViewFeatures({ get, act, ui, select }) {
-        const [control, overview, life, statusRes, servicesRes] = await Promise.all([
+      async function cxViewFeatures({ get, act, ui, select, refresh }) {
+        const results = await Promise.allSettled([
           get('/api/features/control'), get('/api/features'), get('/api/features/life-panel'),
-          get('/api/status').catch(() => null), get('/api/services/status').catch(() => null),
+          get('/api/status'), get('/api/services/status'),
         ]);
-        const statusInfo = isObject(statusRes) ? statusRes : {};
-        const servicesInfo = isObject(servicesRes) ? servicesRes : {};
+        const controlOk = cxSettledOk(results[0]), lifeOk = cxSettledOk(results[2]);
+        const control = controlOk ? results[0].value : {};
+        const overview = cxSettledOk(results[1]) ? results[1].value : {};
+        const life = lifeOk ? results[2].value : {};
+        const statusInfo = cxSettledOk(results[3]) ? results[3].value : {};
+        const servicesInfo = cxSettledOk(results[4]) ? results[4].value : {};
         if (isObject(servicesInfo.snowluma)) rememberSnowlumaStatus(servicesInfo.snowluma);
         else if (isObject(statusInfo.snowluma) && typeof statusInfo.snowluma.managed === 'boolean') {
           rememberSnowlumaStatus(statusInfo.snowluma);
@@ -15904,126 +16429,136 @@ window.__ModuleLoader__.load({
 
         const headPanel = cxPanel('功能控制');
         headPanel.append(element('p', '按板块管理小鲸鱼能做什么。每张卡只有一个总开关：打开就能用，关掉就彻底停下；频率、目标群、模板这些细节都收在「高级设置」里，默认不展开。保存后立即生效，不需要重启。', 'wh-note'));
-        const toolbar = element('div', '', 'wh-ft-toolbar');
-        const filterInput = element('input');
-        filterInput.type = 'search';
-        filterInput.placeholder = '筛选功能，例如「说说」「语音」…';
-        filterInput.value = ftState.query || '';
-        filterInput.setAttribute('aria-label', '按名称或关键词筛选功能');
-        const stateSelect = element('select');
-        stateSelect.setAttribute('aria-label', '按开关状态筛选');
-        for (const [val, label] of [['all', '全部状态'], ['on', '已开启'], ['off', '已关闭'], ['attention', '需要处理']]) {
-          const opt = element('option', label);
-          opt.value = val;
-          stateSelect.append(opt);
-        }
-        stateSelect.value = ftState.state || 'all';
-        const metaLine = element('span', '', 'wh-note');
-        toolbar.append(filterInput, stateSelect, metaLine);
-        headPanel.append(toolbar);
-        out.push(headPanel);
+        if (controlOk) {
+          const toolbar = element('div', '', 'wh-ft-toolbar');
+          const filterInput = element('input');
+          filterInput.type = 'search';
+          filterInput.placeholder = '筛选功能…';
+          filterInput.value = ftState.query || '';
+          filterInput.setAttribute('aria-label', '按名称或关键词筛选功能');
+          const stateSelect = element('select');
+          stateSelect.setAttribute('aria-label', '按开关状态筛选');
+          for (const [val, label] of [['all', '全部状态'], ['on', '已开启'], ['off', '已关闭'], ['attention', '需要处理']]) {
+            const opt = element('option', label);
+            opt.value = val;
+            stateSelect.append(opt);
+          }
+          stateSelect.value = ftState.state || 'all';
+          const metaLine = element('span', '', 'wh-note');
+          toolbar.append(filterInput, stateSelect, metaLine);
+          headPanel.append(toolbar);
+          out.push(headPanel);
 
-        const alertLines = [];
-        const seenAlerts = new Set();
-        for (const board of control.boards || []) {
-          for (const module of board.modules || []) {
-            if (!module.enabled || seenAlerts.has(module.id)) continue;
-            seenAlerts.add(module.id);
-            for (const dep of module.dependencies || []) {
-              if (dep.ok) continue;
-              alertLines.push(dep.soft
-                ? '「' + module.label + '」已打开，但「' + dep.label + '」还没设置，暂时不会生效。'
-                : '「' + module.label + '」已打开，但「' + dep.label + '」未开启，实际不会运行。');
+          const alertLines = [];
+          const seenAlerts = new Set();
+          for (const board of control.boards || []) {
+            for (const module of board.modules || []) {
+              if (!module.enabled || seenAlerts.has(module.id)) continue;
+              seenAlerts.add(module.id);
+              for (const dep of module.dependencies || []) {
+                if (dep.ok) continue;
+                alertLines.push(dep.soft
+                  ? '「' + module.label + '」已打开，但「' + dep.label + '」还没设置，暂时不会生效。'
+                  : '「' + module.label + '」已打开，但「' + dep.label + '」未开启，实际不会运行。');
+              }
+              if (module.requiresRestart) alertLines.push('「' + module.label + '」的部分设置需要重启桥接后生效。');
             }
-            if (module.requiresRestart) alertLines.push('「' + module.label + '」的部分设置需要重启桥接后生效。');
           }
-        }
-        if (!qqOnline) alertLines.unshift('QQ 网关当前未连接（SnowLuma 离线）：已开启的 QQ 相关功能会等待在线后生效。');
-        if (alertLines.length) {
-          const alertBox = element('div', '', 'wh-alert');
-          for (const line of alertLines) alertBox.append(element('p', line));
-          if (!qqOnline) {
-            const snowBox = element('div', '', 'wh-ft-snow-box');
-            snowBox.append(snowlumaStartControl({ label: '启动 SnowLuma', managedText: false }));
-            alertBox.append(snowBox);
+          if (!qqOnline) alertLines.unshift('QQ 网关当前未连接（SnowLuma 离线）：已开启的 QQ 相关功能会等待在线后生效。');
+          if (alertLines.length) {
+            const alertBox = element('div', '', 'wh-alert');
+            for (const line of alertLines) alertBox.append(element('p', line));
+            if (!qqOnline) {
+              const snowBox = element('div', '', 'wh-ft-snow-box');
+              snowBox.append(snowlumaStartControl({ label: '启动 SnowLuma', managedText: false }));
+              alertBox.append(snowBox);
+            }
+            out.push(alertBox);
           }
-          out.push(alertBox);
-        }
 
-        const trackedBoards = [];
-        for (const board of control.boards || []) {
-          const modules = board.modules || [];
-          const section = cxPanel(board.label, modules.filter(item => item.enabled).length + '/' + modules.length + ' 项已开启');
-          if (board.description) section.append(element('p', board.description, 'wh-note'));
-          const groups = board.groups || [];
-          const trackedGroups = [];
-          const trackedCards = [];
-          const addCard = (target, module) => {
-            const readiness = featureModuleBadges(module, board.id, readinessRuntime);
-            const node = cxModuleCard(module, act, ui, panelCtx, readiness);
-            const masterText = board.master === module.id ? ' ' + (board.label || '') : '';
-            const search = (module.label + ' ' + (module.keywords || '') + ' ' + (module.description || '') + masterText).toLowerCase();
-            target.append(node);
-            const item = { node, module, search };
-            trackedCards.push(item);
-            return item;
+          const trackedBoards = [];
+          for (const board of control.boards || []) {
+            const modules = board.modules || [];
+            const section = cxPanel(board.label, modules.filter(item => item.enabled).length + '/' + modules.length + ' 项已开启');
+            if (board.description) section.append(element('p', board.description, 'wh-note'));
+            const groups = board.groups || [];
+            const trackedGroups = [];
+            const trackedCards = [];
+            const addCard = (target, module) => {
+              const readiness = featureModuleBadges(module, board.id, readinessRuntime);
+              const node = cxModuleCard(module, act, ui, panelCtx, readiness);
+              const masterText = board.master === module.id ? ' ' + (board.label || '') : '';
+              const search = (module.label + ' ' + (module.keywords || '') + ' ' + (module.description || '') + masterText).toLowerCase();
+              target.append(node);
+              const item = { node, module, search };
+              trackedCards.push(item);
+              return item;
+            };
+            if (!groups.length) {
+              for (const module of modules) addCard(section, module);
+            } else {
+              for (const group of groups) {
+                const inner = modules.filter(item => item.group === group.id);
+                if (!inner.length) continue;
+                const fold = element('details', '', 'wh-fold');
+                fold.open = true;
+                fold.append(element('summary', group.label));
+                const items = inner.map(module => addCard(fold, module));
+                trackedGroups.push({ fold, items });
+                section.append(fold);
+              }
+              const rest = modules.filter(item => !groups.some(group => group.id === item.group));
+              for (const module of rest) addCard(section, module);
+            }
+            trackedBoards.push({ section, trackedGroups, trackedCards });
+            out.push(section);
+          }
+
+          const emptyMsg = element('p', '没有匹配的功能，换个关键词或清空筛选。', 'wh-note');
+          emptyMsg.hidden = true;
+          out.push(emptyMsg);
+
+          const applyFilters = () => {
+            const q = (ftState.query || '').trim().toLowerCase();
+            const st = ftState.state || 'all';
+            let total = 0, enabled = 0, shown = 0;
+            for (const board of trackedBoards) {
+              let boardVisible = false;
+              for (const item of board.trackedCards) {
+                total++;
+                if (item.module.enabled) enabled++;
+                let visible = !q || item.search.includes(q);
+                if (visible && st === 'on') visible = !!item.module.enabled;
+                else if (visible && st === 'off') visible = !item.module.enabled;
+                else if (visible && st === 'attention') visible = item.module.attention === true || item.module.state === 'blocked';
+                item.node.hidden = !visible;
+                if (visible) { shown++; boardVisible = true; }
+              }
+              for (const grp of board.trackedGroups) {
+                grp.fold.hidden = !grp.items.some(item => !item.node.hidden);
+              }
+              board.section.hidden = !boardVisible;
+            }
+            emptyMsg.hidden = shown > 0 || total === 0;
+            const at = control.generatedAt ? ' · 更新于 ' + cxClock(control.generatedAt) : '';
+            metaLine.textContent = '已开启 ' + enabled + '/' + total + ' · 显示 ' + shown + '/' + total + at;
           };
-          if (!groups.length) {
-            for (const module of modules) addCard(section, module);
-          } else {
-            for (const group of groups) {
-              const inner = modules.filter(item => item.group === group.id);
-              if (!inner.length) continue;
-              const fold = element('details', '', 'wh-fold');
-              fold.open = true;
-              fold.append(element('summary', group.label));
-              const items = inner.map(module => addCard(fold, module));
-              trackedGroups.push({ fold, items });
-              section.append(fold);
-            }
-            const rest = modules.filter(item => !groups.some(group => group.id === item.group));
-            for (const module of rest) addCard(section, module);
-          }
-          trackedBoards.push({ section, trackedGroups, trackedCards });
-          out.push(section);
+          filterInput.oninput = () => { ftState.query = filterInput.value; applyFilters(); };
+          stateSelect.onchange = () => { ftState.state = stateSelect.value; applyFilters(); };
+          applyFilters();
+
+          out.push(element('p', '提示：关闭一个功能不会删除它的设置。以后重新打开，原来的频率、目标群和模板都还在。', 'wh-note'));
+        } else {
+          cxAttachPanelError(headPanel, results[0], refresh);
+          out.push(headPanel);
         }
+        if (cxSettledOk(results[1])) out.push(cxFtOverviewFold(overview, ui));
+        else out.push(cxRetryPanel('运行时概览', results[1], refresh));
 
-        const emptyMsg = element('p', '没有匹配的功能，换个关键词或清空筛选。', 'wh-note');
-        emptyMsg.hidden = true;
-        out.push(emptyMsg);
-
-        const applyFilters = () => {
-          const q = (ftState.query || '').trim().toLowerCase();
-          const st = ftState.state || 'all';
-          let total = 0, enabled = 0, shown = 0;
-          for (const board of trackedBoards) {
-            let boardVisible = false;
-            for (const item of board.trackedCards) {
-              total++;
-              if (item.module.enabled) enabled++;
-              let visible = !q || item.search.includes(q);
-              if (visible && st === 'on') visible = !!item.module.enabled;
-              else if (visible && st === 'off') visible = !item.module.enabled;
-              else if (visible && st === 'attention') visible = item.module.attention === true || item.module.state === 'blocked';
-              item.node.hidden = !visible;
-              if (visible) { shown++; boardVisible = true; }
-            }
-            for (const grp of board.trackedGroups) {
-              grp.fold.hidden = !grp.items.some(item => !item.node.hidden);
-            }
-            board.section.hidden = !boardVisible;
-          }
-          emptyMsg.hidden = shown > 0 || total === 0;
-          const at = control.generatedAt ? ' · 更新于 ' + cxClock(Date.parse(control.generatedAt)) : '';
-          metaLine.textContent = '已开启 ' + enabled + '/' + total + ' · 显示 ' + shown + '/' + total + at;
-        };
-        filterInput.oninput = () => { ftState.query = filterInput.value; applyFilters(); };
-        stateSelect.onchange = () => { ftState.state = stateSelect.value; applyFilters(); };
-        applyFilters();
-
-        out.push(element('p', '提示：关闭一个功能不会删除它的设置。以后重新打开，原来的频率、目标群和模板都还在。', 'wh-note'));
-        out.push(cxFtOverviewFold(overview, ui));
-
+        if (!lifeOk) {
+          out.push(cxRetryPanel('生活管家', results[2], refresh));
+          return out;
+        }
         const lifePanel = cxPanel('生活管家', life.enabled ? 'ON' : 'OFF');
         const flags = life.features || {};
         lifePanel.append(cxTiles(Object.entries({ life: '总闸', lifeDigest: '生活日报', paper: '论文推送', githubMonitor: 'GitHub 监控',
@@ -16077,15 +16612,25 @@ window.__ModuleLoader__.load({
         const tokens = Number(ctx.tokens) || 0;
         if (!tokens) return element('span', '暂无数据', 'wh-note');
         const hard = Number(ctx.hardTokens) || 0;
-        const pct = Number(ctx.percent) || 0;
-        const cls = 'wh-pill ' + (pct >= 85 ? 'wh-bad' : pct >= 60 ? 'wh-mid' : 'wh-ok');
+        const soft = Number(ctx.softTokens) || 0;
+        const windowTokens = Number(ctx.windowTokens) || 0;
+        const base = windowTokens || hard || tokens;
+        const reported = Number(ctx.percent);
+        const pct = Number.isFinite(reported) && reported > 0
+          ? Math.round(reported * 10) / 10 : Math.round((tokens / base) * 1000) / 10;
+        const hardReached = ctx.hardReached === true || (hard > 0 && tokens >= hard);
+        const cls = 'wh-pill ' + (hardReached || pct >= 85 ? 'wh-bad' : pct >= 60 ? 'wh-mid' : 'wh-ok');
         const box = element('div');
         box.append(
           element('span', pct + '%', cls),
-          element('span', ' ' + Math.round(tokens / 1000) + 'k / ' + Math.round(hard / 1000) + 'k'),
-          element('div', '软阈值 ' + Math.round((Number(ctx.softTokens) || 0) / 1000) + 'k' +
+          element('span', ' ' + Math.round(tokens / 1000) + 'k / ' + Math.round(base / 1000) + 'k' +
+            (windowTokens ? '（窗口）' : '（硬阈值）')),
+          element('div', '软阈值 ' + Math.round(soft / 1000) + 'k' +
             (ctx.source === 'compaction' ? ' · 已整理' : ''), 'wh-note'),
         );
+        if (hardReached) {
+          box.append(element('div', '已达硬阈值 ' + Math.round(hard / 1000) + 'k：下次发送前归档旧会话', 'wh-note wh-alert-line'));
+        }
         return box;
       }
 
@@ -16302,10 +16847,17 @@ window.__ModuleLoader__.load({
           }),
         );
         box.append(impression, visibility, impMeta, impActions, note, noteActions, editMsg);
-        const axes = dossier.relationship?.axes || dossier.scores;
-        if (axes && typeof axes === 'object') {
-          for (const [name, value] of [['好感', axes.affection], ['信任', axes.trust], ['熟悉', axes.familiarity], ['默契', axes.rapport]]) {
-            if (value !== undefined && value !== null) box.append(cxMeter(name, value, 100, 'brand'));
+        const relation = dossier.relationship || {};
+        const scores = relation.scores || dossier.scores;
+        const axes = isObject(relation.axes) ? relation.axes : {};
+        if (isObject(scores) || isObject(relation.axes)) {
+          for (const [name, key] of [['好感', 'affection'], ['信任', 'trust'], ['熟悉', 'familiarity'], ['默契', 'rapport']]) {
+            const raw = isObject(scores) ? scores[key] : axes[key];
+            const numeric = raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
+            const axisText = cxText(axes[key], '');
+            const word = axisText && !Number.isFinite(Number(axisText)) ? axisText : '';
+            if (!numeric && !word) continue;
+            box.append(cxMeter(word ? name + ' · ' + word : name, numeric ? raw : null, 100, 'brand'));
           }
         }
         return box;
@@ -17124,12 +17676,12 @@ window.__ModuleLoader__.load({
         host.append(tabs, head, body);
         const ui = { open: new Set(), dossierKey: '', slang: { status: 'candidate', query: '' }, usage: { hours: 24, metric: 'cost' } };
         const chips = new Map();
-        let controller = null, timer = null, stopped = false, busy = false;
+        let controller = null, timer = null, stopped = false, busy = false, renderSeq = 0;
         let view = Object.hasOwn(cxCenterRenderers, initialView) ? initialView : 'overview';
         const alive = () => !stopped && !disposed && host.isConnected !== false;
         const polled = new Set(['overview', 'usage', 'sessions', 'slang']);
-        async function get(path) {
-          const value = await consoleCall({ method: 'GET', path }, controller?.signal);
+        async function get(path, signal = controller?.signal) {
+          const value = await consoleCall({ method: 'GET', path }, signal);
           return value.json ?? {};
         }
         async function act(label, method, path, payload, options = {}) {
@@ -17162,25 +17714,40 @@ window.__ModuleLoader__.load({
         }
         const ctx = { get, act, ui, refresh: () => refresh(), select: key => select(key) };
         async function refresh() {
-          if (!alive() || busy) return;
-          busy = true;
+          if (!alive()) return;
+          const targetView = view;
+          const seq = ++renderSeq;
+          const ctrl = new AbortController();
           controller?.abort();
-          controller = new AbortController();
+          controller = ctrl;
+          busy = true;
+          const current = () => alive() && seq === renderSeq && targetView === view && !ctrl.signal.aborted;
+          const label = cxCenterViews.find(item => item[0] === targetView)?.[1] || targetView;
           statusLine.textContent = '正在读取…';
           try {
-            const nodes = await cxCenterRenderers[view](ctx);
-            if (alive()) {
+            const nodes = await cxCenterRenderers[targetView]({ ...ctx, get: path => get(path, ctrl.signal) });
+            if (current()) {
               body.replaceChildren(...nodes);
-              statusLine.textContent = cxCenterViews.find(item => item[0] === view)?.[1] + ' · ' + cxClock(Date.now());
+              statusLine.textContent = label + ' · ' + cxClock(Date.now());
             }
           } catch (error) {
-            if (alive()) body.replaceChildren(element('p', cxNotices[error?.code] || cxNotices.failed, 'wh-initial'));
+            if (error?.name === 'AbortError' || ctrl.signal.aborted || !current()) return;
+            body.replaceChildren(element('p', cxNotices[error?.code] || cxNotices.failed, 'wh-initial'));
+            statusLine.textContent = label + ' · ' + cxClock(Date.now());
           } finally {
-            busy = false;
+            if (seq === renderSeq) {
+              busy = false;
+              if (controller === ctrl) controller = null;
+            }
           }
         }
         function select(next) {
+          if (!Object.hasOwn(cxCenterRenderers, next)) return;
           view = next;
+          renderSeq++;
+          controller?.abort();
+          controller = null;
+          busy = false;
           for (const [key, chip] of chips) chip.setAttribute('aria-pressed', String(key === view));
           void refresh();
         }
@@ -17468,6 +18035,9 @@ window.__ModuleLoader__.load({
         proposalPanel.append(element('p', '睡眠期只提不删：下面每一条都要主人点「批准删除」才会真的去掉对应的那一段经历，其余记忆一律不动。' +
           '主人也可以在私聊里发 /提案、/批准 <id>、/拒绝 <id>，走的是同一套审批。', 'wh-note'),
         button('刷新提案', () => { void loadProposals(); }), proposalNote, proposalBox);
+        const sleepFlag = config?.config?.cognition?.sleepConsolidation?.enabled;
+        if (sleepFlag === true) void loadProposals();
+        else if (sleepFlag === false) drawProposals({ ok: true, enabled: false });
         out.push(proposalPanel);
 
         out.push(cxThVoicePanel({ get, act, initialVoices: voices, initialKey: key, ui, onRegisterKeyInput: fn => keyListeners.push(fn) }));
@@ -19903,17 +20473,55 @@ window.__ModuleLoader__.load({
         return panel;
       }
 
+      const cxImageCache = new Map(), cxImageInflight = new Map(), cxImageQueue = [];
+      let cxImageActive = 0;
+      function cxImageFetch(path) {
+        if (cxImageCache.has(path)) return Promise.resolve(cxImageCache.get(path));
+        if (cxImageInflight.has(path)) return cxImageInflight.get(path);
+        let task;
+        const promise = new Promise(resolve => {
+          task = { path, resolve };
+        });
+        cxImageInflight.set(path, promise);
+        cxImageQueue.push(task);
+        const pump = () => {
+          while (cxImageActive < 5 && cxImageQueue.length) {
+            const job = cxImageQueue.shift();
+            cxImageActive++;
+            Promise.resolve().then(() => api.consoleImage(job.path)).then(result => {
+              const dataUrl = result?.ok && result.value?.dataUrl ? result.value.dataUrl : '';
+              cxImageInflight.delete(job.path);
+              cxImageActive--;
+              if (dataUrl) {
+                if (cxImageCache.size >= 600) cxImageCache.delete(cxImageCache.keys().next().value);
+                cxImageCache.set(job.path, dataUrl);
+              }
+              job.resolve(dataUrl);
+              pump();
+            }, () => {
+              cxImageInflight.delete(job.path);
+              cxImageActive--;
+              job.resolve('');
+              pump();
+            });
+          }
+        };
+        pump();
+        return promise;
+      }
+
       function cxImage(path, alt, eager = false) {
         const image = element('img');
         image.alt = alt || '';
         image.className = 'wh-thumb';
         image.loading = eager ? 'eager' : 'lazy';
+        let started = false;
         const load = async () => {
-          try {
-            const result = await api.consoleImage(path);
-            if (result?.ok && result.value?.dataUrl) image.src = result.value.dataUrl;
-            else image.replaceWith(element('span', alt || '图片', 'wh-chip'));
-          } catch { image.replaceWith(element('span', alt || '图片', 'wh-chip')); }
+          if (started) return;
+          started = true;
+          const dataUrl = await cxImageFetch(path);
+          if (dataUrl) image.src = dataUrl;
+          else image.replaceWith(element('span', alt || '图片', 'wh-chip'));
         };
         if (!eager && typeof IntersectionObserver === 'function') {
           const observer = new IntersectionObserver(entries => {
@@ -19972,18 +20580,16 @@ window.__ModuleLoader__.load({
         const libState = (ui.library ??= { stickerQuery: '', imageQuery: '' });
         const stickerQuery = String(libState.stickerQuery || '').trim();
         const imageQuery = String(libState.imageQuery || '').trim();
-        let stickers, images, library, loadError = null;
-        try {
-          [stickers, images, library] = await Promise.all([
-            get('/api/stickers?query=' + encodeURIComponent(stickerQuery) + '&count=200'),
-            get('/api/library/images?query=' + encodeURIComponent(imageQuery) + '&limit=200'),
-            get('/api/sticker-library'),
-          ]);
-        } catch (error) {
-          loadError = error?.message || cxNotices[error?.code] || cxNotices.failed;
-        }
+        const [stickersR, imagesR, libraryR] = await Promise.allSettled([
+          get('/api/stickers?query=' + encodeURIComponent(stickerQuery) + '&count=200'),
+          get('/api/library/images?query=' + encodeURIComponent(imageQuery) + '&offset=0&limit=200'),
+          get('/api/sticker-library'),
+        ]);
+        const stickers = cxSettledOk(stickersR) ? stickersR.value : { ok: false, error: cxFailText(stickersR) };
+        const images = cxSettledOk(imagesR) ? imagesR.value : { ok: false, error: cxFailText(imagesR) };
+        const retryRefresh = () => { if (typeof refresh === 'function') void refresh(); };
         const out = [];
-        const stickerPanel = cxPanel('表情库', stickers && stickers.total !== undefined ? cxInt(stickers.total) + ' 张' : '');
+        const stickerPanel = cxPanel('表情库', stickers && stickers.total !== undefined && stickers.ok !== false ? cxInt(stickers.total) + ' 张' : '');
         stickerPanel.append(element('p',
           'QQ 收藏表情（自定义表情）及 AI 记录的描述/备注/标签。删除可以在这里操作，也可以私聊小鲸鱼引用那张表情说「删掉」。新收藏只接受 Q 版小鲸鱼/DeepSeek 鲸鱼娘；发送候选会排除 30 分钟内用过的，优先久未使用。',
           'wh-note'));
@@ -19995,7 +20601,7 @@ window.__ModuleLoader__.load({
           if (event.key === 'Enter') {
             libState.stickerQuery = stickerSearch.read().trim();
             libState.syncError = '';
-            void refresh();
+            retryRefresh();
           }
         };
         const stickerMeta = element('p', '', 'wh-note');
@@ -20012,15 +20618,12 @@ window.__ModuleLoader__.load({
           }
         });
         stickerBar.append(stickerSearch,
-          button('刷新', () => { libState.stickerQuery = stickerSearch.read().trim(); libState.syncError = ''; void refresh(); }),
+          button('刷新', () => { libState.stickerQuery = stickerSearch.read().trim(); libState.syncError = ''; retryRefresh(); }),
           syncBtn);
         stickerPanel.append(stickerBar, stickerMeta);
-        if (loadError) {
-          stickerMeta.textContent = '读取失败：' + loadError;
-          stickerPanel.append(element('p', '表情库读取失败', 'wh-note'));
-        } else if (stickers.ok === false) {
-          stickerMeta.textContent = '读取失败：' + (stickers.error || '未知错误');
-          stickerPanel.append(element('p', '表情库读取失败', 'wh-note'));
+        if (stickers.ok === false) {
+          stickerMeta.textContent = '读取失败：' + (typeof stickers.error === 'string' ? stickers.error : '未知错误');
+          stickerPanel.append(element('p', '表情库读取失败', 'wh-note'), button('重试', retryRefresh));
         } else {
           const stickerList = Array.isArray(stickers.stickers) ? stickers.stickers : [];
           const sTotal = stickers.total ?? stickerList.length;
@@ -20034,7 +20637,7 @@ window.__ModuleLoader__.load({
         }
         out.push(stickerPanel);
 
-        const imagePanel = cxPanel('图片库', images && images.total !== undefined ? cxInt(images.total) + ' 张' : '');
+        const imagePanel = cxPanel('图片库', images && images.total !== undefined && images.ok !== false ? cxInt(images.total) + ' 张' : '');
         imagePanel.append(element('p', '通用图片库（网图、截图、群友图片、二创图），不是 QQ 收藏表情。显示名称、备注、标签和缩略图。', 'wh-note'));
         const imageBar = element('div', '', 'wh-lib-toolbar');
         const imageSearch = cxField({ label: '搜索图片', value: libState.imageQuery || '', placeholder: '搜索名称/备注/标签…' });
@@ -20043,36 +20646,82 @@ window.__ModuleLoader__.load({
         imageSearch.input.onkeydown = event => {
           if (event.key === 'Enter') {
             libState.imageQuery = imageSearch.read().trim();
-            void refresh();
+            retryRefresh();
           }
         };
         const imageMeta = element('p', '', 'wh-note');
         imageBar.append(imageSearch,
-          button('刷新', () => { libState.imageQuery = imageSearch.read().trim(); void refresh(); }));
+          button('刷新', () => { libState.imageQuery = imageSearch.read().trim(); retryRefresh(); }));
         imagePanel.append(imageBar, imageMeta);
-        if (loadError) {
-          imageMeta.textContent = '读取失败：' + loadError;
-          imagePanel.append(element('p', '图片库读取失败', 'wh-note'));
-        } else if (images.ok === false) {
-          imageMeta.textContent = '读取失败：' + (images.error || '未知错误');
-          imagePanel.append(element('p', '图片库读取失败', 'wh-note'));
+        if (images.ok === false) {
+          imageMeta.textContent = '读取失败：' + (typeof images.error === 'string' ? images.error : '未知错误');
+          imagePanel.append(element('p', '图片库读取失败', 'wh-note'), button('重试', retryRefresh));
         } else {
-          const imageList = Array.isArray(images.entries) ? images.entries : [];
-          const iTotal = images.total ?? imageList.length;
-          imageMeta.textContent = imageList.length + '/' + iTotal + ' 张' + (imageQuery ? '（已筛选）' : '');
-          imagePanel.append(cxMediaGrid(imageList.map((item, idx) => cxLibImageCard(item, idx)),
-            { limit: 200, empty: '这个筛选下没有图片' }));
+          const imageList = Array.isArray(images.entries) ? images.entries.slice() : [];
+          let iTotal = images.total ?? imageList.length;
+          let nextOffset = (Number.isFinite(Number(images.offset)) ? Number(images.offset) : 0) + imageList.length;
+          let hasMore = images.hasMore === true;
+          const imageGridHost = element('div');
+          const imageMoreBar = element('div', '', 'wh-chips');
+          const syncImageMeta = () => {
+            imageMeta.textContent = imageList.length + '/' + iTotal + ' 张' + (imageQuery ? '（已筛选）' : '') +
+              ' · 已显示 ' + imageList.length + ' / 共 ' + iTotal + ' 张';
+          };
+          const drawImageMore = () => {
+            imageMoreBar.replaceChildren();
+            const remaining = Math.max(0, iTotal - imageList.length);
+            if (!hasMore && imageList.length >= iTotal) return;
+            const moreBtn = button('加载更多（剩余 ' + remaining + ' 张）', async () => {
+              if (moreBtn.disabled) return;
+              moreBtn.disabled = true;
+              try {
+                const next = await get('/api/library/images?query=' + encodeURIComponent(imageQuery) +
+                  '&offset=' + nextOffset + '&limit=200');
+                if (!cxSettledOk({ status: 'fulfilled', value: next })) {
+                  imageMeta.textContent = '加载更多失败：' + cxFailText({ status: 'fulfilled', value: next }) +
+                    ' · 已显示 ' + imageList.length + ' / 共 ' + iTotal + ' 张';
+                  moreBtn.disabled = false;
+                  return;
+                }
+                const batch = Array.isArray(next.entries) ? next.entries : [];
+                for (const item of batch) {
+                  if (!item) continue;
+                  if (item.id !== undefined && imageList.some(row => row && row.id === item.id)) continue;
+                  imageList.push(item);
+                }
+                if (Number.isFinite(Number(next.total))) iTotal = Number(next.total);
+                hasMore = next.hasMore === true || (batch.length > 0 && imageList.length < iTotal);
+                nextOffset += batch.length;
+                syncImageMeta();
+                imageGridHost.replaceChildren(cxMediaGrid(imageList.map((item, idx) => cxLibImageCard(item, idx)),
+                  { limit: Math.max(200, imageList.length), empty: '这个筛选下没有图片' }));
+                drawImageMore();
+              } catch (error) {
+                if (error?.name === 'AbortError') return;
+                imageMeta.textContent = '加载更多失败：' + cxFailText({ status: 'rejected', reason: error }) +
+                  ' · 已显示 ' + imageList.length + ' / 共 ' + iTotal + ' 张';
+                moreBtn.disabled = false;
+              }
+            });
+            imageMoreBar.append(moreBtn);
+          };
+          syncImageMeta();
+          imageGridHost.append(cxMediaGrid(imageList.map((item, idx) => cxLibImageCard(item, idx)),
+            { limit: Math.max(200, imageList.length), empty: '这个筛选下没有图片' }));
+          drawImageMore();
+          imagePanel.append(imageGridHost, imageMoreBar);
         }
         out.push(imagePanel);
 
-        if (!loadError && library) out.push(cxLibStickerLibraryPanel(library));
+        if (cxSettledOk(libraryR)) out.push(cxLibStickerLibraryPanel(libraryR.value));
+        else out.push(cxRetryPanel('贴纸库（心情 / 场景）', libraryR, refresh));
         return out;
       }
 
       function cxLibStickerCard(item) {
         return {
           src: '/api/library/stickers/' + encodeURIComponent(item.id) + '/image',
-          eager: true,
+          eager: false,
           title: item.desc || item.localNote || item.id,
           lines: [
             item.desc ? '描述：' + item.desc : '描述：（未填写）',
@@ -20134,17 +20783,24 @@ window.__ModuleLoader__.load({
         }));
         panel.append(element('p', '心情（像素 · ' + cxInt(pixelCount) + ' 张）', 'wh-note'));
         panel.append(cxMediaGrid(moodItems(moodList, pixelLib.style || 'pixel'), { limit: 200, empty: '该风格暂无心情贴纸' }));
-        const animeMoodFold = element('details', '', 'wh-fold');
-        animeMoodFold.append(element('summary', '心情（二次元 · ' + cxInt(animeCount) + ' 张）'));
-        animeMoodFold.append(cxMediaGrid(moodItems(animeList, animeLib.style || 'anime'), { limit: 200, empty: '该风格暂无心情贴纸' }));
-        panel.append(animeMoodFold);
+        const lazyFold = (summaryText, build) => {
+          const fold = element('details', '', 'wh-fold');
+          fold.append(element('summary', summaryText));
+          let built = false;
+          fold.addEventListener('toggle', () => {
+            if (!fold.open || built) return;
+            built = true;
+            fold.append(build());
+          });
+          return fold;
+        };
+        panel.append(lazyFold('心情（二次元 · ' + cxInt(animeCount) + ' 张）', () =>
+          cxMediaGrid(moodItems(animeList, animeLib.style || 'anime'), { limit: 200, empty: '该风格暂无心情贴纸' })));
 
         panel.append(element('p', '场景（像素 · ' + cxInt(scenePixelCount) + ' 张）', 'wh-note'));
         panel.append(cxMediaGrid(sceneItems(sceneList, scenePixelLib.style || 'pixel'), { limit: 200, empty: '该风格暂无场景贴纸' }));
-        const animeSceneFold = element('details', '', 'wh-fold');
-        animeSceneFold.append(element('summary', '场景（二次元 · ' + cxInt(sceneAnimeCount) + ' 张）'));
-        animeSceneFold.append(cxMediaGrid(sceneItems(animeSceneList, sceneAnimeLib.style || 'anime'), { limit: 200, empty: '该风格暂无场景贴纸' }));
-        panel.append(animeSceneFold);
+        panel.append(lazyFold('场景（二次元 · ' + cxInt(sceneAnimeCount) + ' 张）', () =>
+          cxMediaGrid(sceneItems(animeSceneList, animeLib.style || 'anime'), { limit: 200, empty: '该风格暂无场景贴纸' })));
         return panel;
       }
 
@@ -20207,7 +20863,7 @@ window.__ModuleLoader__.load({
           batch.append(selectAllLabel);
 
           const getIds = () => cxSlSelectedForStatus(entries, selected, status);
-          const bindBatchAct = (label, emptyMsg, confirmMsgFn, actLabel, endpoint, describeFn, clearOnOk = true) => {
+          const bindBatchAct = (label, emptyMsg, confirmMsgFn, actLabel, endpoint, describeFn, clearOnOk = true, tone = '') => {
             const btn = cxSlBatchButton(label, getIds, emptyMsg, confirmMsgFn, showNotice, async ids => {
               await act(actLabel, 'POST', endpoint, { ids }, {
                 describe: (json, ok) => {
@@ -20217,7 +20873,7 @@ window.__ModuleLoader__.load({
                   return text;
                 },
               });
-            });
+            }, tone);
             if (!writable) btn.querySelectorAll('button').forEach(b => { b.disabled = true; });
             batch.append(btn);
           };
@@ -20252,7 +20908,7 @@ window.__ModuleLoader__.load({
             bindBatchAct('批量删除候选', '请先勾选要删除的候选词',
               n => '确定删除 ' + n + ' 条候选？此操作不可恢复！',
               '批量删除', '/api/slang/batch-delete',
-              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条候选') : ('❌ ' + (json?.error || '失败')));
+              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条候选') : ('❌ ' + (json?.error || '失败')), true, 'wh-danger');
 
             const extractBtn = button('立即提取候选', () => void act('提取候选', 'POST', '/api/slang/extract', {}, {
               describe: (json, ok) => {
@@ -20275,7 +20931,7 @@ window.__ModuleLoader__.load({
             bindBatchAct('批量删除已确认', '请先勾选要删除的已确认词条',
               n => '确定删除 ' + n + ' 条已确认黑话？此操作不可恢复！',
               '批量删除', '/api/slang/batch-delete',
-              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条已确认') : ('❌ ' + (json?.error || '失败')));
+              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条已确认') : ('❌ ' + (json?.error || '失败')), true, 'wh-danger');
           } else {
             const restoreBtn = button('批量恢复为候选', async () => {
               const ids = getIds();
@@ -20298,7 +20954,7 @@ window.__ModuleLoader__.load({
             bindBatchAct('批量删除已拒绝', '请先勾选要删除的已拒绝词条',
               n => '确定删除 ' + n + ' 条已拒绝词条？此操作不可恢复！',
               '批量删除', '/api/slang/batch-delete',
-              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条已拒绝') : ('❌ ' + (json?.error || '失败')));
+              (json, ok) => ok ? ('✅ 已删除 ' + (json?.removedCount ?? 0) + ' 条已拒绝') : ('❌ ' + (json?.error || '失败')), true, 'wh-danger');
           }
 
           const placeholders = {
@@ -20606,14 +21262,19 @@ window.__ModuleLoader__.load({
         return box;
       }
 
-      function cxSlBatchButton(label, getIds, emptyMsg, makeConfirmMsg, onNotice, onConfirm) {
+      function cxSlBatchButton(label, getIds, emptyMsg, makeConfirmMsg, onNotice, onConfirm, tone = '') {
         const wrap = element('span', '', 'wh-confirm');
-        const ask = () => wrap.replaceChildren(button(label, () => {
+        const makeBtn = (text, run) => {
+          const btn = button(text, run);
+          if (tone) btn.className = tone;
+          return btn;
+        };
+        const ask = () => wrap.replaceChildren(makeBtn(label, () => {
           const ids = getIds();
           if (!ids.length) { onNotice(emptyMsg, false); return; }
           wrap.replaceChildren(
             element('span', makeConfirmMsg(ids.length), 'wh-note'),
-            button('确认执行', () => {
+            makeBtn('确认执行', () => {
               wrap.replaceChildren(element('span', '执行中…', 'wh-note'));
               Promise.resolve().then(() => onConfirm(ids)).then(() => cxIdle(), () => {}).then(() => {
                 if (wrap.isConnected !== false) ask();
@@ -20762,7 +21423,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function cxUsRenderTurns(turnScope, turnBox, state, sym) {
+      function cxUsRenderTurns(turnScope, turnBox, state, sym, onRetry) {
         if (!state.key) {
           turnScope.textContent = '—';
           turnBox.replaceChildren(element('p', '选择一个会话后加载逐轮明细…', 'wh-note'));
@@ -20770,7 +21431,13 @@ window.__ModuleLoader__.load({
         }
         if (state.turnsError) {
           turnScope.textContent = state.key;
-          turnBox.replaceChildren(element('p', '读取失败：' + state.turnsError, 'wh-note wh-alert-line'));
+          const missing = state.turnsError.includes('未找到该会话的用量记录');
+          turnBox.replaceChildren(element('p', missing ? '未找到该会话的用量记录' : '读取失败：' + state.turnsError, 'wh-note wh-alert-line'));
+          if (typeof onRetry === 'function') {
+            const retry = button('重试', () => { void onRetry(); });
+            retry.className = 'wh-us-turns-retry';
+            turnBox.append(retry);
+          }
           return;
         }
         const value = state.turns;
@@ -20877,7 +21544,7 @@ window.__ModuleLoader__.load({
         const conversations = summary.conversations || [];
         const keys = conversations.map(row => String(row.key ?? ''));
         if (!keys.includes(state.key)) {
-          state.key = keys[0] || '';
+          state.key = keys.find(key => key && !key.startsWith('未归属')) || keys[0] || '';
           if (!state.key) { state.turns = null; state.turnsKey = ''; state.turnsError = ''; }
         }
         if (state.key && state.turnsKey !== state.key) await cxUsFetchTurns(get, state, state.key);
@@ -20907,7 +21574,7 @@ window.__ModuleLoader__.load({
               }
               return '❌ ' + (json.error || '失败');
             },
-          })));
+          }), 'wh-danger'));
         const ledger = summary.ledger || {};
         const ledgerWarnings = [];
         if (ledger.pendingBudget) ledgerWarnings.push('预算待补记 ' + cxInt(ledger.pendingBudget) + ' 条，今日用量可能偏低');
@@ -20976,7 +21643,7 @@ window.__ModuleLoader__.load({
           turnKey.input.value = nextKey;
           for (const entry of keyButtons) entry.node.setAttribute('aria-pressed', String(entry.key === nextKey));
           await cxUsFetchTurns(get, state, nextKey);
-          cxUsRenderTurns(turnScope, turnBox, state, sym);
+          cxUsRenderTurns(turnScope, turnBox, state, sym, () => selectConversation(state.key));
         };
         if (!conversations.length) {
           const empty = element('div', '', 'wh-us-empty');
@@ -21011,7 +21678,7 @@ window.__ModuleLoader__.load({
           conversationPanel.append(element('p', '⚠️ 有模型未登记在价目表里，这部分按 deepseek-flash 兜底价估算，可在 config.json 的 pricing.models 补充。', 'wh-note'));
         }
         turnKey.input.onchange = () => void selectConversation(turnKey.read());
-        cxUsRenderTurns(turnScope, turnBox, state, sym);
+        cxUsRenderTurns(turnScope, turnBox, state, sym, () => selectConversation(state.key));
         conversationPanel.append(element('h4', '逐轮花费'), turnScope, turnKey, button('加载逐轮明细', () => void selectConversation(turnKey.read())), turnBox);
         out.push(conversationPanel);
 
@@ -21041,8 +21708,9 @@ window.__ModuleLoader__.load({
             ['输出', row => formatPrice(row.off?.output)],
           ], models));
           const tier = summary.nowTier;
+          const missingModel = tier?.estimated && tier?.model && !pt.models[tier.model];
           pricePanel.append(element('p', '上表为空闲时段单价（' + cxText(pt.unit, '元 / 百万 token') + '）。当前时刻属于 ' +
-            cxText(tier?.tierLabel, '—') + (tier?.estimated ? '，且价目表里没有 ' + cxText(tier.model, '该模型') + '，按兜底价估算' : '') + '。', 'wh-note'));
+            cxText(tier?.tierLabel, '—') + (missingModel ? '，且价目表里没有 ' + tier.model + '，按兜底价估算' : '') + '。', 'wh-note'));
         }
         out.push(pricePanel);
         return out;
@@ -21065,7 +21733,7 @@ window.__ModuleLoader__.load({
         const owner = cxField({ label: '管理员 QQ（最高权限）', value: whitelist.configuredOwnerQQ ?? '',
           placeholder: '留空可清除本地管理员', hint: ownerHint });
         list.append(allowGroups, allowPrivate, denyGroups, denyPrivate, owner);
-        list.append(button('保存白名单', () => void act('保存白名单', 'POST', '/api/whitelist', {
+        const saveWhitelistBtn = button('保存白名单', () => void act('保存白名单', 'POST', '/api/whitelist', {
           allow: { private: ids(allowPrivate.read()), groups: ids(allowGroups.read()) },
           deny: { private: ids(denyPrivate.read()), groups: ids(denyGroups.read()) },
           ownerQQ: String(owner.read() ?? '').trim(),
@@ -21074,17 +21742,21 @@ window.__ModuleLoader__.load({
           describe: (json, ok) => ok
             ? (json.ownerOverridden ? '白名单已保存，当前管理员仍由 DSH 指定' : '白名单已保存并生效')
             : ('❌ ' + (json.error || '保存失败')),
-        })));
+        }));
+        saveWhitelistBtn.className = 'wh-primary';
+        list.append(saveWhitelistBtn);
         list.append(element('p', '保存后立即生效并写入 config.json。', 'wh-note'));
         out.push(list);
 
         const guard = cxPanel('安全拦截通知');
         const intercept = cxField({ label: '拦截时在群里发提示', type: 'checkbox', value: security.security?.interceptNotify !== false });
-        guard.append(intercept, button('保存安全设置', () => void act('保存安全设置', 'POST', '/api/security',
+        const saveSecurityBtn = button('保存安全设置', () => void act('保存安全设置', 'POST', '/api/security',
           { interceptNotify: intercept.read() }, {
             refreshOnFailure: true,
             describe: (json, ok) => ok ? '✅ 已保存' : ('❌ ' + (json.error || '失败')),
-          })));
+          }));
+        saveSecurityBtn.className = 'wh-primary';
+        guard.append(intercept, saveSecurityBtn);
         guard.append(element('p', '关闭后，被拦截的回复直接沉默，只在日志与活动记录里留下痕迹。', 'wh-note'));
         const dir = security.stateDir || {};
         if (dir.hardened === true) guard.append(element('p', 'state/ 目录权限已收紧。', 'wh-note'));
@@ -21298,7 +21970,7 @@ window.__ModuleLoader__.load({
             sendMsg.textContent = outcome(res.json, res.ok);
             sendMsg.className = 'wh-note' + (res.ok ? '' : ' wh-alert-line');
           }
-        }));
+        }, 'wh-primary'));
         sendPanel.append(sendMsg, element('p', '这条诊断没有重试队列：结果待核对时请勿重复发送。', 'wh-note'));
         out.push(sendPanel);
 
@@ -21330,7 +22002,7 @@ window.__ModuleLoader__.load({
             notifyMsg.textContent = outcome(res.json, res.ok);
             notifyMsg.className = 'wh-note' + (res.ok ? '' : ' wh-alert-line');
           }
-        }));
+        }, 'wh-primary'));
         notifyPanel.append(notifyMsg);
         out.push(notifyPanel);
 
@@ -21338,7 +22010,7 @@ window.__ModuleLoader__.load({
         const restartMsg = element('p', '', 'wh-note');
         restartMsg.setAttribute('role', 'status');
         control.append(cxConfirm('重启桥接', '会保存状态后退出，守护进程在约 5 秒后重新拉起；这期间工作台会暂时连不上本机控制台。',
-          () => cxOpRestart({ get, act, panel: control, msg: restartMsg, isAlive: () => !disposed && control.isConnected !== false })));
+          () => cxOpRestart({ get, act, panel: control, msg: restartMsg, isAlive: () => !disposed && control.isConnected !== false }), 'wh-danger'));
         control.append(restartMsg);
         control.append(cxConfirm('清空 QQ 聊天工作区',
           '确定清空整个「QQ 聊天」工作区？将归档默认聊天目录中的顶层会话和自定义目录中已映射的 QQ 会话，清除聊天映射、待投递聊天消息和活动日志。独立提醒会保留。此操作不可撤销。',
@@ -21348,7 +22020,7 @@ window.__ModuleLoader__.load({
               ? ('✅ 已归档 ' + (json.archivedCount ?? 0) + ' 个会话，工作区已清空' +
                 (json.stoppedCount ? '（停止 ' + json.stoppedCount + ' 项任务）' : ''))
               : ('❌ ' + (json.error || '失败')),
-          })));
+          }), 'wh-danger'));
         control.append(element('p', '清空后无法撤回已归档的会话，请先确认不需要回看。', 'wh-note'));
         out.push(control);
         return out;
@@ -21867,7 +22539,16 @@ window.__ModuleLoader__.load({
           [isOutbox ? '会话' : '类型', row => cxText(isOutbox ? row.key : row.type, '—')],
           ['状态', row => cxText(row.state)],
           ['尝试', row => cxInt(row.attempts) + ' / ' + (row.maxAttempts ?? '—')],
-          ['时间', row => row.nextAttemptAt ? '下次 ' + cxAgo(row.nextAttemptAt) : '创建 ' + cxAgo(row.createdAt)],
+          ['时间', row => {
+            const state = String(row.state || '');
+            if (state === 'sent') return '发送 ' + cxAgo(row.sentAt || row.createdAt);
+            if (state === 'pending' || state === 'sending') {
+              const next = toMs(row.nextAttemptAt);
+              if (!next) return '创建 ' + cxAgo(row.createdAt);
+              return next <= Date.now() ? '已逾期 ' + cxAgo(next) : '下次 ' + cxCountdown(next);
+            }
+            return '创建 ' + cxAgo(row.createdAt);
+          }],
           ['最近错误', row => cxCut(row.lastError || '', 120)],
           ['操作', row => {
             const actionable = Boolean(row.revision) && ['uncertain', 'dead', 'failed'].includes(row.state);
@@ -22028,21 +22709,136 @@ window.__ModuleLoader__.load({
         return out;
       }
 
-      async function cxViewReference() {
-        const tools = [
-          ['qq_status', '登录状态（只读）'],
-          ['qq_list_groups', '群列表（只返回白名单群）'],
-          ['qq_get_group_members', '群成员（只读，群号必须在白名单内）'],
-          ['qq_get_group_history', '群历史（只读，含 message_id，可作引用目标）'],
-          ['qq_send_group_message', '发群消息；可选 replyToMessageId 引用/回复'],
-          ['qq_reply', '专用引用/回复：在群里引用某条消息并发送文本'],
-          ['qq_send_private_message', '发私聊；可选 replyToMessageId 引用/回复'],
-          ['qq_slang_query', '查询已确认黑话/梗/网络表达（只读）'],
-          ['qq_slang_submit', 'AI 提交陌生词/黑话给管理员筛选'],
-        ];
+      const CX_MCP_SERVERS = [
+        ['snowluma', 'QQ 会话与能力'],
+        ['life-safe', '生活管家（默认关闭，开启后才注册）'],
+        ['web-search-safe', '联网只读'],
+        ['snowluma-host', '宿主探活'],
+      ];
+      const CX_MCP_TOOLS = [
+        ['snowluma', 'qq_status', '查询 QQ 机器人登录状态与账号信息（只读）'],
+        ['snowluma', 'qq_list_groups', '列出机器人所在的全部 QQ 群（只读）：群号、群名'],
+        ['snowluma', 'qq_get_group_members', '列出指定群的成员列表（只读）：QQ 号、昵称、群名片'],
+        ['snowluma', 'qq_get_group_history', '获取指定群的最近消息历史（只读）'],
+        ['snowluma', 'qq_list_chats', '列出当前模式允许发送/读取的群和好友（key、群号/QQ号、名称）'],
+        ['snowluma', 'qq_get_chat_context', '读取另一个群/私聊的最近消息和进行中话题（只读）'],
+        ['snowluma', 'qq_send_group_message', '发群消息；可选 replyToMessageId 引用/回复，目标群须在白名单内'],
+        ['snowluma', 'qq_reply', '专用引用/回复：在群里引用某条消息并发送文本'],
+        ['snowluma', 'qq_send_private_message', '发私聊；可选 replyToMessageId 引用/回复，目标 QQ 须在白名单内'],
+        ['snowluma', 'qq_get_prompt', '查看当前群聊剧场模式的提示词/角色/推荐值/可用工具/当前唤醒配置（只读）'],
+        ['snowluma', 'qq_prompt_catalog', '查看按需操作手册目录（只读）'],
+        ['snowluma', 'qq_prompt_load', '加载一篇按需操作手册的正文（只读）'],
+        ['snowluma', 'qq_get_unread_messages', '查看未读消息，不自动标记已读'],
+        ['snowluma', 'qq_get_recent_messages', '查看指定会话的最近消息（只读），支持 offset 扩大范围'],
+        ['snowluma', 'qq_social_state', '查看指定会话的群聊剧场状态：WakeConfig、未读数、上次唤醒原因、上次发言时间等（只读）'],
+        ['snowluma', 'qq_mark_read', '将指定会话已查看的未读消息标记为已读'],
+        ['snowluma', 'qq_set_wake_config', '设置会话唤醒配置：mode、时长与提前唤醒条件（@、名字、关键词等）'],
+        ['snowluma', 'qq_send_burst', '在指定 QQ 群分多条发送消息（群聊剧场模式专用），桥接会按真人化随机间隔发送'],
+        ['snowluma', 'qq_send_message', '统一发送工具：可发一条或多条，可引用某条消息，可自定义/按字数计算条间时间差'],
+        ['snowluma', 'qq_send_poke', '发送拍一拍（群聊需 targetUserId，私聊可省）'],
+        ['snowluma', 'qq_wait_for_messages', '挂起等待新消息：可设超时与提前返回条件'],
+        ['snowluma', 'qq_report_feedback', '向控制台/管理端反馈 AI 遇到的问题、困惑或需要管理员介入的情况'],
+        ['snowluma', 'qq_get_my_recent_messages', '查看自己最近发过的消息（只读），避免重复/保持人设'],
+        ['snowluma', 'qq_get_message_detail', '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）'],
+        ['snowluma', 'qq_get_active_members', '查看最近活跃成员列表（只读），帮助判断话题参与者'],
+        ['snowluma', 'qq_memory_append', '记录一条记忆：进行中话题 / 想说的话 / 群友印象'],
+        ['snowluma', 'qq_memory_query', '查看记忆：进行中的话题、你想说但还没说的话、对群友的印象'],
+        ['snowluma', 'qq_memory_remove', '删除一条记忆（按 category 加 content 或 id）'],
+        ['snowluma', 'qq_memory_clear', '清空记忆：不传 category 只清当前会话的轻量记忆'],
+        ['snowluma', 'qq_slang_query', '查看当前已确认的群聊黑话/梗/网络表达（只读）'],
+        ['snowluma', 'qq_slang_submit', '提交陌生词 / 黑话 / 梗给管理员筛选'],
+        ['snowluma', 'qq_get_message_images', '获取指定 QQ 消息中的图片/表情，并直接以图像内容返回给模型'],
+        ['snowluma', 'qq_add_reminder', '给当前会话增加一条定时提醒（仅主人私聊/家人群可用，其他群会被拒绝）'],
+        ['snowluma', 'qq_list_reminders', '查看当前会话还没发送的提醒（按时间排序）'],
+        ['snowluma', 'qq_cancel_reminder', '取消一条还没发送的提醒：先 qq_list_reminders 拿到 id，再传 id 取消'],
+        ['snowluma', 'qq_weather', '查询城市当前天气和今天的温度/降水概率（Open-Meteo，只读）'],
+        ['snowluma', 'qq_play_game', '和群友玩小游戏：rps 猜拳（石头 / 剪刀 / 布）'],
+        ['snowluma', 'qq_list_stickers', '查看 QQ 收藏表情列表：emoji_id、官方备注与本地笔记'],
+        ['snowluma', 'qq_get_sticker_image', '获取指定收藏表情的图片内容并直接以图像返回给模型（视觉模型可“看懂”）'],
+        ['snowluma', 'qq_send_sticker', '在指定会话发送一个 QQ 收藏表情包（自定义表情）'],
+        ['snowluma', 'qq_delete_sticker', '删除一个 QQ 收藏表情（自定义表情）'],
+        ['snowluma', 'qq_list_images', '查看/搜索你的图片库（区别于 QQ 收藏表情库）'],
+        ['snowluma', 'qq_send_image', '把图片库里的一张图当图片发到会话（不是 QQ 收藏表情）'],
+        ['snowluma', 'qq_save_image', '把群里的图（messageId）或网上的图（url）存进图片库'],
+        ['snowluma', 'qq_delete_image', '从你的图片库里删除一张图片（只删本地图片库，不动 QQ 收藏表情）'],
+        ['snowluma', 'qq_collect_sticker', '收藏当前会话里别人发的一张表情/图片到你的 QQ 收藏表情，并可写一句简短备注'],
+        ['snowluma', 'qq_send_voice', '在指定会话发一条 QQ 语音（把语音库里准备好的音频当语音条发出去）'],
+        ['snowluma', 'qq_list_voices', '查看可用的语音库（audio 目录里准备好的音频文件）：文件名、时长、大小'],
+        ['snowluma', 'qq_speak', '用你自己的声音说一句中文，生成语音条发到会话'],
+        ['snowluma', 'qq_owner_admin', '主人的管理动作（仅主人私聊）'],
+        ['snowluma', 'qq_mood_nudge', '心情明显波动时上报一次（被夸 / 被安慰 / 被凶 / 被冷落等）'],
+        ['snowluma', 'qq_share_module_list', '列出所有分享模块（目标群、频率、验证状态、下次时间、最近一条）'],
+        ['snowluma', 'qq_share_module_create', '创建分享模块（仅主人私聊，必须 confirm=true）'],
+        ['snowluma', 'qq_share_module_update', '修改分享模块（仅主人私聊，必须 confirm=true）'],
+        ['snowluma', 'qq_share_module_pause', '暂停/恢复分享模块（仅主人私聊）'],
+        ['snowluma', 'qq_share_module_verify', '结束验证期（仅主人私聊）'],
+        ['snowluma', 'qq_share_module_preview', '立即生成一条分享预览（仅主人私聊，不发群）'],
+        ['snowluma', 'qq_share_module_delete', '删除分享模块（仅主人私聊，必须 confirm=true）'],
+        ['snowluma', 'qq_share_module_publish', '发布当前待确认的分享草稿（仅主人私聊）'],
+        ['snowluma', 'qq_capabilities_list', '列出主人私聊当前可配置 / 可开发的能力清单'],
+        ['snowluma', 'qq_feature_list', '列出已创建的主人功能及下次/最近/错误'],
+        ['snowluma', 'qq_feature_preview', '预览一个主人功能（不写配置、不发消息）：显示目标、未来排期、实际文案和警告'],
+        ['snowluma', 'qq_feature_apply', '应用一个已让主人确认过的功能（confirm=true）'],
+        ['snowluma', 'qq_config_list', '列出私聊可读写的规则白名单（说说频率、评论回复、签名间隔、语音上限、TTS 阈值、日报、分享上限）'],
+        ['snowluma', 'qq_config_get', '读取一个白名单配置键的当前值'],
+        ['snowluma', 'qq_config_set', '修改一个白名单配置键（仅主人私聊，必须 confirm=true）'],
+        ['snowluma', 'qq_code_propose', '把“要修的缺陷 / 要改进的地方 / 要新增的功能”用自然语言提成代码提案，并排入主控待办（仅主人私聊）'],
+        ['snowluma', 'qq_feature_code_status', '查看代码类功能提案的隔离实现/测试结果（不合并）'],
+        ['snowluma', 'qq_feature_code_merge', '把已通过测试的代码提案合并到主工作区（仅主人私聊，必须 confirm=true）'],
+        ['snowluma', 'qq_feature_code_reject', '丢弃代码提案的隔离副本（仅主人私聊）'],
+        ['snowluma', 'qq_feature_control', '暂停/恢复/删除/回滚主人功能'],
+        ['snowluma', 'qq_post_qzone', '把一段文字发到你的 QQ 空间（说说）'],
+        ['snowluma', 'qq_get_self_image', '查看当前角色的形象图片（只读）'],
+        ['snowluma', 'qq_sticker_note', '给一个收藏表情记录你自己的理解/备注/标签/用法，供以后选择表情时参考'],
+        ['snowluma', 'qq_set_sticker_remark', '改收藏表情的官方备注（写操作，需管理员显式放开）'],
+        ['snowluma', 'qq_get_forward_msg', '查看当前会话中出现的合并转发消息/聊天记录内容（只读）'],
+        ['life-safe', 'life_status', '查看生活管家各适配器状态、最近同步、失败次数、熔断与条目计数（只读）'],
+        ['life-safe', 'life_brief', '生成今日简报（只含时间、标题、状态，≤300 tokens）'],
+        ['life-safe', 'life_query', '按类型/适配器/状态/关键词/时间范围查询生活条目，最多 20 条'],
+        ['life-safe', 'life_watch', '新增关注项（仅写本地 life_watch，不触发外部动作）'],
+        ['life-safe', 'life_unwatch', '取消关注项：传 id，或 adapter+kind+target'],
+        ['web-search-safe', 'web_search', '只读联网搜索：优先走与 DSH 相同的 DeepSeek 联网搜索'],
+        ['web-search-safe', 'web_fetch', '只读抓取 HTTP(S) 网页正文，返回纯文本/HTML 前 50000 字符'],
+        ['snowluma-host', 'snowluma_status', '检查 SnowLuma OneBot 网关是否在线（只读探活 get_login_info）'],
+      ];
+      const CX_MCP_PRIVATE_TOOLS = [
+        ['snowluma', 'qq_memory_recall', '按层检索记忆（只读）：core / chat / person / working'],
+        ['snowluma', 'qq_memory_write', '按层写记忆：core / chat / person / working，可标注来源与取代旧条目'],
+        ['snowluma', 'qq_sing', '唱歌/点歌：成品歌单、实时 SVC 或朗读歌词；action=list 只读查看'],
+        ['snowluma', 'qq_share_module_draft', '按主题生成一条分享草稿并私聊主人确认（不发群）'],
+      ];
+      async function cxViewReference({ ui } = {}) {
+        const state = ui.reference ??= { query: '' };
+        // 剧场模式键在两仓不同：私有 Alpha 为 reserved2，公开版为 simulation；私仓独有的 4 个工具据此挂载。
+        const [theatreMode] = ['simulation', '群聊剧场'];
+        const tools = theatreMode === 'simulation' ? CX_MCP_TOOLS : [...CX_MCP_TOOLS, ...CX_MCP_PRIVATE_TOOLS];
         const panel = cxPanel('DSH 侧 MCP 工具', tools.length + ' 个');
-        panel.append(element('p', '由 qq-bridge 的 MCP server 提供给 DSH agent；修改后需重启 DSH 才会刷新工具 schema。', 'wh-note'));
-        panel.append(cxTable([['工具', row => row[0]], ['说明', row => row[1]]], tools));
+        panel.append(element('p', '由 qq-bridge 的 MCP server 提供给 DSH agent；修改后需重启 DSH 才会刷新工具 schema。部分工具受配置开关门控，关闭时不会注册。', 'wh-note'));
+        const toolbar = element('div', '', 'wh-ft-toolbar');
+        const search = element('input');
+        search.type = 'search';
+        search.placeholder = '筛选工具…';
+        search.value = state.query;
+        search.autocomplete = 'off';
+        search.setAttribute('aria-label', '按工具名或说明筛选');
+        toolbar.append(search);
+        const listBox = element('div');
+        const paint = () => {
+          const query = state.query.trim().toLowerCase();
+          const hit = query ? tools.filter(row => row[1].toLowerCase().includes(query) || row[2].toLowerCase().includes(query)) : tools;
+          listBox.replaceChildren();
+          listBox.append(element('p', query ? '匹配 ' + hit.length + ' / ' + tools.length + ' 个工具' : '共 ' + tools.length + ' 个工具，按 MCP server 分组', 'wh-note'));
+          if (!hit.length) { listBox.append(element('p', '没有匹配的工具。', 'wh-note')); return; }
+          for (const [server, label] of CX_MCP_SERVERS) {
+            const rows = hit.filter(row => row[0] === server);
+            if (!rows.length) continue;
+            listBox.append(element('h4', label + ' · ' + rows.length + ' 个'));
+            listBox.append(cxTable([['工具', row => row[1]], ['说明', row => row[2]]], rows));
+          }
+        };
+        search.oninput = () => { state.query = search.value; paint(); };
+        paint();
+        panel.append(toolbar, listBox);
         const theatre = cxPanel('群聊剧场模式工具');
         theatre.append(element('p', 'qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。', 'wh-note'));
         return [panel, theatre];
@@ -22053,9 +22849,10 @@ window.__ModuleLoader__.load({
         const snapshot = current;
         const atPage = page;
         const steps = [];
-        const add = (key, ready, run) => {
+        const add = (key, ready, run, succeeded) => {
           if (standaloneAutoTried.has(key)) return;
-          steps.push({ key, ready, run });
+          if ((standaloneAutoCooldown.get(key) || 0) > Date.now()) return;
+          steps.push({ key, ready, run, succeeded });
         };
         const onPage = () => !disposed && !doc.hidden && page === atPage && current.state === 'snapshot';
         const taskReady = () => onPage() && current.taskAccess === true && !current.historyAccess;
@@ -22063,47 +22860,61 @@ window.__ModuleLoader__.load({
         if (atPage === 'tasks' && snapshot.taskAccess === true && !snapshot.historyAccess &&
             !taskView && !taskCall && (!tasks || tasks.state === 'idle')) {
           add('tasks', () => taskReady() && !taskCall && !taskView && (!tasks || tasks.state === 'idle'),
-            () => taskRequest({ op: 'connect' }));
+            () => taskRequestNow({ op: 'connect' }), () => ['ready', 'pending'].includes(tasks?.state));
         }
-        if (atPage === 'apps' && snapshot.appAccess === true &&
+        if (['apps', 'mail', 'social'].includes(atPage) && snapshot.appAccess === true &&
             !appView && !taskCall && (!tasks || tasks.state === 'idle')) {
-          add('apps', () => appReady() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
-            () => taskRequest({ op: 'appConnect' }));
+          add('app:' + atPage, () => appReady() && applicationPage() && !taskCall && !appView && (!tasks || tasks.state === 'idle'),
+            () => taskRequestNow({ op: 'appConnect' }), () => ['ready', 'pending'].includes(tasks?.state));
         }
         if (atPage === 'mail' && snapshot.taskAccess === true && !snapshot.historyAccess &&
             !mailView && !mailCall && (!mailFrame || mailFrame.state === 'idle')) {
           add('mail', () => taskReady() && !mailCall && !mailView && (!mailFrame || mailFrame.state === 'idle'),
-            () => askMail('mailConnect'));
+            () => askMail('mailConnect'), () => ['ready', 'pending'].includes(mailFrame?.state));
         }
         if (atPage === 'memory' && snapshot.taskAccess === true && !snapshot.historyAccess) {
           if (!memoryView && !memoryCall && (!memoryFrame || memoryFrame.state === 'idle')) {
             add('memory:memory', () => taskReady() && !memoryCall && !memoryView && (!memoryFrame || memoryFrame.state === 'idle'),
-              () => askMemory('memoryConnect'));
+              () => askMemoryNow('memoryConnect'), () => ['ready', 'pending'].includes(memoryFrame?.state));
           }
           if (!preferenceView && !preferenceCall && (!preferenceFrame || preferenceFrame.state === 'idle')) {
             add('memory:preference', () => taskReady() && !preferenceCall && !preferenceView &&
-              (!preferenceFrame || preferenceFrame.state === 'idle'), () => askPreference('preferenceConnect'));
+              (!preferenceFrame || preferenceFrame.state === 'idle'),
+              () => askPreferenceNow('preferenceConnect'), () => ['ready', 'pending'].includes(preferenceFrame?.state));
           }
           if (!readingView && !taskCall && (!tasks || tasks.state === 'idle')) {
             add('memory:reading', () => taskReady() && !taskCall && !readingView && (!tasks || tasks.state === 'idle'),
-              () => taskRequest({ op: 'readingConnect' }));
+              () => taskRequestNow({ op: 'readingConnect' }), () => ['ready', 'pending'].includes(tasks?.state));
           }
         }
         if (atPage === 'social' && snapshot.taskAccess === true && !snapshot.historyAccess &&
             !companionEditor.connected && !companionEditor.active) {
           add('social:companion', () => taskReady() && !companionEditor.connected && !companionEditor.active,
-            () => companionEditor.autoConnect());
+            () => companionEditor.autoConnect(), () => companionEditor.connected || companionEditor.active);
         }
         if (!steps.length) return;
         standaloneAutoChain = standaloneAutoChain.then(async () => {
           for (const step of steps) {
-            if (standaloneAutoTried.has(step.key) || !step.ready()) continue;
+            if (disposed || doc.hidden || page !== atPage || current.state !== 'snapshot') break;
+            if (standaloneAutoTried.has(step.key) || (standaloneAutoCooldown.get(step.key) || 0) > Date.now()) continue;
+            await waitForegroundIdle();
+            if (disposed || doc.hidden || page !== atPage || current.state !== 'snapshot') break;
+            if (standaloneAutoTried.has(step.key) || (standaloneAutoCooldown.get(step.key) || 0) > Date.now() || !step.ready()) continue;
             let pending;
-            try { pending = step.run(); }
-            catch { standaloneAutoTried.add(step.key); continue; }
-            if (pending === false) continue;
-            standaloneAutoTried.add(step.key);
-            try { await Promise.resolve(pending); } catch { /* A failed auto-connect stays marked and never retries. */ }
+            try { pending = step.run(); } catch { pending = null; }
+            if (pending === false || pending == null) {
+              standaloneAutoCooldown.set(step.key, Date.now() + 15000);
+              continue;
+            }
+            const flight = Promise.resolve(pending).then(() => undefined, () => undefined);
+            autoStepFlight = flight;
+            try { await flight; } finally { if (autoStepFlight === flight) autoStepFlight = null; }
+            await new Promise(done => setTimeout(done, 0));
+            await waitForegroundIdle();
+            let ok = false;
+            try { ok = !!step.succeeded(); } catch { ok = false; }
+            if (ok) { standaloneAutoTried.add(step.key); standaloneAutoCooldown.delete(step.key); }
+            else standaloneAutoCooldown.set(step.key, Date.now() + 15000);
           }
         }).catch(() => {});
       }
@@ -22120,8 +22931,7 @@ window.__ModuleLoader__.load({
         }
         const [label, description] = routes[page];
         const snap = current.state === 'snapshot';
-        const permitted = snap && api.local && Number.isInteger(current.consolePort) &&
-          current.consolePort > 0 && current.consolePort <= 65535;
+        const permitted = canCallServices();
         pageCaption.textContent = label;
         syncDeskLinks?.(page === 'chat' && !desktop);
         syncSide?.();
@@ -22138,15 +22948,16 @@ window.__ModuleLoader__.load({
         if (page === 'live' || page === 'center') {
           status.textContent = snap ? '桥接记录 · ' + new Date(current.at).toLocaleTimeString() :
             (notices[current.state] || notices.failed);
-          if (!api.local) {
+          if (!api.local && api.standalone !== true) {
             stopConsolePage();
-            content.append(element('p', '本机控制台只接受本机回环连接。', 'wh-initial'));
+            content.append(element('p', '本机控制台只接受本机回环连接（仅本机回环可用）。', 'wh-initial'));
             return;
           }
           if (!cxPage || cxPage.key !== page) {
             stopConsolePage();
             if (!permitted) {
-              content.append(element('p', current.state === 'snapshot' ? '尚未核对到本机控制台端口。'
+              content.append(element('p', current.state === 'expired' ? '状态已过期，正在重新核对。'
+                : current.state === 'snapshot' ? '尚未核对到本机控制台端口，正在重新核对。'
                 : (notices[current.state] || notices.failed), 'wh-initial'));
               return;
             }
@@ -22333,6 +23144,25 @@ window.__ModuleLoader__.load({
             content.append(element('h3', '需要处理'), ul);
           }
         }
+        if (page === 'calendar') {
+          const calWarnings = [];
+          if (current.dsh === false) calWarnings.push('QQ 桥接尚未连接，桌面对话可独立使用。');
+          if (current.qq === false || current.receive === 'disconnected') calWarnings.push('QQ 网关已断开。');
+          if (current.receive === 'degraded') calWarnings.push('QQ 接收降级，请核对网关状态。');
+          if (calWarnings.length) {
+            const ul = element('ul');
+            for (const text of calWarnings) {
+              const li = element('li');
+              li.append(element('span', text));
+              if (text === 'QQ 网关已断开。' && canUseConsole()) {
+                li.append(' ', snowlumaStartControl({ className: 'wh-snowluma-inline' }));
+              }
+              ul.append(li);
+            }
+            content.append(element('h3', '需要处理'), ul);
+          }
+          content.append(element('p', '提醒经 QQ 私聊发送 · 桥接本机时间 · 空档检索 09:00–18:00', 'wh-note wh-calendar-tz'));
+        }
         if ((page === 'home' && !brief) || page === 'calendar') {
           const agenda = current.delegations?.agenda;
           if (page === 'calendar') {
@@ -22355,7 +23185,7 @@ window.__ModuleLoader__.load({
         if (page === 'home') drawProactiveBrief();
         scheduleStandaloneAutoConnect();
         if (page !== 'system') return;
-        if (!permitted) {
+        if (!(snap && api.local === true && validPort(current.consolePort))) {
           content.append(element('p', api.local ? '未核对本机控制台端口，已隐藏快捷入口。' : '远程工作台不提供本机控制台入口。'));
           return;
         }
@@ -22438,6 +23268,10 @@ window.__ModuleLoader__.load({
         memoryRisk = '';
         resetMemory(true);
         forgetTasks();
+        clearTimerSet(memoryRetryTimers);
+        clearTimerSet(preferenceRetryTimers);
+        standaloneAutoTried.clear();
+        standaloneAutoCooldown.clear();
         taskView = appView = readingView = null;
         notificationEntry = false;
         taskQueryAccess = false;
@@ -22475,25 +23309,54 @@ window.__ModuleLoader__.load({
           }, 5000);
         }
       }
-      async function probeSession() {
+      async function probeSession(attempt = 0) {
+        if (disposed || probeCall) return;
         const call = new AbortController();
         const started = Date.now();
+        let settled = false;
         probeCall = call;
-        probeTimeout = setTimeout(() => { if (probeCall === call) bridgeChanged(); }, 5000);
+        const cleanup = () => {
+          settled = true;
+          clearTimeout(probeTimeout);
+          if (probeCall === call) probeCall = null;
+        };
+        const retryLater = () => {
+          if (disposed || attempt >= 2 || !watching()) return false;
+          cleanup();
+          clearTimeout(probeTimer);
+          probeTimer = setTimeout(() => {
+            probeTimer = null;
+            if (!disposed && !probeCall && watching()) void probeSession(attempt + 1);
+          }, attempt === 0 ? 300 : 800);
+          return true;
+        };
+        probeTimeout = setTimeout(() => {
+          if (settled || probeCall !== call) return;
+          call.abort();
+          if (!retryLater()) { cleanup(); bridgeChanged(); }
+        }, 5000);
         try {
           const result = await api.read(call.signal);
-          if (disposed || call !== probeCall || call.signal.aborted) return;
-          if (result?.ok !== true || !sameSession(result.value, started)) { bridgeChanged(); return; }
-          clearTimeout(probeTimeout);
-          probeCall = null;
+          if (disposed || call !== probeCall || settled || call.signal.aborted) return;
+          const code = result?.ok === false ? result.error?.code : '';
+          if (code === 'superseded') { cleanup(); scheduleProbe(); return; }
+          if (code === 'forbidden' || code === 'bridge-changed') { cleanup(); bridgeChanged(); return; }
+          if (result?.ok !== true) {
+            if (!retryLater()) { cleanup(); bridgeChanged(); }
+            return;
+          }
+          if (!sameSession(result.value, started)) { cleanup(); bridgeChanged(); return; }
+          cleanup();
           sampleQQ(result.value, started);
           if (manualCheck) {
             manualCheck = false;
             status.textContent = '已核对桥接连接，授权时限不变。';
           }
           scheduleProbe();
-        } catch {
-          if (probeCall === call) bridgeChanged();
+        } catch (error) {
+          if (disposed || call !== probeCall || settled) return;
+          if (error?.code === 'superseded') { cleanup(); scheduleProbe(); return; }
+          if (!retryLater()) { cleanup(); bridgeChanged(); }
         }
       }
       function pauseProbe() {
@@ -22542,6 +23405,7 @@ window.__ModuleLoader__.load({
         const section = api.takeSection();
         const restoring = navigationRevision;
         const hadPrivate = !!(savedViews() || privatePanel());
+        const prevCurrent = current;
         stopProbe();
         clearProposal();
         showProposal = false;
@@ -22562,49 +23426,76 @@ window.__ModuleLoader__.load({
         pending = request;
         current = { state: 'loading' };
         render();
-        timer = setTimeout(() => {
-          request.abort();
-          if (bridgeSession && hadPrivate) { bridgeChanged(); return; }
-          current = { state: 'timeout' };
-          render();
-        }, 5000);
-        const since = Date.now();
+        let attemptCtrl = null;
+        const onOuterAbort = () => attemptCtrl?.abort();
+        request.signal.addEventListener('abort', onOuterAbort, { once: true });
+        const pause = ms => new Promise(done => {
+          const onAbort = () => { clearTimeout(id); done(); };
+          const id = setTimeout(() => { request.signal.removeEventListener('abort', onAbort); done(); }, ms);
+          request.signal.addEventListener('abort', onAbort, { once: true });
+        });
         try {
-          const result = await api.read(request.signal);
-          if (disposed || request.signal.aborted) return;
-          current = result?.ok ? result.value : { state: result?.error?.code === 'forbidden' ? 'forbidden' : 'failed' };
-          if (!current || typeof current.state !== 'string') current = { state: 'failed' };
-          const marker = current.bridgeSession;
-          if ((marker !== undefined && !dialogToken(marker)) ||
-              (hadPrivate && (bridgeSession ? !sameSession(current, since) : !!marker))) {
-            bridgeChanged();
-            return;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (disposed || request.signal.aborted || pending !== request) return;
+            const ctrl = attemptCtrl = new AbortController();
+            const since = Date.now();
+            timer = setTimeout(() => ctrl.abort(), 5000);
+            let result = null, threw = false, thrownCode = '';
+            try { result = await api.read(ctrl.signal); }
+            catch (error) { threw = true; thrownCode = error?.code || ''; }
+            clearTimeout(timer);
+            if (disposed || request.signal.aborted || pending !== request) return;
+            const code = result?.error?.code || thrownCode;
+            if (code === 'superseded') {
+              current = prevCurrent && typeof prevCurrent.state === 'string' ? prevCurrent : { state: 'failed' };
+              bridgeSession = current.state === 'snapshot' && current.bridgeSession ? current.bridgeSession : bridgeSession;
+              break;
+            }
+            const retryable = (threw || result?.ok !== true) &&
+              code !== 'forbidden' && code !== 'bridge-changed';
+            if (retryable) {
+              if (attempt < 2) { await pause(attempt === 0 ? 300 : 800); continue; }
+              if (bridgeSession && hadPrivate) { bridgeChanged(); return; }
+              current = { state: !threw && code === 'forbidden' ? 'forbidden' : (ctrl.signal.aborted ? 'timeout' : 'failed') };
+              break;
+            }
+            current = result?.ok ? result.value : { state: code === 'forbidden' ? 'forbidden' : 'failed' };
+            if (!current || typeof current.state !== 'string') current = { state: 'failed' };
+            const marker = current.bridgeSession;
+            if ((marker !== undefined && !dialogToken(marker)) ||
+                (hadPrivate && (bridgeSession ? !sameSession(current, since) : !!marker))) {
+              bridgeChanged();
+              return;
+            }
+            bridgeSession = current.state === 'snapshot' ? marker : null;
+            if (section && restoring === navigationRevision && section.bridge === bridgeSession &&
+                !doc.hidden && page === 'chat') {
+              const owner = await api.desktop({ op: 'read' }, request.signal);
+              if (disposed || request.signal.aborted || request !== pending) return;
+              if (owner?.ok && validDesktop(owner.value) && owner.value.epoch === section.epoch &&
+                  restoring === navigationRevision && !doc.hidden && page === 'chat' &&
+                  sameSession(current, since)) page = section.page;
+              else if (owner?.value?.epoch !== section.epoch) api.resetDesktop();
+            }
+            if (!notificationAccess()) for (const editor of privateEditors) editor.release();
+            if (!dialogAccess()) {
+              api.dropParked();
+              const waiting = recoverBridge && !['forbidden', 'snapshot'].includes(current.state) && liveRecovery(dualRecovery);
+              forgetDialog(true, false, waiting); forgetMail(true); clearProposal(true); forgetPreference(true);
+              memoryRisk = '';
+              resetMemory(true);
+            }
+            if (current.state === 'snapshot') armSnapshot(since);
+            if (dialogAccess()) recoverBridge = false;
+            break;
           }
-          bridgeSession = current.state === 'snapshot' ? marker : null;
-          if (section && restoring === navigationRevision && section.bridge === bridgeSession &&
-              !doc.hidden && page === 'chat') {
-            const owner = await api.desktop({ op: 'read' }, request.signal);
-            if (disposed || request.signal.aborted || request !== pending) return;
-            if (owner?.ok && validDesktop(owner.value) && owner.value.epoch === section.epoch &&
-                restoring === navigationRevision && !doc.hidden && page === 'chat' &&
-                sameSession(current, since)) page = section.page;
-            else if (owner?.value?.epoch !== section.epoch) api.resetDesktop();
-          }
-          if (!notificationAccess()) for (const editor of privateEditors) editor.release();
-          if (!dialogAccess()) {
-            api.dropParked();
-            const waiting = recoverBridge && !['forbidden', 'snapshot'].includes(current.state) && liveRecovery(dualRecovery);
-            forgetDialog(true, false, waiting); forgetMail(true); clearProposal(true); forgetPreference(true);
-            memoryRisk = '';
-            resetMemory(true);
-          }
-          if (current.state === 'snapshot') armSnapshot(since);
-          if (dialogAccess()) recoverBridge = false;
         } catch {
           if (disposed || request.signal.aborted) return;
           if (bridgeSession && hadPrivate) { bridgeChanged(); return; }
-          current = { state: 'failed' };
+          if (current.state === 'loading') current = { state: 'failed' };
         } finally {
+          request.signal.removeEventListener('abort', onOuterAbort);
+          clearTimeout(timer);
           if (!disposed && pending === request) clearTimeout(timer);
         }
         if (after === 'reopenPaper' && !disposed && !doc.hidden && pending === request &&
@@ -23964,7 +24855,7 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-resource-heading .wh-icon,.wh-workspace .wh-mail-scope .wh-icon{
         width:20px;height:20px;padding:7px;border-radius:11px;background:var(--wh-soft);color:var(--wh-accent);box-sizing:content-box
       }
-      .wh-workspace .wh-body:is([data-page=mail],[data-page=memory])>section>.wh-tasks:not(.wh-apps),
+      .wh-workspace .wh-body:is([data-page=mail],[data-page=memory])>section>.wh-tasks,
       .wh-workspace .wh-schedule .wh-grid,.wh-workspace .wh-body[data-page=calendar] .wh-calendar{
         --pad:clamp(16px,2.4cqi,24px);box-sizing:border-box;margin:0 0 14px;padding:var(--pad);
         background:var(--wh-paper);border:1px solid var(--wh-line);border-radius:18px;box-shadow:var(--wh-shadow)
@@ -25086,7 +25977,7 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] .wh-side-snowluma{border-color:rgba(126,200,255,0.22);background:rgba(11,25,48,0.5);color:#dbe9ff}
       .wh-workspace[data-appearance="standard"] .wh-dialog .wh-compose,.wh-workspace[data-appearance="standard"] .wh-compose{background:linear-gradient(155deg,rgba(16,36,68,0.88),rgba(9,22,44,0.92));border-color:rgba(232,213,168,0.46);box-shadow:0 0 0 1px rgba(125,147,220,0.18),var(--wh-shadow),0 0 34px rgba(164,211,242,0.1);backdrop-filter:blur(14px) saturate(1.12);-webkit-backdrop-filter:blur(14px) saturate(1.12)}
       .wh-workspace[data-appearance="standard"] .wh-dialog .wh-compose:focus-within,.wh-workspace[data-appearance="standard"] .wh-compose:focus-within{border-color:rgba(232,213,168,0.78);box-shadow:0 0 0 1px rgba(164,211,242,0.32),0 0 0 4px rgba(164,211,242,0.1),var(--wh-shadow)}
-      .wh-workspace[data-appearance="standard"] :is(.wh-panel,.wh-card,.wh-brief,.wh-proactive-brief,.wh-notifications,.wh-models-panel,.wh-pop-list,.wh-model-menu,.wh-dialog-review,.wh-mail-modal,.wh-memory-session,.wh-track-session,.wh-paper-recall){background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border-color:rgba(116,176,255,0.24);box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow)}
+      .wh-workspace[data-appearance="standard"] :is(.wh-panel,.wh-card,.wh-brief,.wh-proactive-brief,.wh-notifications,.wh-models-panel,.wh-pop-list,.wh-model-menu,.wh-dialog-review,.wh-mail-modal,.wh-memory-session,.wh-track-session,.wh-paper-recall,.wh-apps,.wh-app,.wh-delegation,.wh-review){background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border-color:rgba(116,176,255,0.24);box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow)}
       .wh-workspace[data-appearance="standard"] .wh-mine>.wh-markdown{background:rgba(32,64,132,0.82);border:1px solid rgba(126,200,255,0.34);color:#eaf2ff;box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),0 6px 20px rgba(2,8,20,0.25)}
       .wh-workspace[data-appearance="standard"] .wh-dialog-message{color:#eaf2ff}
       .wh-workspace[data-appearance="standard"] .wh-prompts button{background:rgba(11,25,48,0.52);border:1px solid rgba(126,200,255,0.22);color:#e8f2ff;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
@@ -25100,6 +25991,46 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] :is(.wh-markdown table,.wh-table){color:#eaf2ff}
       .wh-workspace[data-appearance="standard"] :is(.wh-markdown :is(td,th),.wh-table :is(td,th)){border-color:rgba(116,176,255,0.18)}
       .wh-workspace[data-appearance="standard"] .wh-markdown th{background:rgba(77,107,254,0.22)}
+
+      /* Batch 2A: 标准模式玻璃底卡与错误提示对比度 */
+      .wh-workspace[data-appearance="standard"] .wh-note.wh-alert-line{color:var(--wh-attention);opacity:1;font-weight:550;font-size:13px}
+      .wh-workspace .wh-apps{max-width:790px}
+      .wh-workspace .wh-apps .wh-app,.wh-workspace .wh-apps div.wh-switch{border-top:1px solid var(--wh-line)}
+      .wh-workspace .wh-apps .wh-app button{background:var(--wh-soft)}
+      .wh-workspace .wh-apps .wh-app button:hover:not(:disabled){background:var(--wh-soft)}
+      .wh-workspace[data-appearance="standard"] .wh-body :is(.wh-apps,.wh-app,.wh-delegation,.wh-switch,.wh-review):not(button){background:rgba(11,25,48,0.82);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15);border:1px solid rgba(116,176,255,0.24);border-radius:16px;box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),var(--wh-shadow);padding:14px 16px;box-sizing:border-box}
+      .wh-workspace[data-appearance="standard"] .wh-body .wh-apps:not(button){padding:16px 18px;max-width:790px}
+      .wh-workspace[data-appearance="standard"] .wh-body div.wh-switch{padding:10px 12px;margin:6px 0}
+      .wh-workspace[data-appearance="standard"] .wh-body .wh-apps .wh-app button,.wh-workspace[data-appearance="standard"] .wh-body div.wh-switch button{background:var(--wh-soft);color:var(--wh-text);border:1px solid var(--wh-line);border-radius:10px}
+      /* Batch 2A: 运行中心按钮基线、主次与危险色 */
+      .wh-workspace .wh-center .wh-panel > button,.wh-workspace .wh-center .wh-confirm button,.wh-workspace .wh-center :is(.wh-lib-toolbar,.wh-sl-toolbar,.wh-field-line) button{border:1px solid var(--wh-line);background:var(--wh-paper);color:var(--wh-text);border-radius:10px;min-height:34px;padding:6px 14px;font-weight:550;box-sizing:border-box}
+      .wh-workspace .wh-center .wh-panel > button:hover:not(:disabled),.wh-workspace .wh-center .wh-confirm button:hover:not(:disabled),.wh-workspace .wh-center :is(.wh-lib-toolbar,.wh-sl-toolbar,.wh-field-line) button:hover:not(:disabled){background:var(--wh-soft);border-color:var(--wh-accent)}
+      .wh-workspace .wh-center .wh-panel > button:active:not(:disabled),.wh-workspace .wh-center .wh-confirm button:active:not(:disabled),.wh-workspace .wh-center :is(.wh-lib-toolbar,.wh-sl-toolbar,.wh-field-line) button:active:not(:disabled){background:var(--wh-soft);box-shadow:inset 0 1px 3px rgba(0,0,0,0.2)}
+      .wh-workspace .wh-center .wh-panel > button:focus-visible,.wh-workspace .wh-center .wh-confirm button:focus-visible,.wh-workspace .wh-center :is(.wh-lib-toolbar,.wh-sl-toolbar,.wh-field-line) button:focus-visible{outline:2px solid var(--wh-accent);outline-offset:2px;border-color:var(--wh-accent)}
+      .wh-workspace .wh-center button.wh-primary,.wh-workspace .wh-center .wh-primary{background:var(--wh-action);border:1px solid var(--wh-action);color:var(--wh-on-action);font-weight:600}
+      .wh-workspace .wh-center button.wh-primary:hover:not(:disabled),.wh-workspace .wh-center .wh-primary:hover:not(:disabled){background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action);filter:brightness(1.08)}
+      .wh-workspace[data-appearance="standard"] .wh-center button.wh-primary:not(.wh-danger):not(.wh-cancel-confirm){background:var(--wh-action);border:1px solid var(--wh-action);color:var(--wh-on-action)}
+      .wh-workspace .wh-center button.wh-danger,.wh-workspace .wh-center .wh-danger{background:color-mix(in srgb,var(--wh-attention) 12%,transparent);border:1px solid var(--wh-attention);color:var(--wh-attention);font-weight:600}
+      .wh-workspace .wh-center button.wh-danger:hover:not(:disabled),.wh-workspace .wh-center .wh-danger:hover:not(:disabled){background:color-mix(in srgb,var(--wh-attention) 20%,transparent);border-color:var(--wh-attention);color:var(--wh-attention)}
+      /* Batch 2A: 配置向导禁用态、预览中文化与 sticky 页脚 */
+      .wh-workspace .wh-onboard-dialog .wh-onboard-probe button:disabled{opacity:.45;cursor:not-allowed;filter:saturate(.6)}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-change{margin:6px 0;line-height:1.5}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-change-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-change-label{font-weight:600;font-size:13px;color:var(--wh-text)}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-change-flag{padding:1px 8px;border-radius:999px;background:var(--wh-soft);color:var(--wh-accent);font-size:12px;font-weight:600}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-change-key{display:block;margin-top:2px;font-size:12px;font-weight:400;color:var(--wh-muted);opacity:1}
+      .wh-workspace .wh-onboard-dialog .wh-onboard-actions{position:sticky;bottom:0;z-index:6;margin:14px calc(-1 * clamp(16px,4vw,24px)) 0;padding:12px clamp(16px,4vw,24px);justify-content:flex-end;gap:8px;border-top:1px solid var(--wh-line);border-radius:0 0 18px 18px;background:#ffffff}
+      body[data-ds-dark-theme] .wh-workspace .wh-onboard-dialog .wh-onboard-actions{background:#252729}
+      .wh-workspace[data-appearance="standard"] .wh-onboard-dialog .wh-onboard-actions{background:#0d1b33}
+      /* Batch 2A: 标准模式舞台安全区与非对话页道具弱化 */
+      .wh-workspace[data-appearance="standard"] .wh-dock .wh-composer-meta{width:fit-content;max-width:calc(100% - 24px);box-sizing:border-box;margin:10px auto 0;padding:5px 14px;background:rgba(7,17,31,0.78);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(116,176,255,0.22);border-radius:12px;color:#d6e6ff}
+      .wh-workspace[data-appearance="standard"] .wh-dock .wh-composer-meta small{color:#d6e6ff;opacity:1}
+      .wh-workspace[data-appearance="standard"]:has(.wh-body:not([data-page="chat"])) .wh-ds-props{opacity:.2;transition:none}
+      .wh-workspace[data-appearance="standard"]:has(.wh-body:not([data-page="chat"])) .wh-ds-hero-unit{filter:saturate(.5) brightness(.62)}
+      @media (min-width:1254px) and (max-width:1440px){
+        .wh-workspace[data-appearance="standard"] .wh-ds-hg-unit{left:6.2cqw;top:48cqh;width:min(12cqh,8.4cqw);height:min(12cqh,8.4cqw)}
+        .wh-workspace[data-appearance="standard"] .wh-ds-bl-group{left:0.6cqw;bottom:1cqh;transform:scale(.6);transform-origin:0 100%}
+      }
       .wh-workspace[data-appearance="standard"] .wh-note{color:#9bb4d4}
       .wh-workspace[data-appearance="standard"] .wh-panel-head h3{color:#eaf2ff}
       .wh-workspace[data-appearance="standard"] .wh-appearance-panel{background:rgba(11,25,48,0.82)}
@@ -25119,6 +26050,56 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion:reduce){
         .wh-workspace .wh-ds-stage *,.wh-workspace .wh-ds-stage{animation:none!important;transition:none!important}
         .wh-workspace[data-appearance="standard"] .wh-ds-meteor{display:none!important}
+      }
+      /* Batch 2B: 触控目标不低于 44px，窄屏输入栏压缩到两行以内 */
+      .wh-workspace .wh-dialog .wh-file-doc{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+      .wh-workspace .wh-dialog .wh-file-doc .wh-icon{width:16px;height:16px;flex:none}
+      @container (max-width:540px){
+        .wh-workspace .wh-top .wh-tab,.wh-workspace .wh-top nav>.wh-tab{min-height:44px}
+        .wh-workspace .wh-pop>summary,.wh-workspace .wh-pop:not(.wh-more)>summary{min-height:44px}
+        .wh-workspace .wh-pop-list .wh-tab,.wh-workspace .wh-pop-list button{min-height:44px}
+        .wh-workspace .wh-appearance-toggle{min-height:44px}
+        .wh-workspace .wh-dialog .wh-compose :is(.wh-send,.wh-stop){min-height:44px}
+        .wh-workspace .wh-dialog button.wh-pair,.wh-workspace .wh-dialog button.wh-pair-dual{min-height:44px}
+        .wh-workspace .wh-dual-group .wh-dual-choice>summary{min-height:44px}
+        .wh-workspace :is(.wh-live,.wh-center) .wh-switch{min-height:44px}
+        .wh-workspace .wh-apps div.wh-switch{min-height:44px}
+        .wh-workspace .wh-fold>summary,.wh-workspace .wh-panel.wh-fold>summary{min-height:44px}
+        .wh-workspace .wh-page-btn,.wh-workspace .wh-live .wh-page-btn{min-height:44px}
+        .wh-workspace .wh-dialog .wh-agent-toggle{min-height:44px}
+        .wh-workspace .wh-dialog .wh-file-add,.wh-workspace .wh-dialog .wh-history-open{min-height:44px}
+        .wh-workspace .wh-dialog .wh-file-doc{min-height:44px}
+      }
+      @media (pointer:coarse){
+        .wh-workspace .wh-top .wh-tab,.wh-workspace .wh-top nav>.wh-tab{min-height:44px}
+        .wh-workspace .wh-pop>summary,.wh-workspace .wh-pop:not(.wh-more)>summary{min-height:44px}
+        .wh-workspace .wh-pop-list .wh-tab,.wh-workspace .wh-pop-list button{min-height:44px}
+        .wh-workspace .wh-appearance-toggle{min-height:44px}
+        .wh-workspace .wh-dialog .wh-compose :is(.wh-send,.wh-stop){min-height:44px}
+        .wh-workspace .wh-dialog button.wh-pair,.wh-workspace .wh-dialog button.wh-pair-dual{min-height:44px}
+        .wh-workspace .wh-dual-group .wh-dual-choice>summary{min-height:44px}
+        .wh-workspace :is(.wh-live,.wh-center) .wh-switch{min-height:44px}
+        .wh-workspace .wh-apps div.wh-switch{min-height:44px}
+        .wh-workspace .wh-fold>summary,.wh-workspace .wh-panel.wh-fold>summary{min-height:44px}
+        .wh-workspace .wh-page-btn,.wh-workspace .wh-live .wh-page-btn{min-height:44px}
+        .wh-workspace .wh-dialog .wh-agent-toggle{min-height:44px}
+        .wh-workspace .wh-dialog .wh-file-add,.wh-workspace .wh-dialog .wh-history-open{min-height:44px}
+        .wh-workspace .wh-dialog .wh-file-doc{min-height:44px}
+        .wh-workspace .wh-dialog .wh-compose :is(.wh-send,.wh-stop){min-width:44px}
+        .wh-workspace .wh-dialog .wh-file-add,.wh-workspace .wh-dialog .wh-history-open{min-width:44px}
+        .wh-workspace .wh-dialog .wh-file-doc{min-width:44px}
+        .wh-workspace .wh-desktop .wh-pair{min-width:44px}
+        .wh-workspace .wh-pop:not(.wh-more)>summary,.wh-workspace .wh-top .wh-more>summary{min-width:44px}
+        .wh-workspace .wh-dialog .wh-agent-toggle{min-width:44px}
+      }
+      @container (max-width:380px){
+        .wh-workspace .wh-dialog .wh-file-doc{min-width:44px;padding:5px 8px}
+        .wh-workspace .wh-dialog .wh-file-doc span{display:none}
+        .wh-workspace .wh-dialog .wh-model-trigger{max-width:min(126px,38cqi)}
+        .wh-workspace .wh-dialog .wh-compose-actions{gap:4px 6px}
+        .wh-workspace .wh-dialog .wh-input-count{display:none}
+        .wh-workspace .wh-desktop .wh-pair{width:44px}
+        .wh-workspace .wh-dialog .wh-compose :is(.wh-send,.wh-stop){width:44px;min-width:44px}
       }
       `,
     ].join('');

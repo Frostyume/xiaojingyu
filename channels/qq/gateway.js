@@ -143,7 +143,7 @@ export async function discoverSnowLumaConnection({
   const tried = [];
   for (const c of candidates) {
     const r = await probe(c.url, c.token, timeoutMs);
-    tried.push({ source: c.source, url: c.url, token: c.token ? c.token.slice(0, 4) + '…' : '(空)', ok: r.ok, status: r.status, wording: r.wording });
+    tried.push({ source: c.source, url: c.url, hasToken: Boolean(c.token), ok: r.ok, status: r.status ?? null, wording: r.wording ?? null, error: r.error ?? null });
     if (r.ok) {
       // 找到有效 HTTP token 后，把**同一个账号**的 WS 信息也带回去：
       // 桥接走 WebSocket，用另一个 token、另一个端口 —— 只修 HTTP 的话桥接仍然 1006 重连。
@@ -168,7 +168,7 @@ export async function discoverSnowLumaConnection({
     baseUrl: base,
     error: last?.status === 401
       ? `所有候选 token 都被拒绝（401）。当前账号的 token 可能还没写进 SnowLuma 的 config：请确认 SnowLuma 已登录目标 QQ，且 OneBot HTTP 服务已开启。`
-      : `连不上 OneBot HTTP API（${base}）：${last?.wording ?? last?.status ?? '未知错误'}`
+      : `连不上 OneBot HTTP API（${base}）：${last?.error ?? last?.wording ?? (last?.status ? `HTTP ${last.status}` : '未知错误')}`
   };
 }
 

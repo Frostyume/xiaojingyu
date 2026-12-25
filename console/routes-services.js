@@ -297,6 +297,15 @@ function sanitizeSnowlumaOutput(text) {
   return clampSnowlumaTail(redacted).trim();
 }
 
+export function snowlumaPhase({ connected, configured, webuiReady, managedPid, lastExitCode, lastError }) {
+  if (connected === true) return 'connected';
+  if (!configured) return 'unconfigured';
+  if (webuiReady === true) return 'awaiting-login';
+  if (managedPid) return 'starting';
+  if ((Number.isInteger(lastExitCode) && lastExitCode !== 0) || lastError) return 'crashed';
+  return 'standby';
+}
+
 export function createServicesRouteHandler({
   getCfg = () => ({}),
   getRoot = () => process.cwd(),
@@ -316,31 +325,76 @@ export function createServicesRouteHandler({
   resetStandaloneRouter,
   getProviderList = () => [],
   spawnImpl = defaultSpawn,
+  log = () => {},
+  getTtsStatus = () => null,
+  getSearchStatus = () => null,
 } = {}) {
-  const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null };
+  const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null, lastExitAt: 0 };
 
   function stateDir() {
     const custom = typeof getStateDir === 'function' ? getStateDir() : undefined;
     return custom || path.join(getRoot(), 'state');
   }
 
+  function safeDepSnapshot(fn) {
+    if (typeof fn !== 'function') return null;
+    try { return fn() ?? null; } catch { return null; }
+  }
+
+  const managedStateFile = () => path.join(stateDir(), 'snowluma-managed.json');
+
+  function persistManagedState() {
+    try {
+      const file = managedStateFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({
+        pid: managedSnowluma.pid || null,
+        startedAt: managedSnowluma.startedAt || 0,
+        lastExitCode: managedSnowluma.lastExitCode ?? null,
+        lastError: managedSnowluma.lastError || null,
+        lastExitAt: managedSnowluma.lastExitAt || 0,
+      }, null, 2) + '\n', 'utf8');
+    } catch { /* 持久化失败不影响管理动作本身 */ }
+  }
+
+  function restoreManagedState() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(managedStateFile(), 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      managedSnowluma.lastExitCode = Number.isInteger(parsed.lastExitCode) ? parsed.lastExitCode : null;
+      managedSnowluma.lastError = typeof parsed.lastError === 'string' && parsed.lastError ? parsed.lastError : null;
+      managedSnowluma.lastExitAt = Number(parsed.lastExitAt) || 0;
+      const pid = Number(parsed.pid);
+      // 桥接重启后子进程句柄已丢失，但 detached 的 SnowLuma 可能仍活着：只恢复展示，不重复拉起。
+      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && isPidAlive(pid)) {
+        managedSnowluma.pid = pid;
+        managedSnowluma.startedAt = Number(parsed.startedAt) || 0;
+      }
+    } catch { /* 无历史状态文件属正常情况 */ }
+  }
+  restoreManagedState();
+
   function refreshManagedPid() {
     if (managedSnowluma.pid && !isPidAlive(managedSnowluma.pid)) {
       managedSnowluma.child = null;
       managedSnowluma.pid = null;
       managedSnowluma.startedAt = 0;
+      persistManagedState();
     }
     return managedSnowluma.pid;
   }
 
+  let dshDefaultSnapshot = null;
   function resolveDshDefaults(cfg) {
+    if (dshDefaultSnapshot) return dshDefaultSnapshot;
     const providerValue = (() => { try { return getDshProvider(); } catch { return ''; } })();
     const modelValue = (() => { try { return getDshModel(); } catch { return ''; } })();
     const effortValue = (() => { try { return getDshEffort(); } catch { return ''; } })();
     const provider = String(providerValue || cfg?.dsh?.provider || DEFAULT_DSH_PROVIDER).trim() || DEFAULT_DSH_PROVIDER;
     const model = String(modelValue || cfg?.dsh?.model || DEFAULT_DSH_MODEL).trim() || DEFAULT_DSH_MODEL;
     const reasoningEffort = String(effortValue || cfg?.dsh?.reasoningEffort || DEFAULT_DSH_EFFORT).trim() || DEFAULT_DSH_EFFORT;
-    return { provider, model, reasoningEffort };
+    dshDefaultSnapshot = { provider, model, reasoningEffort };
+    return dshDefaultSnapshot;
   }
 
   function describeProviders(cfg) {
@@ -531,6 +585,15 @@ export function createServicesRouteHandler({
         autoStart: cfg?.snowluma?.autoStart === true,
         lastError: managedSnowluma.lastError || null,
         lastExitCode: managedSnowluma.lastExitCode ?? null,
+        lastExitAt: managedSnowluma.lastExitAt || null,
+        phase: snowlumaPhase({
+          connected: snowHealth.connected === true,
+          configured: Boolean(launcher),
+          webuiReady: false,
+          managedPid,
+          lastExitCode: managedSnowluma.lastExitCode,
+          lastError: managedSnowluma.lastError,
+        }),
       },
       dsh: {
         ready: Boolean(isDshReady()),
@@ -575,9 +638,19 @@ export function createServicesRouteHandler({
     ]);
     return {
       ...base,
+      tts: safeDepSnapshot(getTtsStatus),
+      search: safeDepSnapshot(getSearchStatus),
       snowluma: {
         ...base.snowluma,
         webuiReady,
+        phase: snowlumaPhase({
+          connected: base.snowluma.connected,
+          configured: base.snowluma.configured,
+          webuiReady,
+          managedPid: base.snowluma.managedPid,
+          lastExitCode: base.snowluma.lastExitCode,
+          lastError: base.snowluma.lastError,
+        }),
       },
       dsh: {
         ...base.dsh,
@@ -610,9 +683,11 @@ export function createServicesRouteHandler({
     } catch {
       // 进程可能已自行退出
     }
+    log(`[services] 托管 SnowLuma 已停止：pid=${pid}`);
     managedSnowluma.child = null;
     managedSnowluma.pid = null;
     managedSnowluma.startedAt = 0;
+    persistManagedState();
     return { ok: true, status: 'stopped', note: '已停止托管 SnowLuma' };
   }
 
@@ -646,6 +721,7 @@ export function createServicesRouteHandler({
     const directNode = isScript && isRegularFile(path.join(homeDir, 'node.exe')) && isRegularFile(path.join(homeDir, 'index.mjs'));
     managedSnowluma.lastError = null;
     managedSnowluma.lastExitCode = null;
+    managedSnowluma.lastExitAt = 0;
     let outputTail = '';
     const appendOutput = (chunk) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
@@ -660,7 +736,7 @@ export function createServicesRouteHandler({
           env,
           detached: true,
           stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: false,
+          windowsHide: true,
         })
         : spawnImpl(
           isScript ? 'cmd.exe' : launcher,
@@ -669,8 +745,8 @@ export function createServicesRouteHandler({
             cwd: homeDir,
             env,
             detached: true,
-            stdio: 'ignore',
-            windowsHide: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
           },
         );
     } catch {
@@ -682,29 +758,34 @@ export function createServicesRouteHandler({
     managedSnowluma.child = child;
     managedSnowluma.pid = child.pid;
     managedSnowluma.startedAt = Date.now();
-    if (directNode) {
-      const capture = (stream) => {
-        if (!stream || typeof stream.on !== 'function') return;
-        try { stream.setEncoding?.('utf8'); } catch { /* ignore */ }
-        stream.on('data', appendOutput);
-      };
-      try { capture(child.stdout); } catch { /* ignore */ }
-      try { capture(child.stderr); } catch { /* ignore */ }
-    }
+    persistManagedState();
+    log(`[services] SnowLuma 启动已请求：pid=${child.pid} 方式=${directNode ? '内置 node 直启' : '启动脚本'}`);
+    const capture = (stream) => {
+      if (!stream || typeof stream.on !== 'function') return;
+      try { stream.setEncoding?.('utf8'); } catch { /* ignore */ }
+      stream.on('data', appendOutput);
+      try { stream.unref?.(); } catch { /* ignore */ }
+    };
+    try { capture(child.stdout); } catch { /* ignore */ }
+    try { capture(child.stderr); } catch { /* ignore */ }
     try {
       const onExit = (code, signal) => {
         if (managedSnowluma.child !== child) return;
         managedSnowluma.child = null;
         managedSnowluma.pid = null;
         managedSnowluma.startedAt = 0;
+        managedSnowluma.lastExitAt = Date.now();
+        const tail = sanitizeSnowlumaOutput(outputTail);
         if (Number.isInteger(code)) {
           managedSnowluma.lastExitCode = code;
           if (code !== 0) {
-            managedSnowluma.lastError = sanitizeSnowlumaOutput(outputTail) || 'SnowLuma 进程异常退出';
+            managedSnowluma.lastError = tail || 'SnowLuma 进程异常退出';
           }
         } else if (typeof signal === 'string' && signal) {
           managedSnowluma.lastExitCode = null;
         }
+        log(`[services] SnowLuma 退出：code=${code ?? 'null'} signal=${signal || '无'}${tail ? ` 尾部=${tail}` : ''}`);
+        persistManagedState();
       };
       if (typeof child.once === 'function') child.once('exit', onExit);
       else if (typeof child.on === 'function') child.on('exit', onExit);
@@ -712,7 +793,7 @@ export function createServicesRouteHandler({
     child.unref?.();
     return {
       statusCode: 200,
-      body: { ok: true, status: 'started', pid: child.pid, note: '已启动 SnowLuma（首次登录请在弹出的窗口中扫码）' },
+      body: { ok: true, status: 'started', pid: child.pid, note: '已请求启动；就绪后点「打开 QQ 网关登录」在网关界面登录/挂载 QQ' },
     };
   }
 
@@ -730,6 +811,20 @@ export function createServicesRouteHandler({
       return { ok: true, skipped: true };
     }
     if (refreshManagedPid()) return { ok: true, skipped: true };
+    // 桥接重启后 detached SnowLuma 可能仍在线：先探测既有实例，避免拉起第二份。
+    // 仅在确有运行时元数据或显式 webuiUrl 时探测，避免无配置环境误探默认端口。
+    const homeDir = path.dirname(launcher);
+    const hasRuntimeMeta = isRegularFile(path.join(homeDir, 'config', 'runtime.json'));
+    const explicitWebui = typeof cfg?.snowluma?.webuiUrl === 'string' && cfg.snowluma.webuiUrl.trim() !== '';
+    if (hasRuntimeMeta || explicitWebui) {
+      const runtimeMeta = readSnowlumaRuntimeMeta(homeDir);
+      const webuiUrl = resolveSnowlumaWebuiUrl(cfg, homeDir, runtimeMeta);
+      const webuiPort = parseSnowlumaWebuiUrl(webuiUrl, ['http', 'https'])?.port || 0;
+      if (webuiPort > 0 && await probeLoopbackPort(webuiPort, SNOWLUMA_WEBUI_PROBE_TIMEOUT_MS)) {
+        log('[services] SnowLuma autoStart 跳过：检测到既有实例 WebUI 已在线');
+        return { ok: true, skipped: true };
+      }
+    }
     const result = await startSnowluma();
     return result.body;
   }
@@ -851,6 +946,15 @@ export function createServicesRouteHandler({
       const body = await readBody(64 * 1024);
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      if (body.reset === true || body.followDshDefault === true) {
+        const cfg = getCfg() || {};
+        cfg.standaloneModel = undefined;
+        persistCfg(cfg);
+        try { resetStandaloneRouter?.(); } catch { /* ignore */ }
+        const next = buildBaseStatus(cfg).llm;
+        sendJson({ ok: true, active: next.active, note: '已恢复跟随 DSH 默认' });
         return true;
       }
       const source = body.source;

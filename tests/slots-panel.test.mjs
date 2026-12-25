@@ -64,7 +64,7 @@ function fixture(t) {
 
 test('slots panel: requires the same writable task view and expires the result independently', async t => {
   const { answer, call, health, owner, hasRequest } = fixture(t);
-  assert.equal((await call(query)).error.code, 'denied');
+  assert.equal((await call(query)).error.code, 'need-connect');
   for (const invalid of [{ minutes: '30' }, { minutes: 45 }, { day: 'yesterday' }, { reserve: true }]) {
     assert.equal((await call({ ...query, ...invalid })).error.code, 'bad-request');
   }
@@ -72,8 +72,8 @@ test('slots panel: requires the same writable task view and expires the result i
   assert.equal((await call(query)).error.code, 'denied');
   const read = { op: 'list', page: 0 };
   await answer(read, list);
-  assert.equal((await call(query, 'b'.repeat(32))).error.code, 'denied');
-  assert.equal((await call(query, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'denied');
+  assert.equal((await call(query, 'b'.repeat(32))).error.code, 'need-connect');
+  assert.equal((await call(query, undefined, { ...owner, signal: new AbortController().signal })).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
   assert.deepEqual((await answer(query, sample())).value, { ...sample(), remainingMs: 30000 });
   const tomorrow = { ...query, day: 'tomorrow', minutes: 60 };
@@ -87,7 +87,7 @@ test('slots panel: requires the same writable task view and expires the result i
   health.at = until - 2000;
   assert.equal((await answer(query, sample(query, health.at))).value.remainingMs, 2000);
   health.at = until;
-  assert.equal((await call(query)).error.code, 'denied');
+  assert.equal((await call(query)).error.code, 'need-connect');
   assert.equal(hasRequest(), false);
 });
 

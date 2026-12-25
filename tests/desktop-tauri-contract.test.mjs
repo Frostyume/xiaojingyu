@@ -174,12 +174,12 @@ test('2d. Cargo.toml：Tauri 2 依赖与特性契约', () => {
   assert.match(cargo, /serde_json\s*=\s*"1"/);
 });
 
-test('3a. src/main.rs + src/bridge.rs 总行数 <= 400 且覆盖关键契约', () => {
+test('3a. src/main.rs + src/bridge.rs 总行数 <= 620 且覆盖关键契约', () => {
   const mainRs = readApp('src/main.rs');
   const bridgeRs = readApp('src/bridge.rs');
   const total = countLines(mainRs) + countLines(bridgeRs);
   assert.ok(total > 80, `Rust 壳源码过短（${total} 行），疑似被截断`);
-  assert.ok(total <= 400, `src/main.rs + src/bridge.rs 共 ${total} 行，超过 400 行上限`);
+  assert.ok(total <= 620, `src/main.rs + src/bridge.rs 共 ${total} 行，超过 620 行上限`);
 
   const combined = `${mainRs}\n${bridgeRs}`;
   for (const marker of [
@@ -208,8 +208,21 @@ test('3a. src/main.rs + src/bridge.rs 总行数 <= 400 且覆盖关键契约', (
 
 test('3b. main.rs：托盘菜单、单实例、一次性 IPC、关闭拦截与优雅退出', () => {
   const mainRs = readApp('src/main.rs');
-  assert.match(mainRs, /#\[tauri::command\][\s\S]{0,120}fn take_launch_token\(state: State<'_, AppState>\) -> Option<String>/);
+  assert.match(mainRs, /#\[tauri::command\][\s\S]{0,120}fn take_launch_token\(window: tauri::WebviewWindow, state: State<'_, AppState>\) -> Option<String>/);
   assert.ok(mainRs.includes('state.bridge.take_token()'), 'take_launch_token 必须委托 BridgeHandle::take_token');
+  assert.ok(mainRs.includes('if window.label() != "main"'), 'take_launch_token 必须拒绝非 main 窗口调用');
+  for (const marker of [
+    'window.url()',
+    'url.scheme() != "http"',
+    'url.host_str() != Some("127.0.0.1")',
+    'url.port() != Some(state.bridge.port())',
+  ]) {
+    assert.ok(mainRs.includes(marker), 'take_launch_token 缺少本机回环来源校验：' + marker);
+  }
+  assert.ok(mainRs.includes('BridgeHandle::launch()'), 'setup 必须捕获 BridgeHandle::launch() 错误');
+  assert.ok(mainRs.includes('show_fatal_dialog("小鲸鱼启动失败", &body)'), 'launch 失败必须弹出友好中文错误提示');
+  assert.ok(mainRs.includes('MessageBoxW'), 'Windows 下必须使用原生 MessageBoxW 提示启动失败');
+  assert.ok(mainRs.includes('std::process::exit(1)'), 'launch 失败必须以退出码 1 友好退出而非 panic');
   assert.ok(mainRs.includes('tauri_plugin_single_instance::init'), '必须挂载 tauri-plugin-single-instance');
   assert.ok(mainRs.includes('get_webview_window("main")'), '单实例回调必须聚焦已有主窗口');
   assert.ok(mainRs.includes('TrayIconBuilder'), '必须创建系统托盘');
@@ -264,6 +277,12 @@ test('3c. bridge.rs：CREATE_NO_WINDOW、回环 URL 硬校验、一次性令牌�
   assert.ok(bridgeRs.includes('host_str() != Some("127.0.0.1")'), '必须校验 URL host 为 127.0.0.1');
   assert.ok(bridgeRs.includes('parsed.path() != "/app"'), '必须校验 URL path 为 /app');
   assert.ok(bridgeRs.includes('terminate(&mut child)'), '握手被拒绝时必须立即终止子进程');
+  assert.ok(bridgeRs.includes('stderr(Stdio::piped())'), '启动器 stderr 必须改为 Stdio::piped() 收集尾部');
+  assert.ok(bridgeRs.includes('recv_timeout'), 'stdout 握手必须使用 recv_timeout 实现超时保护');
+  assert.ok(bridgeRs.includes('Duration::from_secs(25)'), 'stdout 握手总超时应为 25s');
+  assert.ok(bridgeRs.includes('Some("error") =>'), '必须识别启动器 event=="error" 事件');
+  assert.ok(bridgeRs.includes('启动失败（{code}）：{message}'), 'error 事件必须透传「启动失败（code）：message」格式');
+  assert.ok(bridgeRs.includes('启动器未完成握手（进程已退出或 25 秒超时）'), 'EOF/超时必须返回明确的握手未完成提示');
 
   // 令牌只经 stdin 写入 get-token 并从 stdout 读回，绝不拼进命令行参数或 URL。
   assert.ok(bridgeRs.includes('"tools/standalone-launcher.mjs"') && bridgeRs.includes('"scripts/standalone-launcher.mjs"'), '必须优先查找 tools/standalone-launcher.mjs 并兼容回退');
@@ -276,7 +295,7 @@ test('3c. bridge.rs：CREATE_NO_WINDOW、回环 URL 硬校验、一次性令牌�
   assert.ok(!/format!\([^)]*token/i.test(bridgeRs), '不得把令牌格式化进任何对外字符串');
 
   assert.ok(bridgeRs.includes('launch_token: Mutex<Option<String>>'), 'BridgeHandle 必须管理 launch_token: Mutex<Option<String>>');
-  assert.match(bridgeRs, /pub fn take_token\(&self\) -> Option<String>[\s\S]{0,200}slot\.take\(\)/, 'take_token 必须一次性取出（take）并清空');
+  assert.match(bridgeRs, /pub fn take_token\(&self\) -> Option<String>[\s\S]{0,200}slot\.clone\(\)/, 'take_token 必须返回当前有效令牌的副本供主窗口刷新后重复使用');
   assert.ok(bridgeRs.includes('pub fn shutdown(&self)'), 'BridgeHandle 必须提供 shutdown(&self)');
   assert.ok(bridgeRs.includes('impl Drop for BridgeHandle'), 'BridgeHandle 必须实现 Drop 兜底清理');
   assert.ok(bridgeRs.includes('child.kill()') && bridgeRs.includes('child.wait()'), 'shutdown 超时必须兜底强杀并回收子进程');

@@ -21,8 +21,15 @@ const ROUTE_TIMEOUTS = new Map([
   ['/api/esports/refresh', 45000],
   ['/api/slang/research', 45000],
   ['/api/mode', 45000],
+  ['/api/presets', 3000],
+  ['/api/doc/extract', 20000],
+  ['/api/stickers', 15000],
+  ['/api/sticker-library', 15000],
 ]);
-const timeoutFor = pathname => ROUTE_TIMEOUTS.get(pathname) || TIMEOUT;
+const STICKER_IMAGE_TIMEOUT = 15000;
+const STICKER_IMAGE_TIMEOUT_PATH = /^\/api\/library\/stickers\/[^/]+\/image$/;
+const timeoutFor = pathname => STICKER_IMAGE_TIMEOUT_PATH.test(pathname)
+  ? STICKER_IMAGE_TIMEOUT : (ROUTE_TIMEOUTS.get(pathname) || TIMEOUT);
 const TOKEN_TTL = 10000;
 const QUERY = /^[A-Za-z0-9%._~!$&'()*+,;=:@/?-]*$/;
 const IMAGE_PATHS = [

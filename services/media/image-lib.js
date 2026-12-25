@@ -176,15 +176,24 @@ export function findImage(entries, ref) {
   return hit ?? null;
 }
 
-export function searchImages(entries, query, { limit = 20 } = {}) {
+function filterImages(entries, query) {
   const q = String(query ?? '').trim().toLowerCase();
   const list = Array.isArray(entries) ? entries : [];
-  const filtered = q
+  return q
     ? list.filter((e) => [e.name, e.note, e.id, ...(e.tags || [])].join(' ').toLowerCase().includes(q))
     : list.slice();
+}
+
+export function countImages(entries, query) {
+  return filterImages(entries, query).length;
+}
+
+export function searchImages(entries, query, { limit = 20, offset = 0 } = {}) {
+  const filtered = filterImages(entries, query);
+  const skip = Number.isSafeInteger(Number(offset)) && Number(offset) > 0 ? Math.min(Number(offset), Number.MAX_SAFE_INTEGER) : 0;
   return filtered
     .sort((a, b) => (Number(b.useCount) || 0) - (Number(a.useCount) || 0) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
-    .slice(0, Math.max(1, Math.min(200, Number(limit) || 20)));
+    .slice(skip, skip + Math.max(1, Math.min(200, Number(limit) || 20)));
 }
 
 export function formatImageList(entries, limit = 30) {

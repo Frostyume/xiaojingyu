@@ -517,7 +517,7 @@ export class Outbox {
       cancelUnsent: () => {
         for (const { id, duplicate } of entries) {
           if (!duplicate) this.db.run(
-            "UPDATE outbox SET state='cancelled', updated_at=?, last_error='发送条件已变化' WHERE id=? AND state='pending' AND attempts=0",
+            "UPDATE outbox SET state='cancelled', next_attempt_at=NULL, updated_at=?, last_error='发送条件已变化' WHERE id=? AND state='pending' AND attempts=0",
             this.now(), id);
         }
       },
@@ -955,7 +955,7 @@ export class Outbox {
     const pending = "state='pending' AND " + chat;
     const ids = db.all('SELECT id FROM outbox WHERE ' + pending, ...params).map(row => row.id);
     if (!ids.length) return 0;
-    const result = db.run("UPDATE outbox SET state='cancelled', updated_at=?, last_error='聊天会话已重置' "
+    const result = db.run("UPDATE outbox SET state='cancelled', next_attempt_at=NULL, updated_at=?, last_error='聊天会话已重置' "
       + 'WHERE ' + pending, at, ...params);
     if (result.changes !== ids.length || db.get(
       "SELECT COUNT(*) n FROM outbox WHERE id IN (SELECT value FROM json_each(?)) " +
@@ -975,7 +975,7 @@ export class Outbox {
     const bounds = [key, prefix + ':', prefix + ';', legacyBatch + '#', legacyBatch ? legacyBatch + '$' : '#'];
     return db.transaction(() => {
       if (db.get("SELECT 1 FROM outbox WHERE state='sending' AND " + where + " LIMIT 1", ...bounds)) return false;
-      db.run("UPDATE outbox SET state='cancelled', updated_at=?, last_error='分享核对已关闭' WHERE state='pending' AND " +
+      db.run("UPDATE outbox SET state='cancelled', next_attempt_at=NULL, updated_at=?, last_error='分享核对已关闭' WHERE state='pending' AND " +
         where, at, ...bounds);
       return true;
     });
@@ -1198,7 +1198,7 @@ export class Outbox {
     if (!db) return false;
     const base = 'reminder:' + id;
     db.run(
-      "UPDATE outbox SET state='cancelled', updated_at=?, last_error='提醒已取消' " +
+      "UPDATE outbox SET state='cancelled', next_attempt_at=NULL, updated_at=?, last_error='提醒已取消' " +
       "WHERE state='pending' AND (? IS NULL OR key=?) AND (dedupe_key=? OR (dedupe_key >= ? AND dedupe_key < ?))",
       now, key, key, base, base + '#', base + '$'
     );
@@ -1261,7 +1261,8 @@ export class Outbox {
       const reason = previous === 'missing' ? '分段回执缺失，需人工核对' : '前一段未送达';
       const state = previous === 'missing' && item.dedupeKey?.startsWith('reminder:') ? 'uncertain'
         : previous === 'cancelled' ? 'cancelled' : 'dead';
-      const result = this.db.run("UPDATE outbox SET state=?, updated_at=?, last_error=? WHERE id=? AND state='pending'",
+      const result = this.db.run("UPDATE outbox SET state=?, " + (state === 'uncertain' ? '' : 'next_attempt_at=NULL, ') +
+        "updated_at=?, last_error=? WHERE id=? AND state='pending'",
         state, this.now(), reason, id);
       if (result.changes) this._terminal({ ...item, state, lastError: reason }, state);
       return state;
@@ -1352,9 +1353,9 @@ export class Outbox {
       const payload = history ? { ...claim.payload, ...history } : claim.payload;
       const raw = JSON.stringify(result ?? null);
       const guard = item.payload?.shareGuard;
-      this._settleAttempt(claim, { state: 'sent', sentAt: done, updatedAt: done, lastError: null,
+      this._settleAttempt(claim, { state: 'sent', sentAt: done, updatedAt: done, lastError: null, nextAttemptAt: null,
         payload, result: JSON.parse(raw) }, () => this.db.run(
-        "UPDATE outbox SET state = 'sent', sent_at=?, updated_at=?, locked_until=NULL, " +
+        "UPDATE outbox SET state = 'sent', sent_at=?, updated_at=?, locked_until=NULL, next_attempt_at=NULL, " +
         (history ? 'payload_json=?, ' : '') + "result_json=?, last_error=NULL WHERE id=? AND state='sending'",
         done, done, ...(history ? [JSON.stringify(payload)] : []), raw, id
       ), () => {
@@ -1396,8 +1397,8 @@ export class Outbox {
         return 'retry';
       }
       if (attempt >= this.maxAttempts || error?.permanent) {
-        this._settleAttempt(claim, { state: 'dead', updatedAt: done, lastError: detail }, () => this.db.run(
-          "UPDATE outbox SET state = 'dead', updated_at = ?, locked_until = NULL, " +
+        this._settleAttempt(claim, { state: 'dead', updatedAt: done, lastError: detail, nextAttemptAt: null }, () => this.db.run(
+          "UPDATE outbox SET state = 'dead', updated_at = ?, locked_until = NULL, next_attempt_at = NULL, " +
           "result_json = NULL, last_error = ? WHERE id = ? AND state='sending'", done, detail, id
         ));
         this._terminal({ ...item, attempts: attempt, state: 'dead', lastError: detail }, 'dead');
@@ -1650,7 +1651,12 @@ export class Outbox {
       await recovery;
     }
     const at = this.now();
-    if (!this.isReady()) return Promise.resolve('not-ready');
+    if (!this.isReady()) {
+      // 记录 not-ready 跳过：面板能看到「为什么没发」，而不是只看到积压变老。
+      this.notReadySkips = (this.notReadySkips || 0) + 1;
+      this.lastNotReadyAt = at;
+      return Promise.resolve('not-ready');
+    }
     // Skip blocked siblings without starving later, unrelated messages.
     let row, cursor = 0;
     while (!row) {
@@ -1761,7 +1767,9 @@ export class Outbox {
       pending: byState.pending ?? 0,
       uncertain: byState.uncertain ?? 0,
       dead: byState.dead ?? 0,
-      oldestPendingAgeMs: oldest?.t ? Math.max(0, this.now() - Number(oldest.t)) : 0
+      oldestPendingAgeMs: oldest?.t ? Math.max(0, this.now() - Number(oldest.t)) : 0,
+      notReadySkips: this.notReadySkips || 0,
+      lastNotReadyAt: this.lastNotReadyAt || 0
     };
   }
 
@@ -1863,10 +1871,10 @@ export class Outbox {
       for (const part of [item, ...this._reviewTail(item, true)]) {
         const lastError = part.id === item.id ? message : '前一段已人工丢弃';
         const changed = this.db.run(
-          "UPDATE outbox SET state='cancelled', updated_at=?, last_error=?, locked_until=NULL WHERE id=? AND state=?",
+          "UPDATE outbox SET state='cancelled', next_attempt_at=NULL, updated_at=?, last_error=?, locked_until=NULL WHERE id=? AND state=?",
           at, lastError, part.id, part.state);
         if (changed.changes !== 1) throw new Error('投递停止未能登记');
-        expected.push({ ...part, state: 'cancelled', updatedAt: at, lastError, lockedUntil: null, receiptConflict: undefined });
+        expected.push({ ...part, state: 'cancelled', nextAttemptAt: null, updatedAt: at, lastError, lockedUntil: null, receiptConflict: undefined });
       }
       return true;
     };

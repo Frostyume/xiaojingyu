@@ -34,14 +34,22 @@ export function createDesktopMail({ db, vault, owner, target, now, allowed, live
   }
 
   function accounts() {
+    if (!vault) throw Object.assign(failure(), { code: 'mail-vault-unconfigured' });
     try {
       const { principal, current } = scope();
+      if (typeof vault.initialized === 'function' && !vault.initialized()) {
+        throw Object.assign(failure(), { code: 'mail-vault-unconfigured' });
+      }
       const rows = vault.list(principal);
       requireValid(Array.isArray(rows));
       const list = rows.map(row => account(row, now()));
       requireValid(current());
       return list;
-    } catch { throw failure(); }
+    } catch (error) {
+      if (error?.code === 'mail-vault-unconfigured' || error?.code === 'mail-account-unpaired') throw error;
+      if (error?.code === 'ENOENT') throw Object.assign(failure(), { code: 'mail-vault-unconfigured' });
+      throw failure();
+    }
   }
 
   function access(alias, check) {

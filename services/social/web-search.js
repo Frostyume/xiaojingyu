@@ -275,7 +275,7 @@ function postJsonOnce(url, address, { headers, body, timeoutMs, maxBytes = MAX_R
         res.on('end', () => {
           if (settled) return;
           const text = Buffer.concat(chunks).toString('utf8');
-          finish(null, { status, text });
+          finish(null, { status, text, retryAfter: res.headers?.['retry-after'] ?? null });
         });
       });
       req.on('timeout', () => {
@@ -357,7 +357,7 @@ export async function deepseekSearch(query, config = defaultConfig) {
     } catch {}
     throw Object.assign(
       new Error(`DeepSeek 搜索接口 HTTP ${response.status}${detail ? `：${detail}` : ''}`),
-      { code: 'HTTP_ERROR', status: response.status }
+      { code: 'HTTP_ERROR', status: response.status, retryAfterMs: parseRetryAfterMs(response.retryAfter) }
     );
   }
   let parsed;
@@ -487,7 +487,7 @@ export async function chatanywhereSearch(query, config = defaultConfig) {
     } catch {}
     throw Object.assign(
       new Error(`ChatAnywhere 搜索接口 HTTP ${response.status}${detail ? `：${detail}` : ''}`),
-      { code: 'HTTP_ERROR', status: response.status }
+      { code: 'HTTP_ERROR', status: response.status, retryAfterMs: parseRetryAfterMs(response.retryAfter) }
     );
   }
   let parsed;
@@ -596,6 +596,75 @@ export function clearSearchCache() {
   cache.clear();
 }
 
+// ── provider 熔断冷却：429 遵循 Retry-After；404 冷却 10 分钟；连续失败 ≥3 次冷却 5 分钟。
+// 冷却期内直接走 Bing，不再反复撞同一个坏端点。NO_KEY 属配置问题，不计入熔断。
+const PROVIDER_COOLDOWN_429_MS = 5 * 60 * 1000;
+const PROVIDER_COOLDOWN_404_MS = 10 * 60 * 1000;
+const PROVIDER_COOLDOWN_FAILS_MS = 5 * 60 * 1000;
+const PROVIDER_FAILS_OPEN = 3;
+const PROVIDER_COOLDOWN_CAP_MS = 60 * 60 * 1000;
+const providerHealth = new Map(); // provider -> { fails, cooldownUntil, lastError, lastStatus }
+let lastProvider = null;
+let lastFallbackAt = 0;
+let lastSearchError = null;
+
+export function parseRetryAfterMs(value, nowMs = Date.now()) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.round(seconds * 1000), PROVIDER_COOLDOWN_CAP_MS);
+  const at = Date.parse(raw);
+  if (Number.isFinite(at)) return Math.min(Math.max(0, at - nowMs), PROVIDER_COOLDOWN_CAP_MS);
+  return null;
+}
+
+function providerCooldownRemaining(provider, nowMs = Date.now()) {
+  const entry = providerHealth.get(provider);
+  if (!entry || !entry.cooldownUntil) return 0;
+  return Math.max(0, entry.cooldownUntil - nowMs);
+}
+
+function noteProviderSuccess(provider) {
+  providerHealth.delete(provider);
+  lastProvider = provider;
+}
+
+function noteProviderFailure(provider, error, retryAfterMs = null) {
+  const entry = providerHealth.get(provider) ?? { fails: 0, cooldownUntil: 0, lastError: null, lastStatus: null };
+  entry.fails += 1;
+  entry.lastError = String(error?.message ?? error ?? '').slice(0, 200) || null;
+  entry.lastStatus = Number.isInteger(error?.status) ? error.status : null;
+  let cooldown = 0;
+  if (entry.lastStatus === 429) cooldown = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : PROVIDER_COOLDOWN_429_MS;
+  else if (entry.lastStatus === 404) cooldown = PROVIDER_COOLDOWN_404_MS;
+  else if (entry.fails >= PROVIDER_FAILS_OPEN) cooldown = PROVIDER_COOLDOWN_FAILS_MS;
+  if (cooldown > 0) entry.cooldownUntil = Date.now() + Math.min(cooldown, PROVIDER_COOLDOWN_CAP_MS);
+  providerHealth.set(provider, entry);
+  lastSearchError = { provider, message: entry.lastError, status: entry.lastStatus, at: Date.now() };
+}
+
+export function getSearchHealth() {
+  const nowMs = Date.now();
+  const providers = {};
+  for (const [name, entry] of providerHealth) {
+    providers[name] = {
+      fails: entry.fails,
+      lastError: entry.lastError,
+      lastStatus: entry.lastStatus,
+      cooldownUntil: entry.cooldownUntil || null,
+      cooldownRemainingMs: Math.max(0, (entry.cooldownUntil || 0) - nowMs),
+    };
+  }
+  return { lastProvider, lastFallbackAt: lastFallbackAt || null, lastError: lastSearchError, providers };
+}
+
+export function clearSearchProviderHealth() {
+  providerHealth.clear();
+  lastProvider = null;
+  lastFallbackAt = 0;
+  lastSearchError = null;
+}
+
 /**
  * 统一入口：按配置选择 provider；`auto` 先试 DeepSeek（与 DSH 同源），失败回退 Bing。
  * @returns {{query:string, provider:'deepseek'|'bing', results:object[], fallbackFrom?:string, note?:string}}
@@ -611,55 +680,103 @@ export async function webSearch(query, options = {}) {
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
 
   const attemptDeepSeek = async () => {
-    const results = await deepseekSearch(q, config);
-    return { query: q, provider: 'deepseek', results };
+    const impl = typeof options.deepseekImpl === 'function' ? options.deepseekImpl : deepseekSearch;
+    try {
+      const results = await impl(q, config);
+      noteProviderSuccess('deepseek');
+      return { query: q, provider: 'deepseek', results };
+    } catch (error) {
+      if (error?.code !== 'NO_KEY') noteProviderFailure('deepseek', error, error?.retryAfterMs ?? null);
+      throw error;
+    }
   };
   const attemptBing = async () => {
-    const results = await bingSearch(q, config);
-    return { query: q, provider: 'bing', results };
+    const impl = typeof options.bingImpl === 'function' ? options.bingImpl : bingSearch;
+    try {
+      const results = await impl(q, config);
+      noteProviderSuccess('bing');
+      return { query: q, provider: 'bing', results };
+    } catch (error) {
+      noteProviderFailure('bing', error);
+      throw error;
+    }
   };
   const attemptChatAnywhere = async () => {
-    const results = await chatanywhereSearch(q, config);
-    return { query: q, provider: 'chatanywhere', results };
+    const impl = typeof options.chatanywhereImpl === 'function' ? options.chatanywhereImpl : chatanywhereSearch;
+    try {
+      const results = await impl(q, config);
+      noteProviderSuccess('chatanywhere');
+      return { query: q, provider: 'chatanywhere', results };
+    } catch (error) {
+      if (error?.code !== 'NO_KEY') noteProviderFailure('chatanywhere', error, error?.retryAfterMs ?? null);
+      throw error;
+    }
+  };
+  const cooldownNote = (provider) => {
+    const remaining = providerCooldownRemaining(provider);
+    if (remaining <= 0) return null;
+    const entry = providerHealth.get(provider);
+    const label = provider === 'deepseek' ? 'DeepSeek' : 'ChatAnywhere';
+    const statusPart = entry?.lastStatus ? `，上次 HTTP ${entry.lastStatus}` : '';
+    return `${label} 搜索冷却中（约 ${Math.ceil(remaining / 60000)} 分钟后恢复${statusPart}），直接走 Bing`;
+  };
+  const bingFallback = async (provider, note) => {
+    const fallback = await attemptBing();
+    lastFallbackAt = Date.now();
+    return { ...fallback, fallbackFrom: provider, note: `${note}，已回退 Bing` };
   };
 
   let value;
   if (wanted === 'deepseek') {
-    value = await attemptDeepSeek();
+    const cooling = cooldownNote('deepseek');
+    value = cooling ? await bingFallback('deepseek', cooling) : await attemptDeepSeek();
   } else if (wanted === 'bing') {
     value = await attemptBing();
   } else if (wanted === 'chatanywhere') {
-    try {
-      value = await attemptChatAnywhere();
-      // 只要首页链接的“搜索”没有可分享价值；用 Bing 补一轮具体页面，失败就保留原结果。
-      if (isWeakSearchResults(value.results)) {
-        try {
-          const bing = await attemptBing();
-          if (!isWeakSearchResults(bing.results) || bing.results.length > value.results.length) {
-            value = { ...bing, fallbackFrom: 'chatanywhere', note: 'ChatAnywhere 来源过于宽泛，已改用 Bing' };
-          }
-        } catch { /* 保留 ChatAnywhere 的宽泛结果 */ }
+    const cooling = cooldownNote('chatanywhere');
+    if (cooling) {
+      value = await bingFallback('chatanywhere', cooling);
+    } else {
+      try {
+        value = await attemptChatAnywhere();
+        // 只要首页链接的“搜索”没有可分享价值；用 Bing 补一轮具体页面，失败就保留原结果。
+        if (isWeakSearchResults(value.results)) {
+          try {
+            const bing = await attemptBing();
+            if (!isWeakSearchResults(bing.results) || bing.results.length > value.results.length) {
+              lastFallbackAt = Date.now();
+              value = { ...bing, fallbackFrom: 'chatanywhere', note: 'ChatAnywhere 来源过于宽泛，已改用 Bing' };
+            }
+          } catch { /* 保留 ChatAnywhere 的宽泛结果 */ }
+        }
+      } catch (error) {
+        const defaultModel404 = error?.status === 404 && (config.model || DEFAULT_CHATANYWHERE_MODEL) === DEFAULT_CHATANYWHERE_MODEL;
+        const modelHint = defaultModel404 ? `（默认模型 ${DEFAULT_CHATANYWHERE_MODEL} 不支持搜索，请把 webSearch.model 换成 gpt-4o-search-preview 等搜索模型）` : '';
+        const reason = error?.code === 'NO_KEY'
+          ? '未配置 ChatAnywhere 搜索凭据'
+          : `ChatAnywhere 搜索不可用：${error?.message ?? error}${modelHint}`;
+        value = await bingFallback('chatanywhere', reason);
       }
-    } catch (error) {
-      const reason = error?.code === 'NO_KEY'
-        ? '未配置 ChatAnywhere 搜索凭据'
-        : `ChatAnywhere 搜索不可用：${error?.message ?? error}`;
-      value = await attemptBing();
-      value = { ...value, fallbackFrom: 'chatanywhere', note: `${reason}，已回退 Bing` };
     }
   } else {
-    try {
-      value = await attemptDeepSeek();
-    } catch (error) {
-      const reason = error?.code === 'NO_KEY' ? '未配置 DeepSeek 搜索凭据' : `DeepSeek 搜索不可用：${error?.message ?? error}`;
+    const cooling = cooldownNote('deepseek');
+    if (cooling) {
+      value = await bingFallback('deepseek', cooling);
+    } else {
       try {
-        value = await attemptBing();
-      } catch (bingError) {
-        // 两个后端都失败时把**两边**的原因都带出来，否则调用方只会看到 Bing 的错，
-        // 完全不知道 DeepSeek 这一路为什么不行（排查时最需要的信息）。
-        throw new Error(`${reason}；Bing 兜底也失败：${bingError?.message ?? bingError}`);
+        value = await attemptDeepSeek();
+      } catch (error) {
+        const reason = error?.code === 'NO_KEY' ? '未配置 DeepSeek 搜索凭据' : `DeepSeek 搜索不可用：${error?.message ?? error}`;
+        try {
+          value = await attemptBing();
+        } catch (bingError) {
+          // 两个后端都失败时把**两边**的原因都带出来，否则调用方只会看到 Bing 的错，
+          // 完全不知道 DeepSeek 这一路为什么不行（排查时最需要的信息）。
+          throw new Error(`${reason}；Bing 兜底也失败：${bingError?.message ?? bingError}`);
+        }
+        lastFallbackAt = Date.now();
+        value = { ...value, fallbackFrom: 'deepseek', note: `${reason}，已回退 Bing` };
       }
-      value = { ...value, fallbackFrom: 'deepseek', note: `${reason}，已回退 Bing` };
     }
   }
   // 空结果必须显式说明：以前直接返回 `results: []`，模型分不清「真没搜到」和

@@ -312,17 +312,24 @@ export function createIdentity() {
 
 export function smallFile(dir, file, limit) {
   const filename = path.join(dir, file);
-  const before = fs.lstatSync(filename);
-  if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw new Error('invalid runtime file');
-  const fd = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    const now = fs.fstatSync(fd);
-    if (now.dev !== before.dev || now.ino !== before.ino || !now.isFile() || now.nlink !== 1) throw new Error('changed');
-    const data = Buffer.alloc(limit + 1);
-    const count = fs.readSync(fd, data, 0, data.length, 0);
-    if (count > limit || count !== now.size) throw new Error('size');
-    return data.toString('utf8', 0, count).trim();
-  } finally { fs.closeSync(fd); }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const before = fs.lstatSync(filename);
+      if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw new Error('invalid runtime file');
+      const fd = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      try {
+        const now = fs.fstatSync(fd);
+        if (now.dev !== before.dev || now.ino !== before.ino || !now.isFile() || now.nlink !== 1) throw new Error('changed');
+        const data = Buffer.alloc(limit + 1);
+        const count = fs.readSync(fd, data, 0, data.length, 0);
+        if (count > limit || count !== now.size) throw new Error('size');
+        return data.toString('utf8', 0, count).trim();
+      } finally { fs.closeSync(fd); }
+    } catch (error) {
+      if (attempt === 0 && error?.message === 'changed') continue;
+      throw error;
+    }
+  }
 }
 
 // An owner connection and a healthy bridge alone do not prove a live grant.

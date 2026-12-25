@@ -42,16 +42,27 @@ export function createGovernanceRouteHandler(deps = {}) {
   // 纯内存安全只读桩：干跑沙箱默认工具实现，绝不执行任何真实读写或外网请求。
   const defaultSafeStubRunner = async (tool) => ({ ok: true, stub: true, tool });
 
+  // Feishu adapter 按配置签名单例化：状态页每次刷新都 new 一个 adapter 会反复重建内部
+  // 去重/限额表；配置没变就复用同一个实例。未启用时明确标注「未接线/规划中」。
+  let feishuClient = null;
+  let feishuCfgKey = null;
   const feishuStatusFor = () => {
     let cfg = null;
     try { cfg = getCfg(); } catch { cfg = null; }
     const channels = cfg && typeof cfg === 'object' && cfg.channels && typeof cfg.channels === 'object' ? cfg.channels : {};
     const feishuCfg = channels.feishu && typeof channels.feishu === 'object' && !Array.isArray(channels.feishu) ? channels.feishu : {};
+    const unplanned = { ok: true, id: 'feishu', enabled: false, note: '飞书通道未接线（规划中）：当前仅干跑占位，不会真实外发' };
     try {
-      const status = createFeishuAdapter(feishuCfg).status();
-      return status && typeof status === 'object' ? status : { ok: true, id: 'feishu' };
+      const key = JSON.stringify(feishuCfg);
+      if (!feishuClient || feishuCfgKey !== key) {
+        feishuClient = createFeishuAdapter(feishuCfg);
+        feishuCfgKey = key;
+      }
+      const status = feishuClient.status();
+      const base = status && typeof status === 'object' ? status : { ok: true, id: 'feishu' };
+      return base.enabled === true ? base : { ...base, note: unplanned.note };
     } catch {
-      return { ok: true, id: 'feishu' };
+      return unplanned;
     }
   };
 

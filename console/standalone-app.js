@@ -148,11 +148,12 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
     error.setAttribute('aria-live', 'polite');
     error.style.cssText = 'min-height:20px;margin:10px 0 0;font-size:13px;color:#f87171;';
     form.append(label, input, button, error);
+    const hint = make('p', '', '桌面端通常自动解锁；本机令牌位于配置目录 state/console-token 或 config.json 的 consoleToken。');
+    hint.style.cssText = 'margin:12px 0 0;font-size:12px;line-height:1.5;color:#7f93b2;';
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       if (busy) return;
       const value = input.value.trim();
-      input.value = '';
       if (!value) {
         error.textContent = '请输入访问令牌';
         input.focus();
@@ -160,7 +161,7 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
       }
       void unlock(value);
     });
-    card.append(title, subtitle, form);
+    card.append(title, subtitle, form, hint);
     mask.append(card);
     overlay = mask;
     overlayInput = input;
@@ -169,12 +170,18 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
     return overlay;
   }
 
+  function focusAndSelectToken() {
+    if (!overlayInput) return;
+    overlayInput.focus();
+    try { if (typeof overlayInput.select === 'function') overlayInput.select(); } catch (err) {}
+  }
+
   function showUnlock(message) {
     unlocked = false;
     const mask = buildOverlay();
     if (!mask.isConnected) document.body.append(mask);
     if (overlayError) overlayError.textContent = message || '';
-    if (overlayInput) overlayInput.focus();
+    focusAndSelectToken();
   }
 
   function hideUnlock() {
@@ -343,13 +350,14 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
         consoleToken = '';
         setBusy(false);
         if (overlayError) overlayError.textContent = '访问令牌不正确，请重试';
-        if (overlayInput) overlayInput.focus();
+        focusAndSelectToken();
         return;
       }
       if (!res.ok) {
         consoleToken = '';
         setBusy(false);
         if (overlayError) overlayError.textContent = '登录失败，请稍后重试';
+        focusAndSelectToken();
         return;
       }
       const info = await res.json().catch(function () { return {}; });
@@ -358,6 +366,7 @@ const HOST_BRIDGE_JS = `/* 小鲸鱼独立工作台宿主桥：访问令牌仅�
       consoleToken = '';
       setBusy(false);
       if (overlayError) overlayError.textContent = '无法连接服务，请确认桥接已启动';
+      focusAndSelectToken();
     }
   }
 
@@ -661,12 +670,29 @@ export function createStandaloneAppHandler({
           return true;
         }
       }
+      // 请求级取消：浏览器切页/关闭触发 fetch abort 时即时中止服务端 tasks 轮询，
+      // 但不 abort 连接级 peerController（peer.signal 保持恒定以维系连接内 view 授权）。
+      const reqController = new AbortController();
+      const onReqAbort = () => { try { reqController.abort(); } catch {} };
+      const onReqClose = () => { if (!req?.complete || !res?.writableEnded) onReqAbort(); };
+      const onResClose = () => { if (!res?.writableEnded) onReqAbort(); };
+      req?.on?.('aborted', onReqAbort);
+      req?.on?.('close', onReqClose);
+      res?.on?.('close', onResClose);
+      const rpcSignal = typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([peerController.signal, reqController.signal])
+        : reqController.signal;
       let result;
       try {
-        result = await ensureHost().handle(endpoint, payload, peerController.signal, peer);
+        result = await ensureHost().handle(endpoint, payload, rpcSignal, peer);
       } catch {
         result = failure('unavailable');
+      } finally {
+        try { req?.removeListener?.('aborted', onReqAbort); } catch {}
+        try { req?.removeListener?.('close', onReqClose); } catch {}
+        try { res?.removeListener?.('close', onResClose); } catch {}
       }
+      if (res?.writableEnded || res?.destroyed) return true;
       sendJson(result, 200);
       return true;
     }

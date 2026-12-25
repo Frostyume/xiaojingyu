@@ -371,6 +371,7 @@ export class PersonDossier {
       return {
         stageLabel: '',
         axes: null,
+        scores: null,
         recentChange: null,
         openItems: profileOnly ? [] : this._openItems(personId, key, viewer)
       };
@@ -389,6 +390,12 @@ export class PersonDossier {
         trust: words.trust,
         familiarity: words.familiarity,
         rapport: words.rapport
+      },
+      scores: {
+        affection: Math.round(clamp(row.affection, 0, 100, 0)),
+        trust: Math.round(clamp(row.trust, 0, 100, 0)),
+        familiarity: Math.round(clamp(row.familiarity, 0, 100, 0)),
+        rapport: Math.round(clamp(row.rapport, 0, 100, 0))
       },
       interactions: Math.max(0, Number(row.interaction_count) || 0),
       lastInteraction: Number(row.last_interaction_at) || 0,

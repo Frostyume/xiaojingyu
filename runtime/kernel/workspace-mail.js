@@ -222,7 +222,18 @@ export function createMailWorkspace({ mail, owner, allowed, now = Date.now }) {
       const entry = grant || pending;
       if (entry && entry.peer !== peer) return body.op === 'mailConnect' ? { state: 'busy' } : denied;
       if (body.op === 'mailConnect' && !entry) {
-        const list = catalog(mail.accounts(), current.at);
+        let accounts;
+        try {
+          accounts = mail.accounts();
+        } catch (error) {
+          if (error?.code === 'mail-vault-unconfigured') return { state: 'setup', code: 'mail-vault-unconfigured' };
+          if (error?.code === 'mail-account-unpaired') return { state: 'unpaired', code: 'mail-account-unpaired' };
+          throw error;
+        }
+        if (Array.isArray(accounts) && accounts.length === 0) {
+          return { state: 'unpaired', code: 'mail-account-unpaired' };
+        }
+        const list = catalog(accounts, current.at);
         pending = { ...current, ...list, peer, code: randomBytes(6).toString('hex'),
           until: Math.min(list.limit, current.at + 2 * minute) };
       }

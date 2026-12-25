@@ -11,7 +11,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, atomicWriteText, readJsonSafe } from '../runtime/kernel/state-file.js';
-import { acquireInstanceLock, defaultIsPidAlive } from '../runtime/kernel/instance-lock.js';
+import { acquireInstanceLock, defaultIsPidAlive, systemBootAt } from '../runtime/kernel/instance-lock.js';
 import { CONSOLE_SECURITY_HEADERS, evaluateConsoleGate, evaluateAgentAccess } from '../console/auth.js';
 import { validConsoleTokenShape } from '../console/policy.js';
 import { handleLiveRequest } from '../console/live.js';
@@ -213,9 +213,21 @@ async function detectReusableInstance({ stateDir }) {
   if (row.console !== true) return null;
   const now = Date.now();
   if (!Number.isFinite(row.at) || row.at > now || now - row.at >= HEARTBEAT_TTL_MS) return null;
-  const bridgePid = readNumericPidLock(path.join(stateDir, 'bridge.lock'));
-  const standalonePid = readJsonPidLock(path.join(stateDir, 'standalone.lock'));
+  const bridgeLockFile = path.join(stateDir, 'bridge.lock');
+  const standaloneLockFile = path.join(stateDir, 'standalone.lock');
+  const bridgePid = readNumericPidLock(bridgeLockFile);
+  const standalonePid = readJsonPidLock(standaloneLockFile);
   if (bridgePid !== pid && standalonePid !== pid) return null;
+  // 跨重启保护：锁文件修改时间早于本次开机时间（留 5s 时钟余量）时，即便 PID 碰巧相同也绝不复用。
+  const bootAt = systemBootAt(now);
+  if (bootAt > 0) {
+    const lockFile = bridgePid === pid ? bridgeLockFile : standaloneLockFile;
+    try {
+      const st = fs.lstatSync(lockFile);
+      if (st.mtimeMs < bootAt - 5000) return null;
+    } catch { return null; }
+    if (Number.isFinite(row.startedAt) && row.startedAt < bootAt - 5000) return null;
+  }
   if (!defaultIsPidAlive(pid)) return null;
   if (!(await probeStandaloneManifest(port))) return null;
   return { port, pid };
@@ -299,7 +311,29 @@ function makeReadBody(req) {
   });
 }
 
-function failStartup(code, exitCode = 1) {
+function sanitizeStartupMessage(code, detail) {
+  const defaults = {
+    'instance-lock-held': '已有独立工作台实例在运行（实例锁被占用），本次未重复启动。',
+    'token-unavailable': '控制台令牌不可用，请检查 state/console-token 或 config.json。',
+    'bridge-timeout': '完整桥接启动超时，25 秒内未完成握手。',
+    'bridge-exited': '完整桥接进程在启动完成前退出。',
+    'listen-failed': '本机控制台端口监听失败，端口可能被其他程序占用。',
+    'bridge-entry-missing': '未找到完整桥接入口文件（src/bridge.js 或 app/whale.js）。',
+    'bad-argument': '启动参数无效。',
+  };
+  const raw = typeof detail === 'string' && detail.trim() ? detail : (defaults[code] || `启动失败（${code}）。`);
+  const cleaned = raw
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/((?:token|api[_-]?key|secret|password|authorization)\s*[=:]\s*)\S+/gi, '$1***')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return (cleaned || defaults[code] || String(code)).slice(0, 300);
+}
+
+function failStartup(code, exitCode = 1, detail = '') {
+  const message = sanitizeStartupMessage(code, detail);
   if (state.heartbeatTimer) { clearInterval(state.heartbeatTimer); state.heartbeatTimer = null; }
   if (state.keepAliveTimer) { clearInterval(state.keepAliveTimer); state.keepAliveTimer = null; }
   try { if (state.server?.listening) state.server.close(); } catch { /* ignore */ }
@@ -310,13 +344,32 @@ function failStartup(code, exitCode = 1) {
     state.ownsInstanceLock = false;
     try { state.instanceLock?.release?.(); } catch { /* ignore */ }
   }
+  if (state.stateDir && code !== 'bridge-exited' && code !== 'bridge-timeout') {
+    try { atomicWriteJson(path.join(state.stateDir, 'bridge-last-error.json'), { code, message, at: Date.now(), pid: process.pid }); } catch {}
+  }
   if (state.jsonHandshake) {
-    writeLine({ event: 'error', code });
+    writeLine({ event: 'error', code, message });
     exitGracefully(exitCode);
   } else {
-    stderrLog(`独立工作台启动失败：${code}`);
+    stderrLog(`独立工作台启动失败（${code}）：${message}`);
     process.exit(exitCode);
   }
+}
+
+function extractBridgeErrorDetail(errTail, stateDir) {
+  const lines = String(errTail || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const tagged = [...lines].reverse().find(line => line.includes('[bridge]'));
+  if (tagged) return tagged.replace(/^.*?\[bridge\]\s*/, '').trim() || tagged;
+  try {
+    const lastError = readJsonFile(path.join(stateDir, 'bridge-last-error.json'));
+    if (lastError && typeof lastError.message === 'string' && lastError.message.trim() &&
+        Number.isFinite(lastError.at) && Math.abs(Date.now() - lastError.at) < 120_000) {
+      return lastError.message.trim();
+    }
+  } catch {}
+  const plain = [...lines].reverse().find(line =>
+    !/ExperimentalWarning|--trace-warnings|DeprecationWarning|^\s*at\s+/.test(line));
+  return plain || '';
 }
 
 function readPersistedToken(stateDir) {
@@ -480,7 +533,7 @@ async function startFullEngine({ stateDir, root, portraitsPath, entryFile }) {
   });
   let errTail = '';
   child.stderr?.on('data', (chunk) => {
-    errTail = (errTail + chunk.toString('utf8')).slice(-1024);
+    errTail = (errTail + chunk.toString('utf8')).slice(-8192);
   });
   state.managedBridge = child;
   state.engineKind = 'full';
@@ -489,8 +542,9 @@ async function startFullEngine({ stateDir, root, portraitsPath, entryFile }) {
   let readyPort = 0;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
+      const detail = extractBridgeErrorDetail(errTail, stateDir);
       stderrLog(`完整桥接进程提前退出（code=${child.exitCode}）：${errTail.trim()}`);
-      failStartup('bridge-exited', 1);
+      failStartup('bridge-exited', 1, detail);
       return false;
     }
     const row = readJsonFile(path.join(stateDir, 'runtime-health.json'));
@@ -505,9 +559,10 @@ async function startFullEngine({ stateDir, root, portraitsPath, entryFile }) {
     await new Promise((r) => setTimeout(r, 250));
   }
   if (!readyPort) {
+    const detail = extractBridgeErrorDetail(errTail, stateDir);
     stderrLog(`完整桥接启动超时：${errTail.trim()}`);
     await stopManagedBridge();
-    failStartup('bridge-timeout', 1);
+    failStartup('bridge-timeout', 1, detail);
     return false;
   }
   child.once('exit', (code) => {
@@ -533,7 +588,11 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
   });
   if (!instanceLock.ok) {
     const held = instanceLock.code === 'instance-lock-held';
-    failStartup(held ? 'instance-lock-held' : (instanceLock.code || 'instance-lock-failed'), held ? 2 : 1);
+    const holderPid = Number(instanceLock.holder?.pid);
+    const detail = held && Number.isSafeInteger(holderPid) && holderPid > 0
+      ? `已有独立工作台实例在运行（PID ${holderPid}），请勿重复启动。`
+      : '';
+    failStartup(held ? 'instance-lock-held' : (instanceLock.code || 'instance-lock-failed'), held ? 2 : 1, detail);
     return;
   }
   state.instanceLock = instanceLock;
@@ -751,7 +810,7 @@ async function startFresh({ stateDir, root, cfg, port, portraitsPath }) {
     }
   });
   if (!listenResult) {
-    failStartup('listen-failed', 1);
+    failStartup('listen-failed', 1, `端口 ${port ?? '默认端口'} 监听失败或被占用`);
     return;
   }
   server.on('error', (error) => stderrLog(`独立工作站服务端错误：${error?.message ?? error}`));
@@ -792,7 +851,8 @@ async function main() {
     parsed = parseArgs(argv);
   } catch (error) {
     if (handshakeFlag) {
-      writeLine({ event: 'error', code: error?.code || 'bad-argument' });
+      const code = typeof error?.code === 'string' ? error.code : 'bad-argument';
+      writeLine({ event: 'error', code, message: sanitizeStartupMessage(code, error?.message) });
       exitGracefully(1);
     } else {
       stderrLog(error?.message ?? error);
@@ -865,7 +925,8 @@ process.on('uncaughtException', (error) => {
 main().catch((error) => {
   stderrLog(`独立工作台启动失败：${error?.stack ?? error?.message ?? error}`);
   if (state.jsonHandshake) {
-    writeLine({ event: 'error', code: error?.code || 'startup-failed' });
+    const code = typeof error?.code === 'string' ? error.code : 'startup-failed';
+    writeLine({ event: 'error', code, message: sanitizeStartupMessage(code, error?.message) });
     exitGracefully(1);
   } else {
     process.exit(1);

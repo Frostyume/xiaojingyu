@@ -614,7 +614,12 @@ test('desktop host: failed writes and lost bridge access degrade without leaking
   h.tasks.cancel(task.id);
   const failed = await h.decide(turn2, card2.id, true);
   assert.equal(failed.ok, true);
-  assert.equal(failed.value.messages.at(-1).cards[0].status, 'failed');
+  const failedCard = failed.value.messages.at(-1).cards[0];
+  assert.equal(failedCard.status, 'failed');
+  assert.match(failedCard.code, /^[a-z][a-z0-9-]{0,39}$/i);
+  assert.doesNotMatch(failedCard.code, /error/i);
+  assert.equal(typeof failedCard.reason, 'string');
+  assert.ok(failedCard.reason.length > 0 && failedCard.reason.length <= 200);
   const serialized = JSON.stringify(failed.value);
   assert.doesNotMatch(serialized, /Error|stack|private:10001|owner:10001|\.sqlite/i);
   assert.equal(h.tasks.get(task.id).status, 'cancelled');
@@ -632,7 +637,12 @@ test('desktop host: failed writes and lost bridge access degrade without leaking
   fs.unlinkSync(path.join(h.stateDir, 'runtime-health.json'));
   const offline = await h.decide(turn3, card3.id, true);
   assert.equal(offline.ok, true);
-  assert.equal(offline.value.messages.at(-1).cards[0].status, 'failed');
+  const offlineCard = offline.value.messages.at(-1).cards[0];
+  assert.equal(offlineCard.status, 'failed');
+  assert.match(offlineCard.code, /^[a-z][a-z0-9-]{0,39}$/i);
+  assert.doesNotMatch(offlineCard.code, /error/i);
+  assert.equal(typeof offlineCard.reason, 'string');
+  assert.ok(offlineCard.reason.length > 0 && offlineCard.reason.length <= 200);
   assert.equal(h.tasks.list().length, 1, 'no write happened while the bridge was unreachable');
   assert.doesNotMatch(JSON.stringify(offline.value), /Error|stack|EDENIED|ENOENT|\.sqlite/i);
 });

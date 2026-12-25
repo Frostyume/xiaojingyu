@@ -18,7 +18,7 @@ window.WHALE_HB_DATA = {
       "en": "Feature Cards"
     },
     {
-      "num": "83",
+      "num": "84",
       "zh": "MCP 工具",
       "en": "MCP Tools"
     },
@@ -47,7 +47,7 @@ window.WHALE_HB_DATA = {
       "downloadOffline": "下载离线手册 ↓",
       "heroBadge": "v2.0.0-alpha.1 · Local-First Personal Agent",
       "heroTitle": "小鲸鱼功能手册",
-      "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 83 个 MCP 工具。",
+      "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 84 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
       "sideSearchPh": "搜索功能、工具名…",
       "searchBtn": "搜索",
@@ -133,7 +133,7 @@ window.WHALE_HB_DATA = {
       "downloadOffline": "Download offline ↓",
       "heroBadge": "v2.0.0-alpha.1 · Local-First Personal Agent",
       "heroTitle": "XiaoJingYu Handbook",
-      "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 83 MCP tools.",
+      "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 84 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",
       "sideSearchPh": "Search features or tools…",
       "searchBtn": "Search",
@@ -288,8 +288,8 @@ window.WHALE_HB_DATA = {
       "icon": "code",
       "zh": "MCP 工具与 PA 契约",
       "en": "MCP Tools & PA Spec",
-      "descZh": "83 个 MCP 工具 + 6 个桌面工具 + 11 项 PA 读写契约全量索引。",
-      "descEn": "83 MCP tools, 6 desktop tools, and 11 PA read/propose contracts."
+      "descZh": "84 个 MCP 工具 + 6 个桌面工具 + 11 项 PA 读写契约全量索引。",
+      "descEn": "84 MCP tools, 6 desktop tools, and 11 PA read/propose contracts."
     }
   ],
   "tasks": [
@@ -762,8 +762,8 @@ window.WHALE_HB_DATA = {
       ],
       "sumZh": "All-in-One 一体化独立桌面版：无需另开终端或部署 DSH，一个窗口即可托管完整桥接引擎（SQLite + 13 视图运行中心 + 生活管家）、一键启停 SnowLuma QQ 网关，并在应用内直接配置对话模型。默认复用并对齐 DSH 已登录模型（开箱即可对话），内置 DSH 同款两级模型切换器（模型 / 思考强度）与统一的「模型服务与默认模型」卡片（系统设置 / 运行中心总览 / 离线引导三处一致），5 个个人页（任务中心 / 应用中心 / 记忆管理 / 邮件中心 / 社交陪伴）开箱自动连接（记忆管理三项子资源串行发起，无「连接正忙」）。SnowLuma 支持内置 Node 直启与可选的启动时自启（默认关闭），6 大面板免授权直连彻底打通，任务中心可直接新建委托、配置向导试检后一键保存、功能控制显示 QQ / TTS / 生活管家真实就绪徽章。2.0 预览版新增双外观模式：标准模式（DeepSeek 深海星图）提供动态深海星尘画布、鲸鱼座星图、航海星盘海图、磨砂玻璃卡片与英雄鲸鱼星盘光环，简约模式（清爽纸面）保留原纸面布局并关闭星图动效，可在右上角胶囊与系统设置实时切换并持久化到 config.json；同时支持 App 内原生内嵌 SnowLuma QQ 网关子窗口（侧边栏「QQ 网关」入口与托盘菜单均可打开 / 复用，严格回环校验且零 Tauri IPC 权限）。",
       "sumEn": "All-in-One standalone desktop workspace: supervise the full bridge engine (SQLite + 13-view Control Center + Life Butler), manage SnowLuma QQ gateway in 1 click, and configure LLM providers right inside the app without DSH or a terminal. Reuses and mirrors the signed-in DSH model by default (chat works out of the box), ships a DSH-style two-level model switcher (model / reasoning effort) and a unified Model Services & Default Model panel consistent across System Settings, Control Center Overview, and the offline guide, and auto-connects five personal pages (Tasks, Apps, Memory, Mail, Social Companion) on first open, with Memory-Management sub-resources serialized to avoid concurrent busy prompts. SnowLuma starts directly on the bundled Node runtime with optional launch-time auto-start (off by default), all six workspace panels grant ready straight through, the Tasks Center creates delegations inline, the Setup Wizard saves after a passing probe, and Feature Control shows real readiness badges for QQ, TTS, and Life Butler. The 2.0 preview adds the Dual Appearance Mode: Standard Mode (DeepSeek Deep-Sea Star Chart) with a dynamic deep-sea starfield canvas, whale constellation, nautical astrolabe chart, frosted-glass cards and hero mascot halo, and Minimal Mode (clean paper), switchable live from the top-right pill or System Settings and persisted in config.json; it also opens a native embedded SnowLuma QQ gateway sub-window from the sidebar \"QQ 网关\" entry or the tray menu, with strict loopback validation and zero Tauri IPC privileges.",
-      "useZh": "当你希望双击一个桌面应用就用上全部功能——不需要单独安装 DSH、不需要开命令行启停桥接和 SnowLuma——直接选独立工作台。启动器默认 `--engine auto`，检测到 `config.json` 与完整入口时自动托管全功能引擎（否则回退轻量模式）。应用内内置「配置模型」（DeepSeek / OpenAI 兼容 / 本地 Ollama，密钥只落 `0600` 本机密钥库 `state/provider-secrets.json` 并热重载）与「启动 / 停止托管 SnowLuma」按钮，全局呼出快捷键默认 `Alt+Space`，若被占用自动回退为 `Ctrl+Alt+Space`。独立桌面端默认复用并对齐 DSH 已登录模型，「与我对话」输入框内置 DSH 同款两级模型切换器（选模型 / 思考强度），系统设置、运行中心总览与离线引导共用同一张「模型服务与默认模型」卡片（可编辑默认模型、自定义厂商与删除提供方）；任务中心、应用中心、记忆管理、邮件中心、社交陪伴 5 个个人页开箱自动连接，记忆管理三项子资源严格串行发起，不再出现「连接正忙」。SnowLuma 优先用内置 node.exe + index.mjs 直启（自动清代理并前置 PATH，失败回显脱敏错误与退出码），并可在「运行中心 → 总览」勾选启动桌面端时自动拉起（默认关闭，WHALE_DISABLE_AUTOSTART_SNOWLUMA=1 可临时禁用）；任务中心「+ 新建委托」可直接创建，配置向导三张试检卡通过后一键保存并启用，功能控制以真实状态显示 QQ / TTS / 生活管家就绪徽章。桌面壳内置原生 SnowLuma 子窗口：工作台侧边栏「QQ 网关」按钮与托盘「打开 QQ 网关 (SnowLuma)」都可打开 / 复用独立窗口（1100×760）加载 http://127.0.0.1:5099，无需切换浏览器；open_snowluma_webui 只接受本机回环地址，snowluma 子窗口不在 capabilities 中（零 IPC 权限）；WebUI 就绪但 hookAutoLoad 未开启时会提示点击「打开 QQ 网关界面」登录或挂载 QQ，侧边栏实时显示 已连 QQ / 待挂载 / 未启动。2.0 预览版新增双外观模式：右上角胶囊或「系统设置 → 外观与主题」可实时切换「标准模式（DeepSeek 深海星图）」与「简约模式（清爽纸面）」，并持久化到 config.json 的 ui.appearanceMode。标准模式切图素材（主剪影 web/assets/whale-theme-hero.png 为正典成人比例无脸 DeepSeek 鲸鱼娘切图，714×828 透明 PNG；另有 web/assets/ 下 ribbon 363×340、pendant 304×360、hourglass 220×320、whale 320×340、lantern 174×280 五款柔光暮色透明道具 PNG）均可直接替换同名文件自定义外观，用户可自由替换 whale-theme-hero.png 定制专属英雄剪影。",
-      "useEn": "Launch one native desktop app for everything without installing DSH or keeping terminals open. With `--engine auto`, the launcher supervises the full bridge engine whenever `config.json` and the bridge entry exist (falling back to lite mode otherwise). Configure DeepSeek, OpenAI-compatible APIs, or local Ollama directly in-app (keys stored in `0600` `state/provider-secrets.json` with instant hot-reload), toggle managed SnowLuma in 1 click, and summon the window with `Alt+Space` (auto-falling back to `Ctrl+Alt+Space` if occupied). The standalone desktop reuses and mirrors the signed-in DSH model by default, embeds a DSH-style two-level model switcher (model / reasoning effort) in the chat composer, and shares one Model Services & Default Model panel across System Settings, Control Center Overview, and the offline guide (edit default models, add custom providers, delete providers). Five personal pages (Tasks, Apps, Memory, Mail, Social Companion) auto-connect on first open, with the three Memory-Management sub-resources serialized so no concurrent \"busy connecting\" prompt appears. SnowLuma launches directly on the bundled node.exe + index.mjs (proxy-free, prefixed PATH, sanitized error tail and exit code), with an optional auto-start-when-launching-the-desktop checkbox in Control Center Overview (off by default, WHALE_DISABLE_AUTOSTART_SNOWLUMA=1 disables it). The Tasks Center creates delegations inline, the Setup Wizard saves and enables after a passing probe, and Feature Control shows real readiness badges for QQ / TTS / Life Butler. The desktop shell embeds a native SnowLuma sub-window: the workspace sidebar \"QQ 网关\" button and the tray \"打开 QQ 网关 (SnowLuma)\" item both open or reuse a dedicated 1100×760 child window loading http://127.0.0.1:5099, no browser switch needed. open_snowluma_webui accepts only loopback URLs, the snowluma window is excluded from capabilities (zero IPC privileges), and when the WebUI is ready but hookAutoLoad is off the app hints to click \"打开 QQ 网关界面\" to log in or hook QQ, while the sidebar shows connected / pending mount / not started live. The 2.0 preview adds the Dual Appearance Mode: switch live between Standard Mode (DeepSeek Deep-Sea Star Chart) and Minimal Mode (clean paper) from the top-right pill or System Settings → Appearance & Theme, persisted as ui.appearanceMode in config.json. Standard Mode cutout assets (the main silhouette web/assets/whale-theme-hero.png, an adult-proportioned faceless DeepSeek whale-girl cutout of 714×828 transparent PNG, plus five soft twilight transparent prop PNGs under web/assets/: ribbon 363×340, pendant 304×360, hourglass 220×320, whale 320×340 and lantern 174×280) can all be replaced by same-named files to customize the look, and users can freely swap whale-theme-hero.png to customize their hero silhouette.",
+      "useZh": "当你希望双击一个桌面应用就用上全部功能——不需要单独安装 DSH、不需要开命令行启停桥接和 SnowLuma——直接选独立工作台。启动器默认 `--engine auto`，检测到 `config.json` 与完整入口时自动托管全功能引擎（否则回退轻量模式）。应用内内置「配置模型」（DeepSeek / OpenAI 兼容 / 本地 Ollama，密钥只落 `0600` 本机密钥库 `state/provider-secrets.json` 并热重载）与「启动 / 停止托管 SnowLuma」按钮，全局呼出快捷键默认 `Alt+Space`，若被占用自动回退为 `Ctrl+Alt+Space`，均被占用时仅告警不崩溃。独立桌面端默认复用并对齐 DSH 已登录模型，「与我对话」输入框内置 DSH 同款两级模型切换器（选模型 / 思考强度），系统设置、运行中心总览与离线引导共用同一张「模型服务与默认模型」卡片（可编辑默认模型、自定义厂商与删除提供方）；任务中心、应用中心、记忆管理、邮件中心、社交陪伴 5 个个人页开箱自动连接，记忆管理三项子资源严格串行发起，不再出现「连接正忙」。SnowLuma 优先用内置 node.exe + index.mjs 直启（自动清代理并前置 PATH，失败回显脱敏错误与退出码），并可在「运行中心 → 总览」勾选启动桌面端时自动拉起（默认关闭，WHALE_DISABLE_AUTOSTART_SNOWLUMA=1 可临时禁用）；任务中心「+ 新建委托」可直接创建，配置向导三张试检卡通过后一键保存并启用，功能控制以真实状态显示 QQ / TTS / 生活管家就绪徽章。桌面壳内置原生 SnowLuma 子窗口：工作台侧边栏「QQ 网关」按钮与托盘「打开 QQ 网关 (SnowLuma)」都可打开 / 复用独立窗口（1100×760）加载 http://127.0.0.1:5099，无需切换浏览器；open_snowluma_webui 只接受本机回环地址，snowluma 子窗口不在 capabilities 中（零 IPC 权限）；WebUI 就绪但 hookAutoLoad 未开启时会提示点击「打开 QQ 网关界面」登录或挂载 QQ，侧边栏实时显示 已连 QQ / 待挂载 / 未启动。2.0 预览版新增双外观模式：右上角胶囊或「系统设置 → 外观与主题」可实时切换「标准模式（DeepSeek 深海星图）」与「简约模式（清爽纸面）」，并持久化到 config.json 的 ui.appearanceMode。标准模式切图素材（主剪影 web/assets/whale-theme-hero.png 为正典成人比例无脸 DeepSeek 鲸鱼娘切图，714×828 透明 PNG；另有 web/assets/ 下 ribbon 363×340、pendant 304×360、hourglass 220×320、whale 320×340、lantern 174×280 五款柔光暮色透明道具 PNG）均可直接替换同名文件自定义外观，用户可自由替换 whale-theme-hero.png 定制专属英雄剪影。",
+      "useEn": "Launch one native desktop app for everything without installing DSH or keeping terminals open. With `--engine auto`, the launcher supervises the full bridge engine whenever `config.json` and the bridge entry exist (falling back to lite mode otherwise). Configure DeepSeek, OpenAI-compatible APIs, or local Ollama directly in-app (keys stored in `0600` `state/provider-secrets.json` with instant hot-reload), toggle managed SnowLuma in 1 click, and summon the window with `Alt+Space` (auto-falling back to `Ctrl+Alt+Space` if occupied, warn-only if both are taken). The standalone desktop reuses and mirrors the signed-in DSH model by default, embeds a DSH-style two-level model switcher (model / reasoning effort) in the chat composer, and shares one Model Services & Default Model panel across System Settings, Control Center Overview, and the offline guide (edit default models, add custom providers, delete providers). Five personal pages (Tasks, Apps, Memory, Mail, Social Companion) auto-connect on first open, with the three Memory-Management sub-resources serialized so no concurrent \"busy connecting\" prompt appears. SnowLuma launches directly on the bundled node.exe + index.mjs (proxy-free, prefixed PATH, sanitized error tail and exit code), with an optional auto-start-when-launching-the-desktop checkbox in Control Center Overview (off by default, WHALE_DISABLE_AUTOSTART_SNOWLUMA=1 disables it). The Tasks Center creates delegations inline, the Setup Wizard saves and enables after a passing probe, and Feature Control shows real readiness badges for QQ / TTS / Life Butler. The desktop shell embeds a native SnowLuma sub-window: the workspace sidebar \"QQ 网关\" button and the tray \"打开 QQ 网关 (SnowLuma)\" item both open or reuse a dedicated 1100×760 child window loading http://127.0.0.1:5099, no browser switch needed. open_snowluma_webui accepts only loopback URLs, the snowluma window is excluded from capabilities (zero IPC privileges), and when the WebUI is ready but hookAutoLoad is off the app hints to click \"打开 QQ 网关界面\" to log in or hook QQ, while the sidebar shows connected / pending mount / not started live. The 2.0 preview adds the Dual Appearance Mode: switch live between Standard Mode (DeepSeek Deep-Sea Star Chart) and Minimal Mode (clean paper) from the top-right pill or System Settings → Appearance & Theme, persisted as ui.appearanceMode in config.json. Standard Mode cutout assets (the main silhouette web/assets/whale-theme-hero.png, an adult-proportioned faceless DeepSeek whale-girl cutout of 714×828 transparent PNG, plus five soft twilight transparent prop PNGs under web/assets/: ribbon 363×340, pendant 304×360, hourglass 220×320, whale 320×340 and lantern 174×280) can all be replaced by same-named files to customize the look, and users can freely swap whale-theme-hero.png to customize their hero silhouette.",
       "sampleLabel": "独立启动与桌面壳握手命令",
       "sample": "npm run standalone\n# 浏览器访问：http://127.0.0.1:3100/app\n# Tauri 桌面壳内部拉起方式（auto / full / lite）：\nnode tools/standalone-launcher.mjs --engine auto --json-handshake",
       "sampleOutBanner": "单行 JSON 握手回执（令牌绝不落命令行或 URL）",
@@ -786,8 +786,8 @@ window.WHALE_HB_DATA = {
         ],
         [
           "单源 UI 与锁/热键容错",
-          "独立 `/app`、Tauri 壳与 DSH 插件共用同一份 `integrations/dsh/whale-workspace/lib/client.js`。心跳探测使用 `readLockCandidates(dir)` 防止陈旧 `bridge.lock` 遮蔽 `standalone.lock`；原生壳注册 `Alt+Space` 失败时自动回退绑定 `Ctrl+Alt+Space`，不再崩溃。",
-          "Standalone `/app`, Tauri shell, and DSH plugin share one `client.js`. Heartbeat checks use `readLockCandidates(dir)` so stale `bridge.lock` files never shadow `standalone.lock`. If `Alt+Space` is occupied, the shell falls back to `Ctrl+Alt+Space` without crashing."
+          "独立 `/app`、Tauri 壳与 DSH 插件共用同一份 `integrations/dsh/whale-workspace/lib/client.js`。心跳探测使用 `readLockCandidates(dir)` 防止陈旧 `bridge.lock` 遮蔽 `standalone.lock`；原生壳注册 `Alt+Space` 失败时自动回退绑定 `Ctrl+Alt+Space`，均被占用时仅告警不崩溃。",
+          "Standalone `/app`, Tauri shell, and DSH plugin share one `client.js`. Heartbeat checks use `readLockCandidates(dir)` so stale `bridge.lock` files never shadow `standalone.lock`. If `Alt+Space` is occupied, the shell falls back to `Ctrl+Alt+Space`; if both are taken it only warns without crashing."
         ],
         [
           "DSH 同款两级模型切换器与统一模型服务卡片",
@@ -839,10 +839,10 @@ window.WHALE_HB_DATA = {
         ],
         [
           "桌面壳全局快捷键",
-          "Alt+Space",
-          "仅在用户显式按下时切换窗口显隐与聚焦，无后台键盘钩子或截屏",
-          "Alt+Space",
-          "Toggles window visibility on explicit press; no keylogger or screen capture"
+          "Alt+Space → Ctrl+Alt+Space",
+          "默认 Alt+Space，被占用时自动回退 Ctrl+Alt+Space，均被占用仅告警不崩溃；仅在用户显式按下时切换窗口显隐与聚焦，无后台键盘钩子或截屏",
+          "Alt+Space → Ctrl+Alt+Space",
+          "Defaults to Alt+Space, auto-falls back to Ctrl+Alt+Space when occupied, warn-only if both are taken; toggles visibility on explicit press; no keylogger or screen capture"
         ],
         [
           "桌面壳环境变量",
@@ -872,13 +872,13 @@ window.WHALE_HB_DATA = {
       "stepsZh": [
         "在仓库根目录运行 `npm run standalone` 启动独立工作台服务，默认监听本机回环地址 `http://127.0.0.1:3100/app`（若配置了 `consolePort` 则按配置监听）。",
         "浏览器首次打开 `/app` 会先加载零敏感数据的静态外壳并弹出解锁框；输入 `state/console-token` 中的访问令牌即可解锁界面（Tauri 桌面壳会通过私有管道自动一次性领取，无需手输）。",
-        "如需原生窗口体验，可使用 GitHub Actions 工作流 `desktop-build.yml` 构建或本机编译 `apps/desktop-tauri/` 生成 NSIS 安装包；启动后关闭按钮默认隐藏到托盘，按 `Alt+Space` 可随时切换显隐。",
+        "如需原生窗口体验，可使用 GitHub Actions 工作流 `desktop-build.yml` 构建或本机编译 `apps/desktop-tauri/` 生成 NSIS 安装包；启动后关闭按钮默认隐藏到托盘，按 `Alt+Space` 可随时切换显隐（被占用时自动回退 `Ctrl+Alt+Space`，均被占用仅告警）。",
         "若要调用大模型对话，提前在 `config.json` 配置 `providers`、打开 `standaloneOllama`，或设置 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 环境变量，刷新页面即可看到可用模型。"
       ],
       "stepsEn": [
         "Run `npm run standalone` from the repository root to start the loopback-only server, which defaults to `http://127.0.0.1:3100/app` (or your configured `consolePort`).",
         "On first visit in a browser, `/app` loads a zero-secret static shell and shows an unlock modal; paste the token from `state/console-token` (the Tauri shell receives a one-time token automatically via private pipe).",
-        "For a native window, build `apps/desktop-tauri/` locally or via the `desktop-build.yml` GitHub Actions workflow to get the NSIS installer; closing hides to the tray and `Alt+Space` toggles visibility.",
+        "For a native window, build `apps/desktop-tauri/` locally or via the `desktop-build.yml` GitHub Actions workflow to get the NSIS installer; closing hides to the tray and `Alt+Space` toggles visibility (auto-falling back to `Ctrl+Alt+Space` if occupied; warn-only if both are taken).",
         "To enable AI chat, configure `providers` or `standaloneOllama` in `config.json`, or set `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` in the environment, then reopen `/app` to see available models."
       ]
     },
@@ -4429,7 +4429,7 @@ window.WHALE_HB_DATA = {
       "sampleLabel": "移动端静态外壳与数据接口鉴权边界",
       "sample": "GET /mobile                        # 免令牌 HTML 伴侣壳\nGET /mobile/manifest.json          # standalone PWA 清单\nGET /mobile/sw.js                  # Service-Worker-Allowed: /mobile\nGET /api/brief/proactive           # 需 x-console-token（否则 401）\nGET /api/cognition/proposals       # 需 x-console-token（否则 401）\nGET /api/onboarding/status         # 需 x-console-token（否则 401）\nGET /api/live/snapshot             # 需 x-console-token（否则 401）\nPOST /api/cognition/proposals/decide  # { id, decision: 'approve' | 'reject' }",
       "sampleOutBanner": "连接成功并切换至「待审与自检」的界面反馈",
-      "sampleOut": "顶栏状态：已连接（本次会话） · 令牌输入框自动隐藏，显示「刷新」「断开」按钮\n[开箱自检（6 项 · 只读）] DSH: 正常 · SnowLuma: 正常 · 当前模式: reserved2\n[睡眠巩固 · 待审删除提案] 待删除 · episode ep_019\n点击「批准」弹出二次确认对话框（默认聚焦「取消」）：批准后会真的删除「episode ep_019」，不可恢复。\n请求进行中自动禁用该卡片「批准/拒绝」按钮，防重复提交。",
+      "sampleOut": "顶栏状态：已连接（本次会话） · 令牌输入框自动隐藏，显示「刷新」「断开」按钮\n[开箱自检（6 项 · 只读）] DSH: 正常 · SnowLuma: 正常 · 当前模式: simulation\n[睡眠巩固 · 待审删除提案] 待删除 · episode ep_019\n点击「批准」弹出二次确认对话框（默认聚焦「取消」）：批准后会真的删除「episode ep_019」，不可恢复。\n请求进行中自动禁用该卡片「批准/拒绝」按钮，防重复提交。",
       "how": [
         [
           "三页签职责分工",
@@ -4608,7 +4608,7 @@ window.WHALE_HB_DATA = {
       "sampleLabel": "/live 静态资源与快照/SSE 端点",
       "sample": "GET /live                              # 只读 HTML 外壳（免令牌）\nGET /live-assets/whale-pixel-wave.png  # 白名单静态图（共 5 张）\nGET /api/live/snapshot                 # 单次快照 JSON（需令牌）\nGET /api/live/stream                   # text/event-stream，retry: 3000",
       "sampleOutBanner": "SSE 推送帧与静态白名单响应特征",
-      "sampleOut": "retry: 3000\ndata: {\"mode\":\"reserved2\",\"paused\":false,\"health\":{\"dsh\":{\"ok\":true},\"snowluma\":{\"connected\":true}},\"persona\":{\"mood\":{\"label\":\"开心\",\"valence\":0.42,\"arousal\":0.68},\"energy\":0.81},\"flow\":{\"unreadTotal\":0,\"pendingWakes\":0}}\n: ping   # 每 15 秒一次心跳注释，防代理断开"
+      "sampleOut": "retry: 3000\ndata: {\"mode\":\"simulation\",\"paused\":false,\"health\":{\"dsh\":{\"ok\":true},\"snowluma\":{\"connected\":true}},\"persona\":{\"mood\":{\"label\":\"开心\",\"valence\":0.42,\"arousal\":0.68},\"energy\":0.81},\"flow\":{\"unreadTotal\":0,\"pendingWakes\":0}}\n: ping   # 每 15 秒一次心跳注释，防代理断开"
     },
     {
       "id": "cx-overview",
@@ -6354,8 +6354,8 @@ window.WHALE_HB_DATA = {
         "web_search",
         "web_fetch"
       ],
-      "sumZh": "涵盖 `qq-actions.js` 其余 22 个分享模块、主人管控与代码提案工具，加上 `life-safe`（5 个）与 `web-search-safe`（2 个），合计构成全部 83 个 MCP 工具。",
-      "sumEn": "22 remaining owner/share/proposal tools in `qq-actions.js` plus 5 `life-safe` and 2 `web-search-safe` tools—completing all 83 MCP tools.",
+      "sumZh": "涵盖 `qq-actions.js` 其余 22 个分享模块、主人管控与代码提案工具，加上 `life-safe`（5 个）与 `web-search-safe`（2 个），再计入宿主 `snowluma-host` 的 `snowluma_status`（1 个），合计构成全部 84 个 MCP 工具。",
+      "sumEn": "22 remaining owner/share/proposal tools in `qq-actions.js` plus 5 `life-safe` and 2 `web-search-safe` tools, and the host server read-only `snowluma_status`—completing all 84 MCP tools.",
       "tools": [
         "qq_share_module_list",
         "qq_share_module_create",
@@ -6420,9 +6420,9 @@ window.WHALE_HB_DATA = {
         [
           "工具总数对账",
           "22 + 5 + 2 = 29",
-          "与 `mcp-read-send`（23）和 `mcp-media`（31）合计恰好 83 个 MCP 工具",
+          "与 `mcp-read-send`（23）、`mcp-media`（31）及宿主 `snowluma_status`（1）合计恰好 84 个 MCP 工具",
           "22 + 5 + 2 = 29",
-          "Combines with 23 read/send + 31 media tools for exactly 83 total MCP tools"
+          "Combines with 23 read/send + 31 media tools + 1 host snowluma_status for exactly 84 total MCP tools"
         ],
         [
           "life-safe 开关",

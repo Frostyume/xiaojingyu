@@ -72,12 +72,13 @@ const cfg = {
 };
 const innerStateDir = path.join(os.tmpdir(), `qq-bridge-feature-switch-${process.pid}`);
 fs.mkdirSync(innerStateDir, { recursive: true });
+let innerMode = 'simulation';
 const inner = createInnerLife({
   cfg,
   stateDir: innerStateDir,
   log: () => {},
   isDshReady: () => false,
-  getMode: () => 'reserved2',
+  getMode: () => innerMode,
   isPaused: () => false
 });
 
@@ -103,6 +104,17 @@ const commentOpen = await inner.checkQzoneComments();
 assert.notEqual(commentOpen.reason, 'features.qzoneCommentReply=false', '打开评论回复后应继续走原有细分开关检查');
 assert.equal(commentOpen.status, 'daily-limit', '测试应在上限处返回，避免联网');
 fs.rmSync(path.join(innerStateDir, 'qzone-comments.json'), { force: true });
+
+for (const wrongMode of ['reserved2', 'chat']) {
+  innerMode = wrongMode;
+  const wrongModeCheck = await inner.checkQzoneComments();
+  assert.equal(wrongModeCheck.status, 'paused', `${wrongMode} 模式下空间评论扫描必须暂停`);
+}
+innerMode = 'simulation';
+fs.writeFileSync(path.join(innerStateDir, 'qzone-comments.json'), JSON.stringify({ count: 99 }));
+assert.equal((await inner.checkQzoneComments()).status, 'daily-limit', 'simulation 模式下空间评论门禁必须放行到配额检查');
+fs.rmSync(path.join(innerStateDir, 'qzone-comments.json'), { force: true });
+assert.doesNotMatch(read('services/persona/inner-life.js'), /getMode\(\) !== 'reserved2'/, '公仓 inner-life 门禁必须使用规范模式名 simulation');
 
 // 评论回复卡片声明了「内心生活总开关」依赖：总闸关掉时运行期也必须停，不能只靠 UI 拦。
 cfg.simulation.innerLife.enabled = false;
