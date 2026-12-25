@@ -278,12 +278,15 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
   const mailMock = { accounts: [], drafts: [], nextDraft: 1 };
   const featureDefs = [
     { id: 'lifeButler', label: '生活管家总闸', enabled: false },
+    { id: 'mailDigest', label: '每日邮箱巡检', enabled: false },
+    { id: 'githubDiscover', label: 'GitHub 兴趣发现', enabled: false },
     { id: 'paper', label: '论文推送', enabled: false },
     { id: 'github', label: 'GitHub 监控', enabled: false },
     { id: 'calendar', label: '日历晨报', enabled: false },
     { id: 'rss', label: 'RSS 摘要', enabled: false },
     { id: 'weekly', label: '每周回顾', enabled: false },
     { id: 'digest', label: '生活日报', enabled: false },
+    { id: 'sleepConsolidation', label: '夜间梦境整理', enabled: false },
   ];
   const lifePanelMock = {
     paper: { topics: ['cs.AI'], keywords: ['agent'], source: 'openalex', frequency: 'daily', time: '09:00', count: 5, windowDays: 7 },
@@ -292,6 +295,9 @@ async function startFixture(t, { reply = DEFAULT_REPLY, taskAccess = false } = {
     rssDigest: { feeds: [{ name: '测试源', url: 'https://example.com/feed.xml' }], frequency: 'daily', time: '08:00', count: 8, perFeedLimit: 3, showSummary: true },
     weeklyReview: { weekday: 7, time: '20:00', sections: { paper: true, github: true, reminders: true, digest: true } },
     digest: { morning: '08:00', evening: '22:30', sections: { calendar: true, reminders: true, paper: true, github: true } },
+    tokenGovernor: { enabled: true, deterministicControlFirst: true, skipIdleReflection: true, idleCooldownMinutes: 30 },
+    curiosityLoop: { enabled: true, maxAsksPerDay: 3, minGapMinutes: 60, followUpHours: 18, maxFollowUps: 3, respectQuietHours: true },
+    sleepConsolidation: { enabled: true, hour: 4, idleMs: 0, maxEpisodes: 40, maxLlmCalls: 0, maxLlmCallsPerRun: 2, remCrossDomainEnabled: true, autoProposeCleanup: true },
     status: {},
   };
   const mock = mockRouter(reply);
@@ -1731,6 +1737,12 @@ test('14. 对话历史弹窗升级（320px 零横向溢出）与直连邮件中�
   const appCards = appsPanel.locator('.wh-direct-app-card');
   assert.equal(await appCards.count(), 11, '应用中心应渲染 11 张应用卡片（含 3 张 2.0.0 新卡）');
   assert.equal(await appsPanel.locator('.wh-direct-integration-card').count(), 3, '应渲染 3 张快捷集成卡片');
+  const appBadges = await appCards.locator('.wh-direct-app-right .wh-direct-badge').allInnerTexts();
+  assert.equal(appBadges.length, 11, '11 张应用卡均应渲染状态徽章');
+  assert.equal(appBadges.filter((t) => t.trim() === '未加载').length, 0, `不得出现「未加载」卡片徽章，实得：${JSON.stringify(appBadges)}`);
+  for (const badge of appBadges) {
+    assert.ok(['运行中', '已关闭', '被依赖拦住'].includes(badge.trim()), `应用卡徽章状态异常：${badge}`);
+  }
   await appsPanel.getByRole('button', { name: '开启总闸' }).click();
   await appsPanel.locator('.wh-direct-toolbar .wh-direct-badge', { hasText: '总闸已开' }).waitFor({ state: 'visible' });
   const firstFold = appCards.first().locator('.wh-direct-app-config');
@@ -1752,6 +1764,8 @@ test('14. 对话历史弹窗升级（320px 零横向溢出）与直连邮件中�
   await page.waitForFunction(() => document.querySelectorAll('.wh-direct-apps .wh-direct-card').length > 0);
   assert.ok((await appsRevisit.locator('.wh-direct-card').count()) > 0, '二次切回应用中心时 .wh-direct-card 必须 > 0（不得空白）');
   assert.equal(await appsRevisit.locator('.wh-direct-app-card').count(), 11, '二次切回应用中心仍应渲染全部 11 张应用卡片');
+  const revisitBadges = await appsRevisit.locator('.wh-direct-app-card .wh-direct-app-right .wh-direct-badge').allInnerTexts();
+  assert.equal(revisitBadges.filter((t) => t.trim() === '未加载').length, 0, '二次切回应用中心不得出现「未加载」徽章');
 
   assertClean(handle, '历史弹窗与直连邮件/应用中心');
 });

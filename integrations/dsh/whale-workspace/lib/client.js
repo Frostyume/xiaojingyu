@@ -25400,10 +25400,18 @@ window.__ModuleLoader__.load({
         const grid = element('div', '', 'wh-direct-apps-grid');
         for (const app of DIRECT_APPS_DEFS) {
           const mod = resolveDirectAppMod(modMap, app.ids);
+          const lifeSlice = isObject(st.life?.[app.panelId]) ? st.life[app.panelId] : null;
           const appId = mod?.id || app.ids[0];
-          const enabled = mod?.enabled === true;
-          const stateText = mod ? (mod.state === 'on' ? '运行中' : mod.state === 'blocked' ? '被依赖拦住' : '已关闭') : '未加载';
-          const stateCls = 'wh-direct-badge' + (mod?.state === 'on' ? ' wh-ok' : mod?.state === 'blocked' ? ' wh-warn' : '');
+          const sleepOnFromLife = app.panelId === 'sleepConsolidation' && lifeSlice?.enabled === true;
+          const enabled = mod
+            ? (sleepOnFromLife ? true : mod.enabled === true)
+            : (lifeSlice?.enabled === true);
+          const stateText = mod
+            ? (sleepOnFromLife ? '运行中' : (mod.state === 'on' ? '运行中' : mod.state === 'blocked' ? '被依赖拦住' : '已关闭'))
+            : (lifeSlice ? (enabled ? '运行中' : '已关闭') : (st.loading ? '读取中…' : '未加载'));
+          const stateCls = 'wh-direct-badge' + ((mod && !sleepOnFromLife)
+            ? (mod.state === 'on' ? ' wh-ok' : mod.state === 'blocked' ? ' wh-warn' : '')
+            : (enabled ? ' wh-ok' : ''));
           const card = element('article', '', 'wh-direct-card wh-direct-app-card');
           const head = element('div', '', 'wh-direct-card-head');
           const meta = element('div', '', 'wh-direct-account-meta');
@@ -25413,7 +25421,7 @@ window.__ModuleLoader__.load({
           const toggle = button(st.busyId === appId ? '处理中…' : (enabled ? '关闭' : '开启'),
             () => { void directAppsToggle(appId, app.label, !enabled); });
           toggle.className = enabled ? '' : 'wh-primary';
-          toggle.disabled = st.busyId === appId || !st.control;
+          toggle.disabled = st.busyId === appId || (!st.control && !st.life);
           right.append(toggle);
           head.append(meta, right);
           card.append(head);
@@ -25508,7 +25516,10 @@ window.__ModuleLoader__.load({
         directAppsState.notice = '';
         directAppsPaint();
         try {
-          const value = await consoleCall({ method: 'POST', path: '/api/features/control', body: { id, enabled } });
+          const useOwnerControl = !directAppsModuleMap(directAppsState.control).has(id) || id === 'sleepConsolidation';
+          const value = useOwnerControl
+            ? await consoleCall({ method: 'POST', path: '/api/owner/control', body: { action: 'toggle', target: id, enabled, source: 'console' } })
+            : await consoleCall({ method: 'POST', path: '/api/features/control', body: { id, enabled } });
           const json = isObject(value?.json) ? value.json : {};
           if (!httpOk(value) || json.ok === false) {
             directAppsState.error = '切换「' + label + '」失败：' + (json.error || ('HTTP ' + (value?.status || 'err')));
