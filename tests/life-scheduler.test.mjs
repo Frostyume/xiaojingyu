@@ -667,3 +667,130 @@ test('notice window: a stopped manual sync cannot overwrite the new scheduler cu
     assert.equal(f.enqueued.length, queued);
   }
 });
+
+test('calendarMorning 二次同步未变更：仍完整播报今日 2 项日程，绝不误报“今天没有日程”', async () => {
+  const startDay = Date.UTC(2026, 10, 1, 0, 0, 0); // 2026-11-01 08:00 Asia/Shanghai
+  const todayEvents = [
+    {
+      kind: 'calendar',
+      externalId: 'cm-ev-1',
+      title: '架构评审会',
+      startsAt: startDay + 2 * 3600_000, // 10:00
+      endsAt: startDay + 3 * 3600_000,
+      status: 'open',
+      dedupeKey: 'ics:cm-ev-1:20261101',
+      sourceRef: 'ics',
+      source: 'calendar',
+    },
+    {
+      kind: 'calendar',
+      externalId: 'cm-ev-2',
+      title: '项目周例会',
+      startsAt: startDay + 6 * 3600_000, // 14:00
+      endsAt: startDay + 7 * 3600_000,
+      status: 'open',
+      dedupeKey: 'ics:cm-ev-2:20261101',
+      sourceRef: 'ics',
+      source: 'calendar',
+    },
+  ];
+  const calAdapter = makeAdapter('calendar-ics', {
+    sync: async () => ({ items: todayEvents, cursor: null }),
+  });
+  const env = makeEnv({
+    config: {
+      quietHours: { enabled: false },
+      notify: { coalesceMs: 0 },
+      modules: { calendarMorning: { enabled: true, frequency: 'daily', time: '07:30' } },
+    },
+    adapters: [calAdapter],
+  });
+  env.setNow(startDay - 30 * MINUTE); // 07:30 Asia/Shanghai
+
+  // 第 1 次同步写入 2 条日程
+  await env.scheduler.runPush('calendarMorning', 'manual');
+  assert.equal(env.notified.length, 1);
+  assert.match(env.notified[0].text, /架构评审会/);
+  assert.match(env.notified[0].text, /项目周例会/);
+
+  // 第 2 次同步同一份未变更数据（inserted=0, updated=0, skipped=2）
+  env.advance(5 * MINUTE);
+  await env.scheduler.runPush('calendarMorning', 'schedule');
+  assert.equal(env.notified.length, 2);
+  assert.match(env.notified[1].text, /架构评审会/, 'unchanged calendar re-sync must still include today event 1');
+  assert.match(env.notified[1].text, /项目周例会/, 'unchanged calendar re-sync must still include today event 2');
+  assert.doesNotMatch(env.notified[1].text, /今天没有日程/, 'must NEVER falsely report empty day on unchanged re-sync');
+});
+
+test('calendarMorning 静默期顺延去重：quietHours 内连续触发 2 次，静默结束后只投递 1 条最新晨报', async () => {
+  const db = openDatabase({ file: ':memory:' });
+  let nowMs = Date.UTC(2026, 10, 1, 17, 0, 0); // 2026-11-02 01:00 Asia/Shanghai（在 23:30-08:30 静默期内）
+  const clock = { now: () => nowMs };
+  const config = normalizeLifeConfig({
+    enabled: true,
+    digest: { enabled: false, timezone: TZ },
+    quietHours: { enabled: true, start: '23:30', end: '08:30' },
+    notify: { coalesceMs: 0 },
+    modules: { calendarMorning: { enabled: true, frequency: 'daily', time: '07:30' } },
+  });
+  const health = createHealth({ db, clock, logger: () => {} });
+  const pipeline = createPipeline({ db, config, clock, logger: () => {} });
+  const queue = new JobQueue({ db, now: () => nowMs, logger: () => {} });
+  const notified = [];
+  let version = 0;
+  const calAdapter = makeAdapter('calendar-ics', {
+    sync: async () => {
+      version += 1;
+      const evStart = Date.UTC(2026, 10, 2, 2, 0, 0); // 2026-11-02 10:00 Asia/Shanghai
+      return {
+        items: [{
+          kind: 'calendar',
+          externalId: 'qh-ev-1',
+          title: version === 1 ? '旧版本晨会' : '最新晨会版本',
+          startsAt: evStart,
+          endsAt: evStart + 3600_000,
+          status: 'open',
+          dedupeKey: `ics:qh-ev-1:v${version}`,
+          sourceRef: 'ics',
+          source: 'calendar',
+        }],
+        cursor: null,
+      };
+    },
+  });
+  const port = {
+    config: () => ({ lifeButler: config }),
+    log: () => {},
+    clock,
+    db,
+    noticeRecipient: () => 'private:123',
+    scheduler: {
+      register: (type, handler) => queue.register(type, handler),
+      enqueue: (input) => queue.enqueue(input),
+      cancel: (key) => queue.cancelByDedupePrefix?.(key) ?? 0,
+    },
+    notify: async (text, meta) => { notified.push({ text, meta }); return { ok: true, state: 'sent' }; },
+    http: { fetch: async () => { throw new Error('no network'); } },
+  };
+  const scheduler = createScheduler({ port, config, clock, health, pipeline, adapters: [calAdapter], random: () => 0.5 });
+  scheduler.start();
+  queue.register(scheduler.PUSH_TYPE, (job) => scheduler.handleJob(job));
+  // 清掉 start() 自动排入的 initial/schedule 任务，仅测下面两次静默期 runPush 的顺延去重
+  db.run("DELETE FROM jobs WHERE dedupe_key LIKE 'life:push:initial:%' OR dedupe_key LIKE 'life:push:calendarMorning:%'");
+
+  // 1) 01:00 触发（静默期内顺延到 08:30:01）
+  await scheduler.runPush('calendarMorning', 'manual');
+  assert.equal(notified.length, 0, 'must defer during quietHours');
+
+  // 2) 07:30 再次触发（同日静默期顺延，应去重/替换为最新晨报）
+  nowMs = Date.UTC(2026, 10, 1, 23, 30, 0); // 2026-11-02 07:30 Asia/Shanghai
+  await scheduler.runPush('calendarMorning', 'schedule');
+  assert.equal(notified.length, 0, 'must still defer at 07:30 inside quietHours');
+
+  // 3) 静默期结束（08:30:05）运行到期任务：必须只投递 1 条且为最新晨报
+  nowMs = Date.UTC(2026, 10, 2, 0, 30, 5); // 2026-11-02 08:30:05 Asia/Shanghai
+  await queue.runDue();
+  assert.equal(notified.length, 1, `quietHours end must deliver strictly 1 calendarMorning brief, got ${notified.length}`);
+  assert.match(notified[0].text, /最新晨会版本/, 'deferred brief must carry the latest content');
+  db.close();
+});

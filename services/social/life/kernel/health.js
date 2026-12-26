@@ -66,12 +66,13 @@ export function createHealth({ db, clock, logger = () => {}, audit = null }) {
   function recordSuccess(adapterId, { latencyMs = 0, items = 0, cursor = null } = {}) {
     const at = now();
     ensure(adapterId);
+    const cursorParam = cursor == null ? null : (typeof cursor === 'string' ? cursor : JSON.stringify(cursor));
     db.run(
       `UPDATE life_sync_state SET cursor = CASE WHEN adapter='calendar-ics' THEN NULL ELSE COALESCE(?, cursor) END, last_success = ?, last_error = NULL,
          consecutive_failures = 0, open_until = NULL, next_allowed_at = NULL, state = 'ok',
          latency_ms = ?, items_last = ?, updated_at = ?
        WHERE adapter = ?`,
-      cursor, at, Math.max(0, Math.round(latencyMs)), Math.max(0, Math.round(items)), at, adapterId
+      cursorParam, at, Math.max(0, Math.round(latencyMs)), Math.max(0, Math.round(items)), at, adapterId
     );
     db.run(
       `UPDATE life_health SET state = 'ok', latency_ms = ?, items_last = ?, updated_at = ? WHERE adapter = ?`,

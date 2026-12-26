@@ -203,9 +203,14 @@ export function parseIcs(text, { timeZone = 'Asia/Shanghai', nowMs = Date.now(),
     const block = chunk.split(/END:VEVENT/i)[0];
     const fields = {};
     const exdates = new Set();
+    let subDepth = 0;
     for (const line of block.split('\n')) {
       const parsed = parseLine(line.trim());
       if (!parsed) continue;
+      // 跳过 VEVENT 内部嵌套子组件（如 VALARM），防止 DESCRIPTION:Event Reminder 覆盖事件正文。
+      if (parsed.name === 'BEGIN') { subDepth += 1; continue; }
+      if (parsed.name === 'END') { subDepth = Math.max(0, subDepth - 1); continue; }
+      if (subDepth > 0) continue;
       if (parsed.name === 'EXDATE') {
         for (const rawDate of String(parsed.value ?? '').split(',')) {
           const ex = parseIcsDate(rawDate, parsed.params, timeZone);
@@ -225,7 +230,8 @@ export function parseIcs(text, { timeZone = 'Asia/Shanghai', nowMs = Date.now(),
     const allDay = /^DATE$/i.test(fields.DTSTART.params?.VALUE ?? '')
       || /^\d{8}$/.test(String(fields.DTSTART.value ?? '').trim());
     const location = sanitizeTitle(unescapeIcs(fields.LOCATION?.value ?? ''), 120);
-    const description = sanitizeTitle(unescapeIcs(fields.DESCRIPTION?.value ?? ''), 200);
+    const rawDesc = sanitizeTitle(unescapeIcs(fields.DESCRIPTION?.value ?? ''), 200);
+    const description = /^event\s+reminder$/i.test(rawDesc.trim()) ? '' : rawDesc;
     const meta = {};
     if (location) meta.location = location;
     if (description) meta.description = description;

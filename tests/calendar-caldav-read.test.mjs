@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import calendarAdapter, { fetchCaldavIcs } from '../services/social/life/adapters/calendar-ics/index.js';
+import calendarAdapter, { fetchCaldavIcs, parseIcs } from '../services/social/life/adapters/calendar-ics/index.js';
 import { formatImapQuoted, testImapConnection } from '../console/imap-reader.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -421,4 +421,44 @@ test('imap-reader: NO auth failure never retries and never echoes authCode', asy
   assert.equal(loginCommands, 1, 'NO auth failure must never retry');
   assert.match(res.error, /认证失败/);
   assert.equal(res.error.includes(SYNTH_BAD_AUTH), false, 'error must never echo authCode');
+});
+
+test('calendar-ics parseIcs: ignores nested VALARM DESCRIPTION:Event Reminder inside VEVENT', () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//Calendar//EN',
+    'BEGIN:VEVENT',
+    'UID:valarm-event-1@example.com',
+    'DTSTART;TZID=Asia/Shanghai:20261225T100000',
+    'DTEND;TZID=Asia/Shanghai:20261225T110000',
+    'SUMMARY:项目周会',
+    'DESCRIPTION:核对本周里程碑',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'TRIGGER:-PT15M',
+    'DESCRIPTION:Event Reminder',
+    'END:VALARM',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:valarm-event-2@example.com',
+    'DTSTART;TZID=Asia/Shanghai:20261225T150000',
+    'DTEND;TZID=Asia/Shanghai:20261225T160000',
+    'SUMMARY:论文讨论',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'TRIGGER:-PT10M',
+    'DESCRIPTION:Event Reminder',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const items = parseIcs(ics, { nowMs: NOW_MS, timeZone: 'Asia/Shanghai', lookaheadDays: 3 });
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, '项目周会');
+  assert.equal(items[0].meta?.description, '核对本周里程碑', 'VALARM DESCRIPTION must not overwrite VEVENT DESCRIPTION');
+  assert.doesNotMatch(String(items[0].meta?.description || ''), /Event Reminder/i);
+  assert.equal(items[1].title, '论文讨论');
+  assert.equal(items[1].meta?.description, undefined, 'VEVENT without DESCRIPTION must not inherit VALARM Event Reminder');
 });

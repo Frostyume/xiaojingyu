@@ -189,6 +189,7 @@ import {
 import { handleLiveRequest } from '../console/live.js';
 import { handleMobileRequest } from '../console/mobile.js';
 import { createStandaloneAppHandler } from '../console/standalone-app.js';
+import { buildStandaloneProviderRouter } from '../console/standalone-llm-ctx.js';
 import { readMailImapAccounts } from '../console/standalone-secrets.js';
 import { fetchImapUnread } from '../console/imap-reader.js';
 import { createServicesRouteHandler } from '../console/routes-services.js';
@@ -20836,6 +20837,87 @@ async function main() {
     return port;
   }
 
+  async function runPaperZhPrompt(prompt) {
+    // 1) 优先直连已配置的独立模型 provider（零占用 DSH 会话）
+    try {
+      const router = buildStandaloneProviderRouter({ cfg, stateDir: STATE_DIR });
+      const listed = router?.list?.();
+      const hasDirect = Array.isArray(listed) && listed.some((p) => p?.configured === true && p?.id !== 'dsh');
+      if (hasDirect) {
+        const out = await router.complete({
+          messages: [{ role: 'user', content: prompt }],
+          reasoningEffort: 'low',
+          maxTokens: 900,
+        });
+        const text = typeof out === 'string' ? out : (out?.text ?? out?.content ?? '');
+        if (String(text).trim()) return String(text).trim();
+      }
+    } catch { /* fall through to next tier */ }
+    // 2) 动态读取 innerLife.runTurn（不受启动顺序或 innerLife.enabled 影响）
+    try {
+      if (innerLife && typeof innerLife.runTurn === 'function') {
+        const out = await innerLife.runTurn(prompt, 35000, [], { retryMissingSession: false, canSubmit: () => true });
+        if (String(out ?? '').trim()) return String(out).trim();
+      }
+    } catch { /* fall through to next tier */ }
+    // 3) 回退 DSH 独立单轮调用
+    try {
+      const out = await invokeDshStandaloneTurn({
+        messages: [{ role: 'user', content: prompt }],
+        model: cfg.dsh?.model || 'deepseek-flash',
+        reasoningEffort: 'low',
+      });
+      const text = typeof out === 'string' ? out : (out?.text ?? out?.content ?? '');
+      if (String(text).trim()) return String(text).trim();
+    } catch (err) {
+      log(`[life:paper] 中文摘要模型调用失败：${err?.message ?? err}`);
+    }
+    return '';
+  }
+
+  async function summarizeLifePaperZh(input) {
+    const title = String(input?.title ?? '').trim();
+    const abstract = String(input?.abstract ?? '').replace(/\s+/g, ' ').trim().slice(0, 1800);
+    if (!title || !abstract) return '';
+    const prompt = [
+      '请将下面这篇学术论文的英文摘要翻译并提炼为一句 45~95 字的纯简体中文学术速读。',
+      '要求：点明解决的核心问题、关键方法与主要结论；严禁输出英文整句；不要带“TL;DR:”或任何前缀，只输出这一句中文。',
+      `标题：${title}`,
+      `摘要：${abstract}`,
+    ].join('\n');
+    return runPaperZhPrompt(prompt);
+  }
+
+  summarizeLifePaperZh.batch = async (papers = []) => {
+    const list = Array.isArray(papers) ? papers : [];
+    if (!list.length) return [];
+    const lines = [
+      '请将下面每一篇英文论文摘要分别提炼为 45~95 字的纯简体中文学术速读（点明核心问题、方法与结论）。',
+      '严格要求：只返回一个合法 JSON 字符串数组，数组长度必须与论文篇数完全相同，顺序一一对应；每个元素只含纯简体中文速读，严禁输出英文整句，严禁带“TL;DR:”前缀或 Markdown 代码块。',
+      '',
+    ];
+    list.forEach((p, i) => {
+      lines.push(`[${i + 1}] 标题：${String(p?.title ?? '').trim()}`);
+      lines.push(`摘要：${String(p?.abstract ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200)}`);
+      lines.push('');
+    });
+    const raw = await runPaperZhPrompt(lines.join('\n'));
+    if (!raw) return null;
+    try {
+      const m = /\[[\s\S]*\]/.exec(raw);
+      const parsed = JSON.parse(m ? m[0] : raw);
+      if (Array.isArray(parsed) && parsed.length === list.length) {
+        return parsed.map((x) => (typeof x === 'string' ? x.trim() : ''));
+      }
+    } catch { /* fallback to numbered line parsing */ }
+    const byLine = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const m = /^\s*(?:\[?(\d+)\]?[.)、:：\s]+)(.+)$/.exec(line.trim());
+      if (m) byLine[Number(m[1]) - 1] = m[2].trim();
+    }
+    return byLine.length ? list.map((_, i) => byLine[i] || '') : null;
+  };
+
   async function syncLifeButler() {
     projectPaperPolicy?.route();
     if (!lifeWant()) {
@@ -20885,7 +20967,8 @@ async function main() {
       const butler = createLifeButler(port, {
         ownerKey: String(cfg.ownerQQ ?? ''),
         config,
-        reminders: () => reminderStore.reminders
+        reminders: () => reminderStore.reminders,
+        summarizer: summarizeLifePaperZh
       });
       lifeButlerInstance = butler;
       const started = await butler.start();
@@ -20903,7 +20986,7 @@ async function main() {
     if (!db) return { ok: false, error: 'SQLite 不可用，无法预览' };
     const { config } = lifeConfigSnapshot({ forceEnabled: true });
     const port = createLifePortFor({ enqueue: () => null, register: () => {}, cancel: () => 0 });
-    const butler = createLifeButler(port, { config, schedule: false, reminders: () => reminderStore.reminders });
+    const butler = createLifeButler(port, { config, schedule: false, reminders: () => reminderStore.reminders, summarizer: summarizeLifePaperZh });
     try {
       await butler.init();
       return await butler.previewModule(moduleId);

@@ -102,17 +102,52 @@ function topicPhrase(topic) {
 }
 
 function arxivQuery(topics, keywords) {
-  const parts = [];
+  const catParts = [];
+  const phraseParts = [];
   for (const topic of topics) {
     const text = String(topic ?? '').trim();
-    if (/^[a-z-]+\.[A-Z]{2}$/i.test(text)) parts.push(`cat:${text}`);
-    else if (text) parts.push(`all:"${text.replace(/"/g, '')}"`);
+    if (/^[a-z-]+\.[A-Z]{2}$/i.test(text)) catParts.push(`cat:${text}`);
+    else if (text) {
+      const clean = text.replace(/"/g, '');
+      phraseParts.push(`ti:"${clean}"`, `abs:"${clean}"`);
+    }
   }
   for (const keyword of keywords) {
     const text = String(keyword ?? '').trim();
-    if (text) parts.push(`all:"${text.replace(/"/g, '')}"`);
+    if (text) {
+      const clean = text.replace(/"/g, '');
+      phraseParts.push(`ti:"${clean}"`, `abs:"${clean}"`);
+    }
   }
-  return parts.length ? parts.join(' OR ') : 'cat:cs.AI';
+  if (catParts.length && phraseParts.length) {
+    return `(${catParts.join(' OR ')}) AND (${phraseParts.join(' OR ')})`;
+  }
+  const all = [...catParts, ...phraseParts];
+  return all.length ? all.join(' OR ') : 'cat:cs.AI';
+}
+
+const STOP_TOKENS = new Set(['for', 'and', 'the', 'with', 'from', 'into', 'via', 'using', 'based', 'over', 'towards', 'model', 'models', 'learning', 'neural', 'deep', 'large', 'ai', 'ml']);
+
+function paperRelevanceScore(paper, topics, keywords) {
+  const phrases = [];
+  for (const raw of [...(Array.isArray(topics) ? topics : []), ...(Array.isArray(keywords) ? keywords : [])]) {
+    const text = String(raw ?? '').trim();
+    if (!text || /^[a-z-]+\.[A-Z]{2}$/i.test(text)) continue;
+    phrases.push(text.toLowerCase());
+  }
+  if (!phrases.length) return { hasFilter: false, score: 0 };
+  const titleLow = String(paper?.title ?? '').toLowerCase();
+  const absLow = String(paper?.abstract ?? '').toLowerCase();
+  let score = 0;
+  for (const phrase of phrases) {
+    if (titleLow.includes(phrase)) score += 6;
+    if (absLow.includes(phrase)) score += 4;
+    const tokens = phrase.split(/[\s/,_-]+/).filter((t) => t.length >= 3 && !STOP_TOKENS.has(t));
+    for (const tok of tokens) {
+      if (titleLow.includes(tok) || absLow.includes(tok)) score += 2;
+    }
+  }
+  return { hasFilter: true, score };
 }
 
 function windowDates(nowMs, windowDays) {
@@ -299,18 +334,40 @@ function fallbackSummary(paper) {
   return sentence ? { text: sentence, source: 'abstract-compress' } : { text: null, source: 'title-only' };
 }
 
-async function summarizePaper(paper, summarizer, logger) {
+const ZH_MIN_RE = /[\u4e00-\u9fff]{6,}/u;
+
+function cleanZhSummary(raw) {
+  const text = typeof raw === 'string' ? raw : raw?.text;
+  const clean = redactText(String(text ?? ''))
+    .replace(/^(?:TL;?DR|中文速读|摘要|总结)\s*[:：]\s*/iu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || !ZH_MIN_RE.test(clean)) return '';
+  return Array.from(clean).slice(0, 300).join('');
+}
+
+const PURE_ENGLISH_PROSE_RE = /[A-Za-z]{4,}(?:\s+[A-Za-z]{2,}){2,}/;
+
+async function summarizePaper(paper, summarizer, logger, { retryZh = false } = {}) {
   const fallback = fallbackSummary(paper);
   if (fallback.source === 'title-only' || typeof summarizer !== 'function') return fallback;
-  try {
+  const invoke = async (extra = {}) => {
     const result = await summarizer({
       title: paper.title,
       abstract: paper.abstract,
       venue: paper.venue,
-      year: paper.year
+      year: paper.year,
+      ...extra,
     });
     const text = typeof result === 'string' ? result : result?.text;
-    const clean = redactText(String(text ?? '')).replace(/\s+/g, ' ').trim();
+    return redactText(String(text ?? '')).replace(/^(?:TL;?DR|中文速读)\s*[:：]\s*/iu, '').replace(/\s+/g, ' ').trim();
+  };
+  try {
+    let clean = await invoke(retryZh ? { retryChinese: true, instruction: '请务必只用简体中文输出一句论文核心速读，禁止英文句子' } : {});
+    if (clean && !retryZh && !/[\u4e00-\u9fff]/u.test(clean) && PURE_ENGLISH_PROSE_RE.test(clean)) {
+      const retried = await invoke({ retryChinese: true, instruction: '请务必只用简体中文输出一句论文核心速读，禁止英文句子' });
+      if (retried) clean = retried;
+    }
     if (clean) return { text: Array.from(clean).slice(0, 300).join(''), source: 'model' };
   } catch (error) {
     logger?.('warn', `论文速读生成失败，改用摘要压缩：${error?.message ?? error}`);
@@ -327,10 +384,17 @@ export function parseArxivEntry(entry, { nowMs = Date.now() } = {}) {
   const abstract = redactText(firstTag(entry, 'summary'));
   const doi = normalizeDoi(firstTag(entry, 'doi') || firstTag(entry, 'journal_ref'));
   const journalRef = String(firstTag(entry, 'journal_ref') ?? '').slice(0, 80);
-  const authors = blocks(entry, 'author')
+  const authorBlocks = blocks(entry, 'author');
+  const authors = authorBlocks
     .map((block) => firstTag(block, 'name'))
     .filter(Boolean)
     .slice(0, 8);
+  const institutions = [];
+  for (const block of authorBlocks) {
+    const aff = String(firstTag(block, 'affiliation') ?? '').replace(/\s+/g, ' ').trim();
+    if (aff && !institutions.includes(aff)) institutions.push(aff);
+    if (institutions.length >= 2) break;
+  }
   return {
     title,
     doi,
@@ -339,7 +403,7 @@ export function parseArxivEntry(entry, { nowMs = Date.now() } = {}) {
     published,
     venue: journalRef || 'arXiv',
     year: new Date(published).getUTCFullYear(),
-    institutions: [],
+    institutions,
     authors,
     abstract,
     url: `https://arxiv.org/abs/${encodeURIComponent(arxivId.replace(/\.pdf$/i, ''))}`
@@ -376,7 +440,7 @@ async function fetchOpenAlex({ topics, keywords, count, windowDays, http, nowMs,
 
 async function fetchArxiv({ topics, keywords, count, http, nowMs, selection }) {
   const query = arxivQuery(topics, keywords);
-  const maxResults = Math.max(10, Math.min(MAX_RESULTS, count * 3));
+  const maxResults = Math.min(MAX_RESULTS, Math.max(25, count * 6));
   const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&sortBy=submittedDate&sortOrder=descending&max_results=${maxResults}`;
   const response = await http.fetch(url, { headers: { accept: 'application/atom+xml' } });
   const body = String(response.body ?? '');
@@ -457,8 +521,17 @@ export default {
       : await fetchOpenAlex({ topics: effectiveTopics, keywords, count: Math.max(count, 5), windowDays, http, nowMs, selection });
     const since = nowMs - windowDays * DAY;
     const seenMap = useSeenDedup ? parseSeenPaperCursor(cursor, nowMs) : new Map();
-    const deduped = dedupePapers(raw.filter((paper) => paper.published >= since))
-      .sort((a, b) => b.published - a.published);
+    const rawDeduped = dedupePapers(raw.filter((paper) => paper.published >= since));
+    // arXiv 本地相关性精排与过滤：有命中相关论文时剔除完全无关方向；OpenAlex 已由服务端 search 过滤，仅按相关性加权排序不误删。
+    const scored = rawDeduped.map((paper) => ({
+      paper,
+      rel: paperRelevanceScore(paper, effectiveTopics, keywords),
+    }));
+    const hasFilter = scored.some((x) => x.rel.hasFilter);
+    const hasPositive = scored.some((x) => x.rel.score > 0);
+    const deduped = (source === 'arxiv' && hasFilter && hasPositive ? scored.filter((x) => x.rel.score > 0) : scored)
+      .sort((a, b) => (hasPositive ? (b.rel.score - a.rel.score) : 0) || (b.paper.published - a.paper.published))
+      .map((x) => x.paper);
     // 先过滤已见论文再调用 summarizer，避免对旧论文重复消耗 LLM Token。
     const freshPapers = [];
     let skippedSeen = 0;
@@ -478,9 +551,28 @@ export default {
       freshPapers.push(paper);
       if (freshPapers.length >= maxItems) break;
     }
+    let batchResults = null;
+    if (typeof summarizer?.batch === 'function' && freshPapers.length > 0) {
+      try {
+        const rawBatch = await summarizer.batch(freshPapers.map((p) => ({
+          title: p.title, abstract: p.abstract, venue: p.venue, year: p.year,
+        })));
+        if (Array.isArray(rawBatch)) batchResults = rawBatch;
+      } catch (error) {
+        log?.('warn', `批量论文中文速读失败，回退逐篇摘要：${error?.message ?? error}`);
+      }
+    }
     const items = [];
-    for (const paper of freshPapers) {
-      const tldr = await summarizePaper(paper, summarizer, log);
+    for (let i = 0; i < freshPapers.length; i++) {
+      const paper = freshPapers[i];
+      let tldr = null;
+      if (batchResults && batchResults[i] != null) {
+        const zh = cleanZhSummary(batchResults[i]);
+        if (zh) tldr = { text: zh, source: 'model' };
+      }
+      if (!tldr) {
+        tldr = await summarizePaper(paper, summarizer, log, { retryZh: Boolean(batchResults) });
+      }
       items.push(paperDraft(paper, { tldr: tldr.text, tldrSource: tldr.source }));
       if (useSeenDedup) {
         const key = paperKey(paper);

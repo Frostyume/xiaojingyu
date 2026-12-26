@@ -791,3 +791,84 @@ test('GitHub 观察：响应异常不清空已知条目，不将部分失败报�
   assert.equal(restored.items.length, 0);
   assert.equal(restored.meta.errors.length, 0);
 });
+
+test('论文中文速读：summarizer 首返纯英文时自动触发中文重试并输出简体中文 TL;DR', async () => {
+  const openalexPayload = JSON.stringify({
+    results: [{
+      id: 'https://openalex.org/W9001',
+      title: 'RTL Synthesis Optimization with Graph Models',
+      publication_date: '2026-10-30',
+      publication_year: 2026,
+      doi: 'https://doi.org/10.1000/rtl-zh-test',
+      primary_location: {
+        landing_page_url: 'https://doi.org/10.1000/rtl-zh-test',
+        source: { display_name: 'DAC' },
+      },
+      authorships: [{ author: { display_name: 'Alice' }, institutions: [{ display_name: 'Example Lab' }] }],
+      abstract_inverted_index: { We: [0], optimize: [1], RTL: [2], synthesis: [3], graphs: [4], efficiently: [5] },
+    }],
+  });
+  const calls = [];
+  const syncRes = await paperAdapter.sync({
+    config: { source: 'openalex', topics: ['EDA'], keywords: ['RTL'], count: 3, windowDays: 7 },
+    http: { fetch: async () => ({ status: 200, url: '', body: openalexPayload }) },
+    now: () => NOW,
+    summarizer: async (input) => {
+      calls.push(input);
+      if (calls.length === 1) return 'This paper optimizes RTL synthesis graphs using learned heuristics.';
+      return '提出图模型方法优化 RTL 综合流程，显著降低关键路径延迟。';
+    },
+  });
+  assert.ok(calls.length >= 2, `pure-English summary must trigger Chinese retry (calls=${calls.length})`);
+  assert.equal(syncRes.items.length, 1);
+  assert.match(syncRes.items[0].meta.tldr, /[\u4e00-\u9fff]/, 'TL;DR must contain Simplified Chinese characters');
+
+  const env = makeEnv({
+    modules: { paper: { enabled: true, source: 'openalex', count: 3 } },
+    syncAdapter: async () => ({ ...syncRes, inserted: 1, updated: 0, skipped: 0, invalid: 0, latencyMs: 1 }),
+  });
+  await env.scheduler.runPush('paper');
+  assert.equal(env.notified.length, 1);
+  assert.match(env.notified[0].text, /TL;DR：.*[\u4e00-\u9fff]/, 'paperMessage must render Chinese TL;DR');
+});
+
+test('arXiv 相关性过滤与精排：命中 RTL/EDA 优先入选并剔除 0 分无关 CV 论文', async () => {
+  const pub = new Date(NOW - 2 * HOUR).toISOString();
+  const arxivXml = [
+    '<feed xmlns="http://www.w3.org/2005/Atom">',
+    '<entry>',
+    '<id>https://arxiv.org/abs/2610.90001v1</id>',
+    `<published>${pub}</published>`,
+    '<title>Monocular Fashion Pose Transfer in Wild Videos</title>',
+    '<summary>A computer vision diffusion pipeline for human clothing animation and pose tracking.</summary>',
+    '<author><name>CV Author</name></author>',
+    '</entry>',
+    '<entry>',
+    '<id>https://arxiv.org/abs/2610.90002v1</id>',
+    `<published>${pub}</published>`,
+    '<title>LLM-Guided RTL Repair and Timing Closure</title>',
+    '<summary>We apply structured reasoning for RTL debugging and EDA synthesis timing closure.</summary>',
+    '<author><name>EDA Author</name></author>',
+    '</entry>',
+    '<entry>',
+    '<id>https://arxiv.org/abs/2610.90003v1</id>',
+    `<published>${pub}</published>`,
+    '<title>Fast Placement Heuristics for EDA Macro Design</title>',
+    '<summary>Analytical placement accelerates chip floorplanning in standard EDA toolchains.</summary>',
+    '<author><name>Chip Author</name></author>',
+    '</entry>',
+    '</feed>',
+  ].join('');
+
+  const res = await paperAdapter.sync({
+    config: { source: 'arxiv', topics: ['cs.AI', 'cs.CV'], keywords: ['RTL', 'EDA'], count: 5, windowDays: 7 },
+    http: { fetch: async () => ({ status: 200, url: '', body: arxivXml }) },
+    now: () => NOW,
+    summarizer: async ({ title }) => `速读：${title}`,
+  });
+
+  assert.equal(res.items.length, 2, `0-score unrelated CV paper must be excluded, got: ${JSON.stringify(res.items.map(i => i.title))}`);
+  assert.match(res.items[0].title, /RTL/i, 'paper matching both RTL and EDA should rank first');
+  assert.match(res.items[1].title, /EDA/i, 'paper matching EDA should rank second');
+  assert.equal(res.items.some((p) => /Fashion Pose/i.test(p.title)), false, 'unrelated CV paper must be filtered out');
+});

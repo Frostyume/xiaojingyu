@@ -158,14 +158,19 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
     if (selected.some(r => !r.unavailable)) github = { at: now(), revision: crypto.randomUUID(), source, repos: selected, pullPages };
   }
 
+  function calendarUrlOf(settings) {
+    return settings?.caldav?.url || settings?.url || '';
+  }
+
   function calendarContext(adapter) {
     const settings = adapter?.config;
-    if (adapter?.enabled === false || !settings?.url) return null;
-    return sourceDigest(JSON.stringify([settings.url, settings.timezone || 'Asia/Shanghai', settings.lookaheadDays ?? 14]));
+    const calUrl = calendarUrlOf(settings);
+    if (adapter?.enabled === false || !calUrl) return null;
+    return sourceDigest(JSON.stringify([calUrl, settings.timezone || 'Asia/Shanghai', settings.lookaheadDays ?? 14]));
   }
 
   const calendarSettings = (adapter, morning) => sourceDigest(JSON.stringify([
-    adapter?.enabled === true, adapter?.url, adapter?.timezone || 'Asia/Shanghai', adapter?.lookaheadDays ?? 14,
+    adapter?.enabled === true, calendarUrlOf(adapter), adapter?.timezone || 'Asia/Shanghai', adapter?.lookaheadDays ?? 14,
     morning?.enabled === true ? [morning.lookaheadDays ?? 1, morning.tomorrowPreview !== false] : null,
   ]));
   const configured = calendarSettings(config?.adapters?.['calendar-ics'], config?.modules?.calendarMorning);
@@ -231,6 +236,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
   function store(adapterId, drafts, { madeAt = now() } = {}) {
     const summary = { inserted: 0, updated: 0, skipped: 0, invalid: 0 };
     const items = [];
+    const allItems = [];
     const insertedItems = [];
     db.transaction(() => {
       for (const draft of (Array.isArray(drafts) ? drafts : []).slice(0, MAX_ITEMS_PER_SYNC)) {
@@ -248,6 +254,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
           );
           summary.inserted += 1;
           items.push(item);
+          allItems.push(item);
           insertedItems.push(item);
           continue;
         }
@@ -257,7 +264,11 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
           || (existing.starts_at ?? null) !== item.startsAt
           || (existing.ends_at ?? null) !== item.endsAt
           || (existing.due_at ?? null) !== item.dueAt;
-        if (!changed) { summary.skipped += 1; continue; }
+        if (!changed) {
+          summary.skipped += 1;
+          allItems.push({ ...item, id: existing.id });
+          continue;
+        }
         db.run(
           `UPDATE life_items SET title = ?, summary = ?, status = ?, starts_at = ?, ends_at = ?, due_at = ?,
              external_id = COALESCE(?, external_id), payload_json = ?, expires_at = ?, updated_at = ?
@@ -266,13 +277,15 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
           item.externalId, JSON.stringify(item.payload), item.expiresAt, item.updatedAt, item.dedupeKey
         );
         summary.updated += 1;
-        items.push({ ...item, id: existing.id });
+        const updatedItem = { ...item, id: existing.id };
+        items.push(updatedItem);
+        allItems.push(updatedItem);
       }
     });
     if (items.length && typeof emit === 'function') {
       try { emit({ type: 'life.items', adapter: adapterId, count: items.length, at: madeAt }); } catch { /* 事件失败不影响落库 */ }
     }
-    return { ...summary, items, insertedItems };
+    return { ...summary, items, allItems, insertedItems };
   }
 
   function readCursor(adapterId) {
@@ -322,7 +335,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
     });
     const drafts = Array.isArray(result?.items) ? result.items : [];
     const summary = preview
-      ? { inserted: 0, updated: 0, skipped: 0, invalid: 0, items: drafts, insertedItems: [] }
+      ? { inserted: 0, updated: 0, skipped: 0, invalid: 0, items: drafts, allItems: drafts, insertedItems: [] }
       : store(adapter.id, drafts, { madeAt: now() });
     const latencyMs = now() - started;
     if (audit) {
@@ -357,7 +370,7 @@ export function createPipeline({ db, config, clock, logger = () => {}, audit = n
         const at = now(), elapsed = at - started;
         if (generation !== sequence || context !== calendarContext(adapter) || latencyMs < 0 ||
             elapsed < latencyMs || elapsed >= (adapter.manifest?.schedule?.timeoutMs ?? 45000)) return;
-        calendar = { at, source: sourceDigest(adapter.config.url), revision: crypto.randomUUID(),
+        calendar = { at, source: sourceDigest(calendarUrlOf(adapter.config)), revision: crypto.randomUUID(),
           adapter, context, intervals, coverage };
       };
       if (stageCalendar) stageCalendar(publish);

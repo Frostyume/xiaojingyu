@@ -94,10 +94,14 @@ function paperMessage(items, module) {
     const authors = Array.isArray(payload.authors) ? payload.authors.filter(Boolean) : [];
     const affiliation = Array.isArray(payload.institutions) && payload.institutions.length
       ? payload.institutions[0]
-      : (authors[0] ? `${authors[0]} 团队` : '—');
+      : '';
     const lastAuthor = authors.length ? authors[authors.length - 1] : '';
-    const credit = [affiliation, lastAuthor && lastAuthor !== affiliation ? lastAuthor : ''].filter(Boolean).join(' ');
-    lines.push(`${index + 1}. ${title}【${venueTag}】${credit || '—'}`);
+    const credit = affiliation
+      ? [affiliation, lastAuthor && lastAuthor !== affiliation ? `· ${lastAuthor}` : ''].filter(Boolean).join(' ')
+      : (authors[0]
+        ? `首作 ${authors[0]}${lastAuthor && lastAuthor !== authors[0] ? ` · 末作 ${lastAuthor}` : ''}`
+        : '—');
+    lines.push(`${index + 1}. ${title}【${venueTag}】${credit}`);
     const tldr = payload.tldrSource === 'title-only'
       ? '仅标题'
       : (item.summary || '仅标题');
@@ -321,8 +325,53 @@ export function createScheduler({
     });
   }
 
+  const DAILY_SNAPSHOT_MODULES = new Set(['calendarMorning', 'weeklyReview']);
+  const deliveredDaySlotMem = new Map();
+  const pendingDeferKeys = new Map();
+
+  function readDeliveredDaySlot(moduleId) {
+    if (deliveredDaySlotMem.has(moduleId)) return deliveredDaySlotMem.get(moduleId);
+    try {
+      const row = port.db?.get?.('SELECT value FROM meta WHERE key = ?', `life:delivered-slot:${moduleId}`);
+      if (row?.value) {
+        deliveredDaySlotMem.set(moduleId, String(row.value));
+        return String(row.value);
+      }
+    } catch { /* ignore */ }
+    return '';
+  }
+
+  function writeDeliveredDaySlot(moduleId, slot) {
+    deliveredDaySlotMem.set(moduleId, slot);
+    try {
+      port.db?.run?.(
+        'INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        `life:delivered-slot:${moduleId}`,
+        slot
+      );
+    } catch { /* ignore */ }
+  }
+
   function schedulePushDelivery(moduleId, text, { count = 0, noticeId, recipient, attempts = 0, at = null, paperIssuedAt, issuedAt } = {}) {
     const runAfter = Math.max(now() + 1000, Number(at) || now() + 1000);
+    // 每日快照型模块（如日历晨报/周报）：同日新快照顺延覆盖旧顺延，杜绝静默期结束后连发多条。
+    if (DAILY_SNAPSHOT_MODULES.has(moduleId)) {
+      const slotKey = dayKey(runAfter, tz);
+      const dedupeKey = `life:push:deliver:${moduleId}:slot:${slotKey}`;
+      const prevKey = pendingDeferKeys.get(moduleId);
+      if (prevKey) {
+        try { port.scheduler?.cancel?.(prevKey); } catch { /* ignore */ }
+      }
+      try { port.scheduler?.cancel?.(dedupeKey); } catch { /* ignore */ }
+      pendingDeferKeys.set(moduleId, dedupeKey);
+      return enqueue({
+        type: PUSH_TYPE,
+        payload: { module: moduleId, text, count, noticeId, recipient, attempts, issuedAt, slotKey, ...(paperIssuedAt ? { paperIssuedAt } : {}) },
+        dedupeKey,
+        runAfter,
+        maxAttempts: 1
+      });
+    }
     return enqueue({
       type: PUSH_TYPE,
       payload: { module: moduleId, text, count, noticeId, recipient, attempts, issuedAt, ...(paperIssuedAt ? { paperIssuedAt } : {}) },
@@ -504,8 +553,11 @@ export function createScheduler({
       return { count: items.length, text: paperMessage(items, module), data: null };
     }
     if (moduleId === 'calendarMorning') {
+      const allCalItems = Array.isArray(summary?.allItems)
+        ? summary.allItems
+        : (Array.isArray(summary?.items) ? summary.items : []);
       const built = buildCalendarMorning({
-        items: Array.isArray(summary?.items) ? summary.items : [],
+        items: allCalItems,
         module,
         nowMs: now(),
         timeZone: tz
@@ -591,6 +643,11 @@ export function createScheduler({
       throw new Error('无法确认生活推送的原接收人，已停止投递，请人工核对');
     }
     const noticeId = payload.noticeId || randomUUID();
+    const slotNow = dayKey(now(), tz);
+    // 每日快照型模块同日自动排程/顺延最多成功送达 1 次，放行显式手动触发（manual=true）。
+    if (!windowJob && payload.manual !== true && DAILY_SNAPSHOT_MODULES.has(moduleId) && readDeliveredDaySlot(moduleId) === slotNow) {
+      return { skipped: 'already-delivered-today', delivered: false };
+    }
     // Keep the original business date across quiet hours, merged windows
     // and retries so the bridge can retire stale work after a resume.
     const issuedAt = payload.opened ?? payload.issuedAt ?? now();
@@ -609,6 +666,10 @@ export function createScheduler({
     const outcome = await notifyOnce(() => port.notify(text, {
       channel: config.notify?.channel ?? 'owner-private', kind: 'life-push-' + moduleId, noticeId, issuedAt
     }));
+    if (!windowJob && payload.manual !== true && outcome.delivered === true && DAILY_SNAPSHOT_MODULES.has(moduleId)) {
+      writeDeliveredDaySlot(moduleId, slotNow);
+      pendingDeferKeys.delete(moduleId);
+    }
     const attempts = (Number(payload.attempts) || 0) + 1;
     if (!windowJob) {
       if (outcome.deliveryState === 'deferred') defer(now() + outcome.retryAfterMs);
@@ -808,7 +869,7 @@ export function createScheduler({
 
     const progress = { latencyMs: summary.latencyMs, items, cursor: summary.cursor };
     scheduleNext(adapterId, now());
-    const input = { module: moduleId, text: built.text, count: built.count, noticeId: noticeId || randomUUID(), recipient };
+    const input = { module: moduleId, text: built.text, count: built.count, noticeId: noticeId || randomUUID(), recipient, manual: reason === 'manual' };
     if (route?.since) {
       input.paperSince = route.since;
       input.paperIssuedAt = now();
