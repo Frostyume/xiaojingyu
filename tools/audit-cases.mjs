@@ -272,5 +272,6 @@ export const auditCases = [
   'round2-pending-intent.test.mjs',
   'round3-universal-control.test.mjs',
   'round4-cognition.test.mjs',
+  'v2-differentiation.test.mjs',
   'desktop-tauri-contract.test.mjs',
 ];

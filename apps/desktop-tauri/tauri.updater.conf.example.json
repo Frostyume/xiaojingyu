@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "active": true,
+      "dialog": true,
+      "pubkey": "REPLACE_WITH_TAURI_SIGNER_PUBLIC_KEY_BASE64",
+      "endpoints": [
+        "https://github.com/Frostyume/xiaojingyu/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

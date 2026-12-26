@@ -1,5 +1,7 @@
 // 控制台记忆管理路由（从 src/bridge.js 迁出）：长期记忆总览 / 个人记忆增删清。
 // 零行为变化：状态码、错误文本与响应字段与原 bridge.js 逐字一致；未命中时立即返回 false。
+import { buildWeeklyGrowthReport, renderWeeklyReportMarkdown } from '../runtime/kernel/growth-report.js';
+
 export function createMemoryRouteHandler(deps = {}) {
   const source = deps && typeof deps === 'object' ? deps : {};
   const getMemoryStore = typeof source.getMemoryStore === 'function' ? source.getMemoryStore : () => null;
@@ -9,6 +11,10 @@ export function createMemoryRouteHandler(deps = {}) {
   const runDream = typeof source.runDream === 'function' ? source.runDream : null;
   const decideDreamProposal = typeof source.decideDreamProposal === 'function' ? source.decideDreamProposal : null;
   const tickCuriosity = typeof source.tickCuriosity === 'function' ? source.tickCuriosity : null;
+  const getCfg = typeof source.getCfg === 'function' ? source.getCfg : () => ({});
+  const getRoot = typeof source.getRoot === 'function' ? source.getRoot : () => '';
+  const getGithubState = typeof source.getGithubState === 'function' ? source.getGithubState : () => null;
+  const getPaperState = typeof source.getPaperState === 'function' ? source.getPaperState : () => null;
   const PERSONAL_MEMORY_SOURCE = typeof source.personalMemorySource === 'string' && source.personalMemorySource
     ? source.personalMemorySource : 'personal';
 
@@ -16,11 +22,33 @@ export function createMemoryRouteHandler(deps = {}) {
     const method = req.method, pathname = url.pathname;
     const known =
       (method === 'GET' && (pathname === '/api/memory/facts' || pathname === '/api/memory/personal' ||
-        pathname === '/api/memory/curiosity' || pathname === '/api/memory/dream')) ||
+        pathname === '/api/memory/curiosity' || pathname === '/api/memory/dream' || pathname === '/api/memory/weekly-report')) ||
       (method === 'POST' && (pathname === '/api/memory/personal' || pathname === '/api/memory/personal/delete' ||
         pathname === '/api/memory/personal/clear' || pathname === '/api/memory/curiosity' || pathname === '/api/memory/dream'));
     if (!known) return false;
     const memoryStore = getMemoryStore();
+    if (method === 'GET' && pathname === '/api/memory/weekly-report') {
+      const loop = getCuriosityLoop();
+      const dreamLogs = getDreamStatus ? (() => { try { return getDreamStatus({ limit: 10 }); } catch { return null; } })() : null;
+      const curiosityState = loop ? (() => { try { return { items: loop.list({ limit: 50 }) }; } catch { return null; } })() : null;
+      const facts = (() => { try { return listPersonalFacts(200); } catch { return []; } })();
+      const report = buildWeeklyGrowthReport({
+        root: getRoot(),
+        cfg: getCfg(),
+        personalMemory: { facts },
+        dreamLogs,
+        curiosityState,
+        githubState: getGithubState(),
+        paperState: getPaperState(),
+      });
+      const format = String(url.searchParams.get('format') ?? 'json').toLowerCase();
+      if (format === 'markdown' || format === 'md') {
+        sendJson({ ok: true, format: 'markdown', markdown: renderWeeklyReportMarkdown(report), report });
+        return true;
+      }
+      sendJson(report);
+      return true;
+    }
     if (method === 'GET' && pathname === '/api/memory/curiosity') {
       const loop = getCuriosityLoop();
       if (!loop) {
@@ -158,6 +186,27 @@ export function createMemoryRouteHandler(deps = {}) {
       const fact = String(body.fact ?? '').trim();
       const topic = String(body.topic ?? '').trim().slice(0, 60);
       if (!fact) { sendJson({ ok: false, error: 'fact 不能为空' }, 400); return true; }
+      if (body.id !== undefined && body.id !== null && body.id !== '') {
+        const editId = Number(body.id);
+        if (!Number.isInteger(editId) || editId <= 0) {
+          sendJson({ ok: false, error: 'id 无效' }, 400);
+          return true;
+        }
+        if (typeof memoryStore.update !== 'function') {
+          sendJson({ ok: false, error: '当前记忆存储不支持原地更新' }, 501);
+          return true;
+        }
+        const updated = memoryStore.update(editId, {
+          ...(body.topic !== undefined ? { topic: topic || '手动记录' } : {}),
+          fact: fact.slice(0, 500),
+        });
+        if (!updated) {
+          sendJson({ ok: false, error: '未找到要修改的记忆条目' }, 404);
+          return true;
+        }
+        sendJson({ ok: true, updated, facts: listPersonalFacts(50) });
+        return true;
+      }
       memoryStore.remember({
         scope: 'global',
         ownerKey: null,

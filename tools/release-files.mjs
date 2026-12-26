@@ -204,6 +204,11 @@ const required = [
   'runtime/kernel/action-envelope.js',
   'runtime/kernel/skill-studio.js',
   'runtime/kernel/instance-lock.js',
+  'runtime/kernel/growth-report.js',
+  'runtime/kernel/radar-packs.js',
+  'channels/notify/webhook.js',
+  'runtime/kernel/self-heal.js',
+  'runtime/kernel/updater.js',
   'services/social/life/adapters/calendar-caldav/manifest.json',
   'services/social/life/adapters/calendar-caldav/index.js',
   'integrations/dsh/mode-console/lib/index.js', 'integrations/dsh/mode-console/package.json', 'integrations/dsh/mode-console/cordis.patch.yml',
@@ -250,6 +255,11 @@ const required = [
   'apps/desktop-tauri/src/main.rs',
   'apps/desktop-tauri/src/bridge.rs',
   'apps/desktop-tauri/README.md',
+  'apps/desktop-tauri/tauri.updater.conf.example.json',
+  '.github/workflows/release-package.yml',
+  'tools/gen-release-manifest.mjs',
+  'docs/guides/RADAR-PACKS.md',
+  'docs/guides/DISTRIBUTION-SIGNING.md',
 ];
 
 // Include local Node entries actually referenced by npm, excluding commands run in sibling projects.

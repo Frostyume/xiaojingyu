@@ -33,6 +33,27 @@ import {
   fetchImapUnread,
   testImapConnection,
 } from './imap-reader.js';
+import {
+  listRadarPacks,
+  previewRadarPack,
+  applyRadarPackToObject,
+} from '../runtime/kernel/radar-packs.js';
+import {
+  MOBILE_CHANNEL_DEFAULTS,
+  normalizeMobileChannelConfig,
+  validateMobileChannelConfig,
+  maskMobileChannelConfig,
+  createMobileChannelNotifier,
+} from '../channels/notify/webhook.js';
+import {
+  runSystemDiagnostics,
+  runSafeSelfHeal,
+} from '../runtime/kernel/self-heal.js';
+import {
+  DEFAULT_UPDATE_MANIFEST_URL,
+  checkForUpdates,
+} from '../runtime/kernel/updater.js';
+import { migrateConfigObject } from '../runtime/kernel/config-schema.js';
 
 const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
@@ -557,10 +578,45 @@ export function createServicesRouteHandler({
   getSearchStatus = () => null,
   imapTestImpl = testImapConnection,
   imapUnreadImpl = fetchImapUnread,
+  resyncFeatureSchedules = null,
+  isEmergencyStop = () => false,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   const managedSnowluma = { child: null, pid: null, startedAt: 0, lastError: null, lastExitCode: null, lastExitAt: 0 };
   let embedProxy = null;
   let embedProxyPending = null;
+  let lastUpdateCheck = null;
+
+  const mobileSecretFile = () => path.join(stateDir(), 'mobile-channel-secret.json');
+  function readMobileChannelConfig() {
+    const file = mobileSecretFile();
+    try {
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+        return normalizeMobileChannelConfig(parsed);
+      }
+    } catch { /* fall through */ }
+    return normalizeMobileChannelConfig(getCfg()?.mobileChannel || MOBILE_CHANNEL_DEFAULTS);
+  }
+  function saveMobileChannelConfig(nextCfg) {
+    const dir = stateDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const file = mobileSecretFile();
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(nextCfg, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return nextCfg;
+  }
+  const mobileNotifier = createMobileChannelNotifier({ getConfig: readMobileChannelConfig, fetchImpl });
+
+  function readCurrentPackageVersion() {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(getRoot(), 'package.json'), 'utf8'));
+      return String(pkg?.version || '0.0.0');
+    } catch {
+      return '0.0.0';
+    }
+  }
 
   function resolveEmbedConsolePort() {
     const raw = Number(typeof getConsolePort === 'function' ? getConsolePort() : 0);
@@ -1983,6 +2039,206 @@ export function createServicesRouteHandler({
         deleted,
         drafts: readMailLocalDrafts(stateDir()),
       });
+      return true;
+    }
+
+    // ── 阶段 3：场景雷达包（只读列表 + 默认干跑预览/实写落盘） ──
+    if (method === 'GET' && pathname === '/api/life/radar-packs') {
+      sendJson({ ok: true, packs: listRadarPacks(getCfg() || {}) });
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/life/radar-packs/apply') {
+      const body = await readBody(32 * 1024);
+      const packId = String(body?.packId ?? '').trim();
+      const dryRun = body?.dryRun !== false;
+      const cfg = getCfg() || {};
+      if (dryRun) {
+        const preview = previewRadarPack(packId, cfg);
+        sendJson(preview, preview.ok ? 200 : 400);
+        return true;
+      }
+      const cfgFile = path.join(getRoot(), 'config.json');
+      let disk;
+      try {
+        disk = fs.existsSync(cfgFile)
+          ? JSON.parse(fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''))
+          : {};
+      } catch (err) {
+        sendJson({ ok: false, error: `读取 config.json 失败：${err?.message || err}` }, 500);
+        return true;
+      }
+      const applied = applyRadarPackToObject(disk, packId);
+      if (!applied.ok) {
+        sendJson(applied, 400);
+        return true;
+      }
+      try {
+        if (typeof writeConfigFile === 'function') {
+          writeConfigFile(applied.config);
+        } else {
+          const tmp = `${cfgFile}.${process.pid}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify(applied.config, null, 2) + '\n', 'utf8');
+          fs.renameSync(tmp, cfgFile);
+        }
+        const mergedMem = applyRadarPackToObject(cfg, packId);
+        if (mergedMem.ok) Object.assign(cfg, mergedMem.config);
+        if (typeof resyncFeatureSchedules === 'function') {
+          try { resyncFeatureSchedules(applied.appliedKeys); } catch { /* ignore */ }
+        }
+      } catch (err) {
+        sendJson({ ok: false, error: `写入 config.json 失败：${err?.message || err}` }, 500);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        dryRun: false,
+        packId: applied.pack.id,
+        name: applied.pack.name,
+        appliedKeys: applied.appliedKeys,
+        packs: listRadarPacks(cfg),
+      });
+      return true;
+    }
+
+    // ── 阶段 3：零风控轻量手机推送通道（三重防误发硬锁） ──
+    if (method === 'GET' && pathname === '/api/services/mobile-channel/status') {
+      const mc = readMobileChannelConfig();
+      sendJson({
+        ok: true,
+        channel: maskMobileChannelConfig(mc),
+        locks: { enabled: mc.enabled, dryRun: mc.dryRun, outboundArmed: mc.outboundArmed },
+        stats: mobileNotifier.stats(),
+      });
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/services/mobile-channel/save') {
+      const body = await readBody(32 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson({ ok: false, error: '请求体必须是 JSON 对象' }, 400);
+        return true;
+      }
+      const prev = readMobileChannelConfig();
+      const nextPatch = {
+        ...prev,
+        ...(body.enabled !== undefined ? { enabled: body.enabled === true } : {}),
+        ...(body.dryRun !== undefined ? { dryRun: body.dryRun !== false } : {}),
+        ...(body.outboundArmed !== undefined ? { outboundArmed: body.outboundArmed === true } : {}),
+        ...(body.provider !== undefined ? { provider: body.provider } : {}),
+        ...(body.dailyLimit !== undefined ? { dailyLimit: body.dailyLimit } : {}),
+      };
+      for (const field of ['webhookUrl', 'feishuSecret', 'telegramBotToken', 'telegramChatId']) {
+        if (typeof body[field] === 'string' && body[field].trim()) nextPatch[field] = body[field].trim();
+      }
+      const merged = normalizeMobileChannelConfig(nextPatch);
+      if (body.clearSecrets === true) {
+        merged.webhookUrl = '';
+        merged.feishuSecret = '';
+        merged.telegramBotToken = '';
+        merged.telegramChatId = '';
+        merged.enabled = false;
+        merged.outboundArmed = false;
+        merged.dryRun = true;
+      } else if (merged.enabled || merged.webhookUrl || merged.telegramBotToken) {
+        const check = validateMobileChannelConfig(merged);
+        if (!check.ok) {
+          sendJson({ ok: false, code: check.code, error: check.message }, 400);
+          return true;
+        }
+      }
+      saveMobileChannelConfig(merged);
+      sendJson({
+        ok: true,
+        channel: maskMobileChannelConfig(merged),
+        locks: { enabled: merged.enabled, dryRun: merged.dryRun, outboundArmed: merged.outboundArmed },
+        note: '凭据已单独保存至 state/mobile-channel-secret.json（0600），响应永不回传明文。',
+      });
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/services/mobile-channel/test') {
+      const body = await readBody(16 * 1024).catch(() => ({}));
+      const text = typeof body?.text === 'string' && body.text.trim()
+        ? body.text.trim()
+        : '小鲸鱼轻量手机通道连通性测试（干跑预览）';
+      // test 默认严格 dryRun: true，绝不误发真实外部消息；急停时强阻断实发
+      const requestedDryRun = body?.dryRun === false ? false : true;
+      if (!requestedDryRun && typeof isEmergencyStop === 'function' && isEmergencyStop() === true) {
+        sendJson({ ok: false, sent: false, code: 'emergency-stop', error: '已开启紧急急停，已阻断手机通道实发' }, 409);
+        return true;
+      }
+      const result = await mobileNotifier.send(text, { dryRun: requestedDryRun });
+      sendJson(result, result.ok ? 200 : 400);
+      return true;
+    }
+
+    // ── 阶段 4：一键环境诊断与白名单安全自愈 ──
+    if (method === 'GET' && pathname === '/api/services/diagnose') {
+      const diag = runSystemDiagnostics({
+        root: getRoot(),
+        cfg: getCfg() || {},
+        status: {
+          storageReady: Boolean(isStorageReady()),
+          dshReady: Boolean(isDshReady()),
+          snowluma: snowlumaHealthSnapshot() || {},
+        },
+        port: resolveEmbedConsolePort(),
+        dbHealth: { ok: Boolean(isStorageReady()), wal: true },
+        mobileChannel: maskMobileChannelConfig(readMobileChannelConfig()),
+      });
+      sendJson(diag);
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/services/diagnose/heal') {
+      const body = await readBody(16 * 1024);
+      const action = String(body?.action ?? '').trim();
+      const res = await runSafeSelfHeal({
+        root: getRoot(),
+        action,
+        resyncSchedules: typeof resyncFeatureSchedules === 'function' ? () => resyncFeatureSchedules(['simulation.lifeButler']) : null,
+        migrateConfig: async () => {
+          const cfgFile = path.join(getRoot(), 'config.json');
+          if (!fs.existsSync(cfgFile)) return { ok: true, changed: false, message: '未找到 config.json，跳过迁移。' };
+          const raw = JSON.parse(fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
+          const migrated = migrateConfigObject(raw);
+          if (migrated.changed) {
+            const tmp = `${cfgFile}.${process.pid}.tmp`;
+            try {
+              fs.writeFileSync(tmp, JSON.stringify(migrated.config, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+              try { fs.chmodSync(tmp, 0o600); } catch { /* Windows best-effort */ }
+              fs.renameSync(tmp, cfgFile);
+            } catch (err) {
+              try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+              throw err;
+            }
+          }
+          return { ok: true, changed: migrated.changed, notes: migrated.notes, message: migrated.changed ? `已平滑补齐 ${migrated.notes.length} 项配置结构。` : '配置结构已为最新，无需迁移。' };
+        },
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    // ── 阶段 4：自动更新检查（Tauri 2 latest.json 兼容） ──
+    if (method === 'GET' && pathname === '/api/services/updater/status') {
+      sendJson({
+        ok: true,
+        currentVersion: readCurrentPackageVersion(),
+        manifestUrl: DEFAULT_UPDATE_MANIFEST_URL,
+        lastCheck: lastUpdateCheck,
+      });
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/services/updater/check') {
+      const body = await readBody(16 * 1024).catch(() => ({}));
+      const result = await checkForUpdates({
+        currentVersion: readCurrentPackageVersion(),
+        manifestUrl: typeof body?.manifestUrl === 'string' && body.manifestUrl.trim()
+          ? body.manifestUrl.trim()
+          : DEFAULT_UPDATE_MANIFEST_URL,
+        fetchImpl,
+        timeoutMs: 8000,
+      });
+      lastUpdateCheck = result;
+      sendJson(result);
       return true;
     }
 

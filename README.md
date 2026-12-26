@@ -6,7 +6,7 @@
 
 <p align="center">
 
-住在本机桌面与 QQ 里的个人 AI 伙伴 · **v2.0.0**
+本地优先的桌面与 IM 个人 AI 助手 · **v2.0.0**
 
 </p>
 
@@ -28,18 +28,38 @@
 
 ---
 
-## 介绍
+## 简介
 
-小鲸鱼是一个跑在你自己电脑上的个人 AI 伙伴。它不太像那种只有打开网页才能用一下的聊天框，也不只是挂在群里的 QQ 机器人。
+**小鲸鱼（XiaoJingYu）** 是一款本地优先（Local-First）的个人 AI 助手，提供 Windows 原生桌面端与 QQ/IM 双端交互。
 
-平时它安静待在桌面和系统托盘里，按 `Alt+Space` 就能叫出来；出门不方便开电脑，在 QQ 私聊里也能直接找到它。它会帮你盯邮箱、飞书日程、GitHub 仓库和论文，晚上空闲时自己整理一遍记忆写成日志，碰到含糊的事会主动问你确认。所有数据都留在你本机的 SQLite 里，不传云端，也没有月租。
+它面向持续性的日常与科研协作场景：通过本地监听追踪邮箱、日历、GitHub 仓库与学术论文，仅在内容变化时推送精简摘要；常用功能开关、参数调整与状态查询由本地规则直接执行，不消耗大模型 Token；系统会在空闲时段自动归类与提炼对话记录，沉淀为长期记忆，并对未决事项持续跟进。
 
-- **桌面和 QQ，在哪都能使唤**：有独立的 Windows 原生桌面端，也支持装成 DSH 插件或在手机浏览器里看简化页，自带深海星图和淡蓝简约两套外观。不管你在桌面还是 QQ 私聊，发一句话就能开关功能、改参数、查日程或定提醒，这类日常控制走本地规则，不额外花模型额度。
-- **帮你看邮箱、日程、仓库和论文**：只读接入 QQ 邮箱（自动过滤验证码，不翻历史旧账）、飞书日程（临近提醒和变更通知，不会往回写）、GitHub 仓库动态（可直接复用本机 `gh` 登录）和每日论文中文速递。有新变化才提醒，没动静就安静待着。
-- **真的会记事，也会自己整理记忆**：平时聊过的事情会长期存下来，夜里没消息的时候把零碎记录归类、提炼并写成梦境日志；如果打算清理旧记忆，必须等你点确认才会动。遇到邮件异常或没说清的待办它会主动问你，当时没空回，之后还会记起来再问。
-- **省着点花 Token**：能靠本地规则和增量游标做完的事，就不调用大模型。后台没新事件时会自动跳过多余的自我反思，界面里能直接看到省下了多少额度，以及按时段折算的花费。
-- **数据全在本地，外部动作你说了算**：记忆、委托、账单和密钥只存在你电脑上，支持打包成 `.whale` 加密归档随时带走。发邮件、写日历、删记忆这些外部写操作出厂默认关闭，打开之后也必须弹确认卡或私聊回 `/确认` 才会执行。
-- **也能在 QQ 里自然聊天**：通过 SnowLuma 连上 QQ 后，可以聊日常、发像素或二次元贴纸，也能按需发语音。群聊和私人上下文严格分开，不会把你的私事说漏到群里。
+全部记忆、配置与凭据均存储在本地 SQLite 与加密 `.whale` 归档中，无需云端中转。外部信息源默认只读并自动过滤验证码等敏感内容，任何外发或删除类写操作均需人工确认后执行。
+
+<p align="center">
+  <img src="assets/demo-walkthrough.gif" alt="小鲸鱼实操演示（20 秒脱敏录屏）" width="100%">
+</p>
+
+## 核心能力
+
+- **首次引导与免 QQ 速递**：首次启动提供 3 步配置引导，可在不接入 QQ 的情况下于 30 秒内完成桌面工作台体验与首个雷达源试检；支持按场景启用**科研 / 开发者 / 日常**雷达包（只读映射到合法配置开关，不触碰高风险写操作）。
+- **只读信息监听与变更摘要**：本地增量监听 QQ 邮箱 IMAP（`PEEK` 只读不标已读、过滤 OTP/验证码、14 天摘要缓存）、飞书只读 CalDAV 日程、GitHub 仓库（可复用本机 `gh` 登录与自动发现主力仓库）及 arXiv / OpenAlex 学术论文中文速递。仅在出现新变化时推送，首次同步仅建立基线。
+- **双端 0-Token 规则控制**：桌面端工作台与 QQ 主人私聊共享同一套确定性控制平面，支持自然语言开关功能、维护 8 个配置列表（如 `paper.keywords`、`github.repos`）、即时触发检查并回传富内容回执。
+- **长期记忆整理与认知周报**：空闲时段执行碎片归类、规律蒸馏与提案制安全清理，并生成**认知成长周报**与轻量 SVG **记忆簇图谱**（只读汇总近 7 天本地数据，删除提案需人工确认）。对邮件异常与模糊待办维持持续追问。
+- **轻量手机推送与安全边界**：除可选 QQ（SnowLuma）双端外，支持飞书自定义机器人 Webhook 与 Telegram Bot 单向提醒，内置三重硬锁（`enabled: false`、`dryRun: true`、`outboundArmed: false`）、HTTPS 官方域名白名单、`redirect: 'error'` 与敏感内容拦截。
+- **一键诊断与白名单自愈**：提供 6 项只读运行健康检测（端口、SQLite、模型连通性等）与严格白名单安全修复动作（补齐目录、清理超 24h 临时文件、配置平滑补齐、重排调度、刷新摘要缓存），不删除数据库或凭据，不终止外部进程。
+- **双外观模式与原生桌面壳**：极薄 Tauri 2.0 桌面壳支持系统托盘、`Alt+Space` 全局呼出及零 IPC 权限隔离的 SnowLuma 子窗口；界面提供「标准模式（深海星图）」与「简约模式（淡蓝清爽）」实时切换。
+
+## 实测省流账单口径（脱敏样本）
+
+本地调控器记录了实际运行中由确定性规则拦截或静默同步的次数，并与允许调用大模型的次数严格分开统计（下表取自本机脱敏聚合快照，仅作机制说明，**估算节省量不等同于厂商真实计费账单**）：
+
+| 统计维度 | 样本计数 | 统计口径说明 |
+| --- | :---: | --- |
+| 确定性控制指令（`deterministicCommands`） | 12 | 功能开关、状态查询、列表增删与手动触发等走本地规则直接完成，**未调用大模型** |
+| 静默同步 / 确定性整理（`zeroTokenSyncs`） | 132 | 含 130 次邮箱静默轮询（无新非敏感邮件）与 2 次确定性记忆整理，**未调用大模型** |
+| 放行大模型调用（`llmCallsAllowed`） | 5 | 仅针对需要语义理解的反思/摘要任务放行，对应真实服务商 API `usage` 计费 |
+| 估算节省 Token（`estimatedTokensSaved`） | ~92,000 | 基于本地规则与缓存命中的保守估算值，与厂商实际账单 `usage` 独立统计 |
 
 ## 界面预览
 
@@ -49,11 +69,19 @@
 | **标准模式 · 梦境记忆日志** | **简约模式 · 应用中心** |
 | <img src="assets/screenshots/v2-dream-standard.png" alt="标准模式 · 梦境记忆日志" width="100%"> | <img src="assets/screenshots/v2-apps-minimal.png" alt="简约模式 · 应用中心" width="100%"> |
 
-## 安装与运行
+## 安装与校验
 
-### 直接下载 Windows 安装包
+### 下载 Windows 安装包
 
-前往 [最新 Release](https://github.com/Frostyume/xiaojingyu/releases/latest) 下载 `XiaoJingYu_2.0.0_x64-setup.exe`，安装后即可打开桌面端。国内如果下载较慢，也可以从 [Gitee 镜像](https://gitee.com/frostyume/xiaojingyu) 克隆源码。
+前往 [最新 Release](https://github.com/Frostyume/xiaojingyu/releases/latest) 下载 `XiaoJingYu_2.0.0_x64-setup.exe`（国内可克隆 [Gitee 镜像](https://gitee.com/frostyume/xiaojingyu)）。
+
+仓库提供 `tools/gen-release-manifest.mjs` 与手动触发的 `.github/workflows/release-package.yml`，可产出 Tauri 2 兼容的 `latest.json` 与 `SHA256SUMS.txt` 校验文件：
+
+```powershell
+Get-FileHash .\XiaoJingYu_2.0.0_x64-setup.exe -Algorithm SHA256
+```
+
+> **Windows SmartScreen 说明**：未配置商业 Authenticode 代码签名证书或未上架 Microsoft Store 前，Windows 首次运行独立 `.exe` 安装包可能弹出 SmartScreen 未知发布者提示；Tauri 更新签名仅校验更新包来源，不能替代系统级 Authenticode 签名。详见 [docs/guides/DISTRIBUTION-SIGNING.md](docs/guides/DISTRIBUTION-SIGNING.md)。
 
 ### 从源码运行（仅桌面端，无需 QQ）
 
@@ -64,38 +92,38 @@ npm ci
 npm run standalone
 ```
 
-启动后打开 `http://127.0.0.1:3100/app`，输入 `state/console-token` 里的令牌就能进工作台。想先在临时目录里试一下、不想动任何现有配置，可以跑：
+启动后访问 `http://127.0.0.1:3100/app`，使用 `state/console-token` 中的令牌登录工作台。如需在隔离临时目录试用而不影响既有配置：
 
 ```powershell
-node .\tools\whale-trial.mjs "<你的 DSH 运行时目录>"
+node .\tools\whale-trial.mjs "<DSH 运行时目录>"
 ```
 
-### 接入 QQ 双端
+### 接入 QQ 双端（可选）
 
-1. 复制 `config.example.json` 为 `config.json`，填好你的 QQ 号和模型信息（`allow.groups` 默认留空）。
-2. 在桌面端侧栏点「QQ 网关」，直接用内嵌窗口登录 SnowLuma，开启 OneBot WS（`3001`）和 HTTP（`3000`）。
-3. 跑 `npm run doctor` 确认没报错，再用 `bin\boot.cmd` 启动常驻进程；如果也用 DeepSeek Harness 桌面端，可以再跑一次 `node tools/install-dsh.mjs`。
+1. 复制 `config.example.json` 为 `config.json`，填写主人 QQ 号与模型配置（`allow.groups` 默认留空）。
+2. 在桌面端侧栏打开「QQ 网关」（独立零 IPC 权限子窗口），登录 SnowLuma 并启用 OneBot WS（`3001`）与 HTTP（`3000`）。
+3. 执行 `npm run doctor` 自检，通过后运行 `bin\boot.cmd` 启动常驻进程；若同时使用 DeepSeek Harness 桌面端，可执行 `node tools/install-dsh.mjs`。
 
 <details>
-<summary>让代码助手帮你部署</summary>
+<summary>使用本地代码助手辅助部署</summary>
 
-把下面这段话发给你的本地代码助手（如 DSH、Qoder 等）：
-
-> 帮我在 Windows 上部署 <https://github.com/Frostyume/xiaojingyu>（国内可用 <https://gitee.com/frostyume/xiaojingyu>）。先完整看一遍 `docs/guides/AGENT_DEPLOY.md` 并照着做，完成依赖安装、`config.json` 模板、`install-dsh`（含 `whale-workspace`）和 `npm run doctor`。除了 SnowLuma 扫码登录以及由我填 QQ 号、白名单和模型名之外，其余你自己做；不要打印或上传 `config.json` 与 `state/` 里的令牌、Cookie 或真实号码。
+> 请在 Windows 上部署 <https://github.com/Frostyume/xiaojingyu>（国内可用 <https://gitee.com/frostyume/xiaojingyu>）。先阅读 `docs/guides/AGENT_DEPLOY.md` 并按步骤完成依赖安装、`config.json` 模板、`install-dsh`（含 `whale-workspace`）和 `npm run doctor`。SnowLuma 登录、QQ 号、白名单与模型名称由我本人填写；请勿打印或上传 `config.json` 与 `state/` 中的令牌、Cookie 或真实号码。
 
 </details>
 
 ## 文档与手册
 
-想看所有功能和工具的完整说明，直接打开 **[在线交互功能手册](https://frostyume.github.io/xiaojingyu/)**（含 58 项功能、84 个 MCP 工具和 `/` 即时搜索，支持中英切换和深浅色）。
+完整功能与工具检索请访问 **[在线交互功能手册](https://frostyume.github.io/xiaojingyu/)**（支持 `/` 即时搜索、中英切换与深浅主题）。
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | 桌面工作台、任务委托与本地加密副本 |
+| [docs/guides/RADAR-PACKS.md](docs/guides/RADAR-PACKS.md) | 科研 / 开发者 / 日常场景雷达包与轻量手机推送（飞书 Webhook / Telegram） |
+| [docs/guides/DISTRIBUTION-SIGNING.md](docs/guides/DISTRIBUTION-SIGNING.md) | `latest.json`、`SHA256SUMS.txt`、更新签名与 SmartScreen 说明 |
+| [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | 桌面工作台、任务委托与 `.whale` 加密归档 |
 | [docs/guides/MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) · [TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | 手动部署步骤与常见报错排查 |
 | [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) · [INNER_LIFE.md](docs/guides/INNER_LIFE.md) | 工具清单、内心生活与梦境记忆机制 |
 | [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md) · [PRIVACY.md](docs/guides/PRIVACY.md) | 安全边界、权限隔离与隐私扫描说明 |
-| [docs/README.md](docs/README.md) · [FOLDER_MAP.md](docs/FOLDER_MAP.md) | 全部文档索引与目录说明 |
+| [docs/README.md](docs/README.md) · [FOLDER_MAP.md](docs/FOLDER_MAP.md) | 文档总索引与目录结构 |
 
 <details>
 <summary>展开查看运行架构图</summary>
@@ -105,17 +133,9 @@ node .\tools\whale-trial.mjs "<你的 DSH 运行时目录>"
 </p>
 </details>
 
-## 一些设计想法
+## 运行要求与开源协议
 
-> 我更希望私人数据确实归自己管，而不是散在各个云端 SaaS 里。所以从第一天起就把状态、记忆、账单和密钥都放在本机，不设账号体系，也不收月租。
-
-> 它应该同时能干活，也能说两句话。平时帮你筛邮件、盯论文、记日程，不需要存在感的时候安静待着；你想聊点没用的或者发张贴纸，它也接得住。
-
-> 边界比口号重要。写日历、发邮件、删旧记忆这些事默认都关着；群聊会话也没有本地命令和文件权限。能确定性做完的事就写规则，不为了显得聪明去空烧 Token。
-
-## 说明与开源协议
-
-- 当前主要面向 **Windows 10 / 11** 单机运行；纯文字、控制和轻量本机朗读不需要独显，如果想跑本地高质量语音合成，建议准备 6GB 以上显存的 NVIDIA 显卡。
-- 本项目基于 MIT 协议的 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)（`v0.2.0-r4`）演进而来，感谢上游作者以及 [SnowLuma](https://github.com/SnowLuma/SnowLuma)、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，详见 [UPSTREAM.md](UPSTREAM.md) 与 [NOTICE](NOTICE)。
-- SnowLuma 是独立第三方项目，与腾讯及 QQ 无隶属关系，使用时请遵守相关协议。
-- 代码以 **MIT License** 开源。
+- 面向单机 **Windows 10 / 11**。纯文字、规则控制与轻量本机朗读无需独显；如需本地神经语音合成，建议配备 6 GB 以上显存的 NVIDIA 显卡。
+- 基于 MIT 协议的 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)（`v0.2.0-r4`）演进，致谢上游作者以及 [SnowLuma](https://github.com/SnowLuma/SnowLuma) 与 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，详见 [UPSTREAM.md](UPSTREAM.md) 与 [NOTICE](NOTICE)。
+- SnowLuma 为独立第三方项目，与腾讯及 QQ 无隶属关系，使用前请遵守相关协议。
+- 源代码采用 **MIT License** 开源。

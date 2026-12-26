@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import dns from 'node:dns';
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const UNC_OR_POSIX_NET_RE = /^(?:\\\\|\/\/)/;
@@ -193,16 +194,22 @@ function isPrivateCalendarHost(hostname) {
   }
   const family = net.isIP(host);
   if (family === 4) {
-    const [a, b] = host.split('.').map(Number);
+    const [a, b, c] = host.split('.').map(Number);
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
+    if (a === 169 && b === 254) return true; // link-local
     if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
     if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
+    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+    if (a >= 224) return true; // multicast & reserved & broadcast
     return false;
   }
   if (family === 6) {
     if (host === '::' || host === '::1') return true;
-    if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+    if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('ff')) return true;
     const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
     if (dotted) return isPrivateCalendarHost(dotted[1]);
     const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
@@ -314,5 +321,399 @@ export function buildOnboardingSummary({ cfg = {}, status = {}, activePreset = '
       { id: 'calendar', label: '日历写入（CalDAV）', level: calOn ? 'ok' : 'info', detail: calOn ? '已启用（仍需预览确认卡片）' : '默认关闭 · 需显式开启并确认卡片' },
       { id: 'mail', label: '邮件审批发件', level: mailOn ? 'ok' : 'info', detail: mailOn ? `已启用（白名单 ${mailAllowCount} 项）` : '默认关闭 · 需配置收件白名单后启用' },
     ],
+  };
+}
+
+// ── 阶段 1 增强：首次启动 3 步引导 + 本地模型自动探测 + 免 QQ 30 秒真实价值 ──
+const ONBOARDING_STATE_NAME = 'onboarding-state.json';
+const CURATED_INTEREST_TERMS = [
+  'LLM', 'Agent', 'Agentic Workflow', 'RAG', 'RLHF', 'VLM', 'Diffusion',
+  'Chiplet', 'AI for EDA', 'EDA', 'RTL Generation', 'Macro Placement', 'FPGA',
+  'ASIC', 'RISC-V', 'Compiler', 'CUDA', 'Inference', 'Quantization', 'System',
+  'Database', 'Distributed Systems', 'Robotics', 'Computer Vision', 'NLP',
+  'Security', 'Privacy', 'Bioinformatics', 'Transformer', 'Multimodal',
+];
+const DEFAULT_PREVIEW_PAPERS = Object.freeze([
+  {
+    title: 'Sample Preview: Efficient Local Agent Workflows for Personal Assistants',
+    topic: 'Agent',
+    summary: '离线预览示例：展示如何用确定性规则与本地记忆层降低日常助手 Token 消耗。',
+    tldr: '离线预览示例：展示如何用确定性规则与本地记忆层降低日常助手 Token 消耗。',
+    url: 'https://arxiv.org/abs/2501.00001',
+    preview: true,
+  },
+  {
+    title: 'Sample Preview: Structured Memory Consolidation with User Approval Gates',
+    topic: 'LLM',
+    summary: '离线预览示例：展示四阶段记忆整理与人工确认闸门如何防止误删长期偏好。',
+    tldr: '离线预览示例：展示四阶段记忆整理与人工确认闸门如何防止误删长期偏好。',
+    url: 'https://arxiv.org/abs/2501.00002',
+    preview: true,
+  },
+]);
+const DEFAULT_PREVIEW_REPOS = Object.freeze([
+  { name: 'owner/sample-agent-kit', stars: 1200, description: '离线预览示例仓库（连网或填写 GitHub 用户名后将替换为真实公开动态）。', url: 'https://github.com/owner/sample-agent-kit', preview: true },
+]);
+
+export function readOnboardingState(stateDir) {
+  const fallback = { completed: false, dismissed: false, previewMode: false, updatedAt: 0 };
+  if (!stateDir) return fallback;
+  try {
+    const file = path.join(stateDir, ONBOARDING_STATE_NAME);
+    if (!fs.existsSync(file)) return fallback;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+    return {
+      completed: raw.completed === true,
+      dismissed: raw.dismissed === true,
+      previewMode: raw.previewMode === true,
+      updatedAt: Number(raw.updatedAt) || 0,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeOnboardingState(stateDir, patch = {}) {
+  if (!stateDir) throw new Error('stateDir 不能为空');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const prev = readOnboardingState(stateDir);
+  const next = {
+    completed: patch.completed !== undefined ? patch.completed === true : prev.completed,
+    dismissed: patch.dismissed !== undefined ? patch.dismissed === true : prev.dismissed,
+    previewMode: patch.previewMode !== undefined ? patch.previewMode === true : prev.previewMode,
+    updatedAt: Date.now(),
+  };
+  const file = path.join(stateDir, ONBOARDING_STATE_NAME);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return next;
+}
+
+export function isAlreadyConfigured({ cfg = {}, status = {}, detected = null } = {}) {
+  if (Boolean(status?.dshReady)) return true;
+  if (Boolean(status?.snowluma?.connected)) return true;
+  if (Boolean(cfg?.dsh?.baseUrl || cfg?.dsh?.apiKey || cfg?.dsh?.authToken || cfg?.dsh?.model)) return true;
+  if (Boolean(cfg?.ownerQQ || cfg?.owner?.qq)) return true;
+  if (cfg?.pkm?.enabled === true) return true;
+  if (Array.isArray(cfg?.providers) && cfg.providers.some((p) => p && (p.baseUrl || p.apiKeyEnv))) return true;
+  if (Boolean(detected?.hasReadyLlm)) return true;
+  const life = cfg?.simulation?.lifeButler || {};
+  const modules = life?.modules || {};
+  if (Object.values(modules).some((m) => m && m.enabled === true)) return true;
+  if (Boolean(life?.adapters?.['calendar-ics']?.url)) return true;
+  if (Array.isArray(modules.github?.repos) && modules.github.repos.length > 0) return true;
+  if (cfg?.calendarWrite?.enabled === true || cfg?.mailSend?.enabled === true) return true;
+  return false;
+}
+
+async function assertPublicDns(hostname) {
+  const clean = String(hostname || '').replace(/^\[|\]$/g, '');
+  if (!clean) throw new Error('dns-empty');
+  if (net.isIP(clean)) {
+    if (isPrivateCalendarHost(clean)) throw new Error('dns-private-ip');
+    return;
+  }
+  const records = await dns.promises.lookup(clean, { all: true, verbatim: true });
+  if (!Array.isArray(records) || records.length === 0) throw new Error('dns-empty');
+  for (const r of records) {
+    if (isPrivateCalendarHost(r?.address)) throw new Error('dns-private-ip');
+  }
+}
+
+async function readResponseTextCapped(res, maxBytes) {
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        total += buf.length;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw new Error('response-too-large');
+        }
+        chunks.push(buf);
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('response-too-large');
+  return text;
+}
+
+export function sanitizePublicHttpsUrl(raw) {
+  let parsed;
+  try { parsed = new URL(String(raw || '').trim()); } catch {
+    return { ok: false, code: 'url-invalid', error: '请填写合法的 https:// 公网主页地址' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, code: 'url-scheme-blocked', error: '仅允许 https:// 公网地址' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, code: 'url-credentials-blocked', error: '地址不能包含用户名或密码' };
+  }
+  if (isPrivateCalendarHost(parsed.hostname)) {
+    return { ok: false, code: 'url-private-host', error: '禁止访问本机回环、内网或链路本地地址' };
+  }
+  return { ok: true, url: parsed.toString(), host: parsed.hostname.toLowerCase() };
+}
+
+export function extractInterestsFromHtml(html, maxKeywords = 12) {
+  const source = String(html || '');
+  if (!source) return [];
+  const metaMatches = [...source.matchAll(/<meta[^>]+name=["']keywords["'][^>]+content=["']([^"']{1,400})["']/gi)];
+  const stripped = source
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&[a-z#0-9]+;/gi, ' ')
+    .replace(/\s+/g, ' ');
+  const found = [];
+  const seen = new Set();
+  const push = (term) => {
+    const clean = String(term || '').trim().slice(0, 40);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push(clean);
+  };
+  for (const m of metaMatches) {
+    for (const part of String(m[1]).split(/[,;，；]/)) push(part);
+  }
+  const lower = stripped.toLowerCase();
+  for (const term of CURATED_INTEREST_TERMS) {
+    const needle = term.toLowerCase();
+    if (lower.includes(needle)) push(term);
+  }
+  return found.slice(0, Math.max(1, Math.min(20, Number(maxKeywords) || 12)));
+}
+
+export async function detectLocalModels({
+  cfg = {},
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 1500,
+  ollamaBaseUrl = 'http://127.0.0.1:11434',
+} = {}) {
+  const safeOllama = (() => {
+    try {
+      const u = new URL(String(ollamaBaseUrl || 'http://127.0.0.1:11434'));
+      const h = u.hostname.toLowerCase();
+      if (u.protocol !== 'http:' || (h !== '127.0.0.1' && h !== 'localhost' && h !== '[::1]' && h !== '::1')) {
+        return 'http://127.0.0.1:11434';
+      }
+      return u.origin;
+    } catch {
+      return 'http://127.0.0.1:11434';
+    }
+  })();
+
+  const ollama = { reachable: false, baseUrl: safeOllama, models: [] };
+  if (typeof fetchImpl === 'function') {
+    try {
+      const res = await fetchImpl(`${safeOllama}/api/tags`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(Math.max(300, Math.min(5000, Number(timeoutMs) || 1500))),
+      });
+      if (res.ok) {
+        const data = JSON.parse(await res.text());
+        const list = Array.isArray(data?.models) ? data.models : [];
+        ollama.reachable = true;
+        ollama.models = list
+          .map((m) => String(m?.name || m?.model || '').trim())
+          .filter(Boolean)
+          .slice(0, 32);
+      }
+    } catch { /* Ollama 未运行属于正常状态 */ }
+  }
+
+  // 全部脱敏：绝不回传 apiKey / token / header 值
+  const providers = [];
+  if (cfg?.dsh?.provider || cfg?.dsh?.model) {
+    providers.push({
+      id: String(cfg.dsh.provider || 'dsh'),
+      kind: 'dsh',
+      model: String(cfg.dsh.model || ''),
+      local: false,
+      configured: Boolean(cfg.dsh.baseUrl || cfg.dsh.authToken || cfg.dsh.model),
+    });
+  }
+  for (const p of Array.isArray(cfg?.providers) ? cfg.providers : []) {
+    if (!p || typeof p !== 'object') continue;
+    let host = '';
+    try { if (p.baseUrl) host = new URL(String(p.baseUrl)).hostname; } catch { host = ''; }
+    providers.push({
+      id: String(p.id || 'provider'),
+      kind: String(p.kind || 'openai-compat'),
+      host,
+      local: p.kind === 'ollama' || p.local === true || host === '127.0.0.1' || host === 'localhost',
+      modelsCount: Array.isArray(p.models) ? p.models.length : 0,
+      configured: Boolean(p.baseUrl || p.apiKeyEnv),
+    });
+  }
+
+  const hasReadyLlm = (ollama.reachable && ollama.models.length > 0) || providers.some((p) => p.configured);
+  return {
+    ok: true,
+    ollama,
+    providers,
+    hasReadyLlm,
+    previewModeAvailable: true,
+  };
+}
+
+export async function buildQuickValuePreview({
+  homepageUrl = '',
+  interests = [],
+  githubOwner = '',
+  mode = 'preview',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const effectiveMode = mode === 'live' ? 'live' : 'preview';
+  const merged = [];
+  const seen = new Set();
+  const addInterest = (x) => {
+    const clean = String(x || '').trim().slice(0, 60);
+    if (!clean) return;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    merged.push(clean);
+  };
+  const extractedKeywords = [];
+  let homepageStatus = 'skipped';
+
+  if (homepageUrl && String(homepageUrl).trim()) {
+    const urlCheck = sanitizePublicHttpsUrl(homepageUrl);
+    if (!urlCheck.ok) {
+      return { ok: false, code: urlCheck.code, error: urlCheck.error };
+    }
+    if (effectiveMode === 'live' && typeof fetchImpl === 'function') {
+      try {
+        if (fetchImpl === globalThis.fetch) await assertPublicDns(urlCheck.host);
+        const res = await fetchImpl(urlCheck.url, {
+          method: 'GET',
+          headers: { accept: 'text/html,text/plain' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) {
+          const html = await readResponseTextCapped(res, 256 * 1024);
+          for (const kw of extractInterestsFromHtml(html, 10)) {
+            extractedKeywords.push(kw);
+            addInterest(kw);
+          }
+          homepageStatus = 'extracted';
+        } else {
+          homepageStatus = `http-${res.status}`;
+        }
+      } catch (err) {
+        homepageStatus = err?.message === 'dns-private-ip' ? 'blocked-dns' : (err?.message === 'response-too-large' ? 'too-large' : 'unreachable');
+      }
+    } else {
+      homepageStatus = 'preview-skipped';
+    }
+  }
+
+  for (const item of Array.isArray(interests) ? interests : []) addInterest(item);
+  const finalKeywords = merged.slice(0, 20);
+  const queryTopics = finalKeywords.length ? finalKeywords : ['LLM', 'Agent'];
+
+  let papers = [];
+  let paperSource = 'preview';
+  if (effectiveMode === 'live' && typeof fetchImpl === 'function') {
+    try {
+      const q = queryTopics.slice(0, 3).map((t) => `all:"${encodeURIComponent(t)}"`).join('+OR+');
+      const arxivUrl = `https://export.arxiv.org/api/query?search_query=${q}&sortBy=submittedDate&sortOrder=descending&max_results=3`;
+      const res = await fetchImpl(arxivUrl, {
+        method: 'GET',
+        headers: { accept: 'application/atom+xml,text/xml' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const xml = await readResponseTextCapped(res, 512 * 1024);
+        const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)].slice(0, 3);
+        papers = entries.map((e) => {
+          const title = (/<title>([\s\S]*?)<\/title>/i.exec(e[1])?.[1] || '').replace(/\s+/g, ' ').trim();
+          const summaryRaw = (/<summary>([\s\S]*?)<\/summary>/i.exec(e[1])?.[1] || '').replace(/\s+/g, ' ').trim();
+          const summary = summaryRaw.slice(0, 140);
+          const id = (/<id>([\s\S]*?)<\/id>/i.exec(e[1])?.[1] || '').trim();
+          return title ? {
+            title: title.slice(0, 140),
+            topic: queryTopics[0],
+            summary,
+            tldr: summary,
+            url: id.startsWith('http://arxiv.org/') ? id.replace('http://', 'https://') : id,
+            preview: false,
+          } : null;
+        }).filter(Boolean);
+        if (papers.length) paperSource = 'arxiv-live';
+      }
+    } catch { /* fallback below */ }
+  }
+  if (!papers.length) {
+    papers = DEFAULT_PREVIEW_PAPERS.map((p, idx) => ({
+      ...p,
+      topic: queryTopics[idx % queryTopics.length] || p.topic,
+    }));
+  }
+
+  let repos = [];
+  let repoSource = 'preview';
+  const cleanOwner = String(githubOwner || '').trim();
+  if (cleanOwner && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(cleanOwner)) {
+    return { ok: false, code: 'github-owner-invalid', error: 'GitHub 用户名格式无效' };
+  }
+  if (effectiveMode === 'live' && cleanOwner && typeof fetchImpl === 'function') {
+    try {
+      const ghUrl = `https://api.github.com/users/${encodeURIComponent(cleanOwner)}/repos?sort=pushed&per_page=3`;
+      const res = await fetchImpl(ghUrl, {
+        method: 'GET',
+        headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const list = JSON.parse(await readResponseTextCapped(res, 256 * 1024));
+        if (Array.isArray(list)) {
+          repos = list.slice(0, 3).map((r) => ({
+            name: String(r?.full_name || ''),
+            stars: Number(r?.stargazers_count) || 0,
+            description: String(r?.description || '').slice(0, 120),
+            url: String(r?.html_url || ''),
+            preview: false,
+          })).filter((r) => r.name);
+          if (repos.length) repoSource = 'github-live';
+        }
+      }
+    } catch { /* fallback below */ }
+  }
+  if (!repos.length) repos = [...DEFAULT_PREVIEW_REPOS];
+
+  return {
+    ok: true,
+    mode: effectiveMode,
+    homepageStatus,
+    extractedKeywords,
+    keywords: finalKeywords,
+    paperSource,
+    papers,
+    repoSource,
+    repos,
+    note: paperSource === 'preview'
+      ? '已生成免 QQ 离线速递预览（可随时填入主页/兴趣并切换 live 模式实时抓取）。'
+      : '已免 QQ 实时抓取最新研究速递。',
   };
 }

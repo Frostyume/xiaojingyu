@@ -12,6 +12,13 @@
 
 ### 新增与重磅升级
 
+- **4 阶段产品差异化与分发打磨（并入 `v2.0.0`）**：
+  - **首次启动引导与场景雷达包**：提供 3 步首次启动引导与免 QQ 30 秒速递；新增科研 / 开发者 / 日常雷达包（`runtime/kernel/radar-packs.js`），仅映射到合法配置开关，不触碰高风险写操作。
+  - **认知成长周报与记忆簇图谱**：`runtime/kernel/growth-report.js` 只读汇总近 7 天仓库、论文、追问与记忆关联，输出轻量 SVG 记忆簇图谱。
+  - **轻量手机推送通道**：`channels/notify/webhook.js` 支持飞书自定义机器人 Webhook 与 Telegram Bot API 单向提醒，内置三重硬锁（`enabled: false` / `dryRun: true` / `outboundArmed: false`）、HTTPS 域名白名单、`redirect: 'error'` 与敏感信息外发拦截。
+  - **一键环境诊断与白名单自愈**：`runtime/kernel/self-heal.js` 提供 6 项只读健康检测与 5 项白名单安全修复动作，不删数据库或凭据、不终止外部进程。
+  - **更新清单与分发脚手架**：新增 `tools/gen-release-manifest.mjs`、`runtime/kernel/updater.js`、`.github/workflows/release-package.yml`（全量走 `env:` 防脚本注入）与 `apps/desktop-tauri/tauri.updater.conf.example.json`，生成 Tauri 2 兼容 `latest.json` 与 `SHA256SUMS.txt`；文档与 `README*.md` 补充 `assets/demo-walkthrough.gif`、脱敏省流账单口径说明与 Windows SmartScreen 签名说明。
+  - **外观与命名统一**：移除旧前缀统一为 **`小鲸鱼 · XiaoJingYu`**，简约模式切换为淡蓝色系（`#f2f7fd` / `#e9f2fc` / `#2f6fb8`），README 更换为站姿 Q 版小鲸鱼头图。
 - **5 轮细节打磨与体验补完**：
   - **GitHub 主力仓库自动发现与一键导入**：支持自动发现你所属组织与协作的主力仓库并一键勾选导入（上限 30 仓），新增 `autoSyncRepos` 与 `excludeOwners`，复用本机 `gh` CLI 内存登录态并锁定 `redirect: 'error'` 安全护栏。
   - **邮件核心内容中文摘要**：在 `PEEK` 只读不标已读的前提下按需提炼邮件中文要点；正文内置 OTP / 密码重置硬过滤与 `<untrusted_email_content>` 嵌套围栏防注入，14 天缓存避免重复消耗，邮件中心支持「刷新摘要」。

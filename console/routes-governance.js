@@ -24,6 +24,8 @@ export function createGovernanceRouteHandler(deps = {}) {
   const getProviderSummary = callback('getProviderSummary', () => []);
   const getInstanceLockInfo = callback('getInstanceLockInfo', () => null);
   const getDailyTokenCost = callback('getDailyTokenCost', () => 0);
+  const getDailyTokenUsage = typeof source.getDailyTokenUsage === 'function' ? source.getDailyTokenUsage : null;
+  const getTokenLedgerSummary = callback('getTokenLedgerSummary', () => null);
   const getTokenGovernor = callback('getTokenGovernor', () => null);
   const skillToolRunner = typeof source.skillToolRunner === 'function' ? source.skillToolRunner : null;
 
@@ -70,6 +72,64 @@ export function createGovernanceRouteHandler(deps = {}) {
   return async function handleGovernanceRequest({ req, url, readBody, sendJson }) {
     const method = req.method;
     const pathname = url.pathname;
+
+    if (method === 'GET' && pathname === '/api/governance/token-bill') {
+      const ledger = getLedger();
+      const rawDay = url.searchParams.get('day');
+      const day = rawDay === null || rawDay === '' ? ledger.dayKey() : String(rawDay).trim();
+      if (!DAY_KEY_RE.test(day)) {
+        sendJson({ ok: false, error: 'day 必须是 YYYY-MM-DD 格式' }, 400);
+        return true;
+      }
+      const daily = getDailyTokenUsage ? (() => { try { return getDailyTokenUsage(day); } catch { return null; } })() : null;
+      const summary = daily ? null : (() => { try { return getTokenLedgerSummary(); } catch { return null; } })();
+      const srcTotals = daily || summary?.totals || summary || {};
+      const buckets = srcTotals?.buckets && typeof srcTotals.buckets === 'object' ? srcTotals.buckets : srcTotals;
+      const promptTokens = Number(
+        srcTotals.promptTokens ?? srcTotals.inputTokens ?? srcTotals.prompt ??
+        ((Number(buckets.cacheMiss) || 0) + (Number(buckets.cacheHit) || 0) + (Number(buckets.cacheWrite) || 0))
+      ) || 0;
+      const completionTokens = Number(
+        srcTotals.completionTokens ?? srcTotals.outputTokens ?? srcTotals.completion ?? buckets.output ?? 0
+      ) || 0;
+      const totalTokens = Number(srcTotals.totalTokens ?? (promptTokens + completionTokens)) || 0;
+      let estimatedCostCny = Number(srcTotals.cost ?? 0) || 0;
+      let scope = daily ? 'daily' : (summary ? 'lifetime' : 'daily');
+      if (!daily && estimatedCostCny <= 0) {
+        try {
+          const fallbackCost = Number(getDailyTokenCost(day));
+          if (Number.isFinite(fallbackCost) && fallbackCost > 0) {
+            estimatedCostCny = fallbackCost;
+            scope = 'daily';
+          }
+        } catch { estimatedCostCny = 0; }
+      }
+      const gov = (() => { try { return getTokenGovernor() || {}; } catch { return {}; } })();
+      const mailSummaryCacheHits = Number(gov.mailSummaryCacheHits ?? gov.byReason?.['mail-summary-cache'] ?? 0) || 0;
+      sendJson({
+        ok: true,
+        dayKey: day,
+        actualUsage: {
+          scope,
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          estimatedCostCny: Number(estimatedCostCny.toFixed(6)),
+          source: daily ? 'token-ledger-daily' : (summary ? 'token-ledger-lifetime' : (estimatedCostCny > 0 ? 'daily-cost-fallback' : 'no-usage-recorded')),
+        },
+        savedByLocal: {
+          deterministicCommands: Number(gov.deterministicCommands) || 0,
+          zeroTokenSyncs: Number(gov.zeroTokenSyncs) || 0,
+          skippedIdleLlmCalls: Number(gov.skippedIdleLlmCalls) || 0,
+          mailSummaryCacheHits,
+          estimatedTokensAvoided: Number(gov.estimatedTokensSaved ?? gov.estimatedTokensAvoided) || 0,
+        },
+        disclaimer: scope === 'lifetime'
+          ? 'actualUsage 当前为账本全周期累计值（scope=lifetime），请勿等同单日实扣；savedByLocal 为确定性快路径、空转跳过与缓存命中估算的避免消耗量。'
+          : 'actualUsage 来自本机指定日期（scope=daily）真实用量账本；savedByLocal 为确定性快路径、空转跳过与缓存命中估算的避免消耗量，不等同于模型平台账单实扣减免。',
+      });
+      return true;
+    }
 
     if (method === 'GET' && pathname === '/api/governance/status') {
       const ledger = getLedger();

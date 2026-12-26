@@ -298,6 +298,50 @@ export class MemoryStore {
     return this.db.all(sql, ...params, Math.min(1000, Math.max(1, Number(limit) || 100))).map(rowToFact);
   }
 
+  update(id, { topic, fact, confidence } = {}) {
+    const numId = Number(id);
+    if (!Number.isFinite(numId) || numId <= 0) return null;
+    const row = this.db.get('SELECT * FROM memory_facts WHERE id = ?', numId);
+    if (!row) return null;
+    const nextText = fact !== undefined ? normalize(fact).slice(0, 500) : String(row.fact || '');
+    if (!nextText) return null;
+    const nextTopic = topic !== undefined ? normalize(topic).slice(0, 60) : String(row.topic || '');
+    const rawConf = confidence !== undefined && confidence !== null && String(confidence).trim() !== '' ? Number(confidence) : Number(row.confidence);
+    const nextConf = Number.isFinite(rawConf) ? Math.min(1, Math.max(0, rawConf)) : Number(row.confidence);
+    const at = this.now();
+    const nextHash = hashFact(row.scope, row.owner_key, nextText);
+    const conflict = nextHash !== row.fact_hash
+      ? this.db.get('SELECT id FROM memory_facts WHERE fact_hash = ? AND id != ?', nextHash, numId)
+      : null;
+    if (conflict) {
+      // 目标文本已存在另一条同 scope 事实：原地合并权重并删除旧行，保证零重复
+      this.db.run(
+        'UPDATE memory_facts SET topic = CASE WHEN ? != \'\' THEN ? ELSE topic END, weight = weight + ?, confidence = MAX(confidence, ?), last_seen_at = ?, updated_at = ? WHERE id = ?',
+        nextTopic, nextTopic, Number(row.weight) || 1, nextConf, at, at, Number(conflict.id)
+      );
+      this.forget(numId);
+      try {
+        this.db.run('DELETE FROM memory_fts WHERE rowid = ?', Number(conflict.id));
+        const merged = this.db.get('SELECT * FROM memory_facts WHERE id = ?', Number(conflict.id));
+        this.db.run('INSERT INTO memory_fts(rowid, fact, topic, scope, owner_key) VALUES (?, ?, ?, ?, ?)',
+          merged.id, merged.fact, merged.topic ?? '', merged.scope, merged.owner_key ?? '');
+        return rowToFact(merged);
+      } catch {
+        return rowToFact(this.db.get('SELECT * FROM memory_facts WHERE id = ?', Number(conflict.id)));
+      }
+    }
+    this.db.run(
+      'UPDATE memory_facts SET topic = ?, fact = ?, confidence = ?, last_seen_at = ?, updated_at = ?, fact_hash = ? WHERE id = ?',
+      nextTopic, nextText, nextConf, at, at, nextHash, numId
+    );
+    try {
+      this.db.run('DELETE FROM memory_fts WHERE rowid = ?', numId);
+      this.db.run('INSERT INTO memory_fts(rowid, fact, topic, scope, owner_key) VALUES (?, ?, ?, ?, ?)',
+        numId, nextText, nextTopic, row.scope, row.owner_key ?? '');
+    } catch { /* FTS 不可用时忽略 */ }
+    return rowToFact(this.db.get('SELECT * FROM memory_facts WHERE id = ?', numId));
+  }
+
   forget(id) {
     const row = this.db.get('SELECT id FROM memory_facts WHERE id = ?', Number(id));
     if (!row) return false;

@@ -9799,6 +9799,20 @@ async function main() {
       getMemoryStore: () => memoryStore,
       listPersonalFacts,
       personalMemorySource: PERSONAL_MEMORY_SOURCE,
+      getCfg: () => cfg,
+      getRoot: () => ROOT,
+      getGithubState: () => {
+        try {
+          const items = lifeButlerInstance?.pipeline?.moduleFeed?.({ adapter: 'github', since: Date.now() - 7 * 86400_000, limit: 20 });
+          return Array.isArray(items) ? { items } : null;
+        } catch { return null; }
+      },
+      getPaperState: () => {
+        try {
+          const items = lifeButlerInstance?.pipeline?.moduleFeed?.({ adapter: 'paper', since: Date.now() - 7 * 86400_000, limit: 20 });
+          return Array.isArray(items) ? { items } : null;
+        } catch { return null; }
+      },
       getCuriosityLoop: getCuriosityLoopInstance,
       getDreamStatus: (opts) => readDreamStatus(db, { config: cfg.sleepConsolidation, ...(opts || {}) }),
       runDream: (trigger) => runOwnerDreamCycle(trigger),
@@ -9843,6 +9857,32 @@ async function main() {
           const total = Number(tokenLedger.summary?.()?.totals?.cost);
           return Number.isFinite(total) && total > 0 ? total : 0;
         } catch { return 0; }
+      },
+      getDailyTokenUsage: (day) => {
+        try {
+          if (!tokenLedger || typeof tokenLedger.recent !== 'function') return null;
+          const rows = tokenLedger.recent(500);
+          if (!Array.isArray(rows) || !rows.length) return null;
+          let promptTokens = 0;
+          let completionTokens = 0;
+          let cost = 0;
+          let matched = 0;
+          for (const r of rows) {
+            const ts = Number(r?.time || 0);
+            if (!ts) continue;
+            const rDay = shanghaiDayKey(ts);
+            if (rDay !== day) continue;
+            matched += 1;
+            promptTokens += (Number(r.cacheMiss) || 0) + (Number(r.cacheHit) || 0) + (Number(r.cacheWrite) || 0);
+            completionTokens += Number(r.output) || 0;
+            cost += Number(r.cost) || 0;
+          }
+          if (!matched) return { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+          return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, cost };
+        } catch { return null; }
+      },
+      getTokenLedgerSummary: () => {
+        try { return tokenLedger?.summary?.() ?? null; } catch { return null; }
       },
       getTokenGovernor: () => getTokenGovernorInstance()?.snapshot?.() ?? null,
     });
@@ -9923,8 +9963,13 @@ async function main() {
             }
             disk.dsh = nextDsh;
           }
+          if (sourceCfg.simulation && typeof sourceCfg.simulation === 'object' && !Array.isArray(sourceCfg.simulation)) {
+            disk.simulation = sourceCfg.simulation;
+          }
           return writeConfigFile(disk);
         },
+        resyncFeatureSchedules,
+        isEmergencyStop: () => actionLedger?.isEmergencyStop?.() === true,
         resetStandaloneRouter: () => standaloneApp?.resetRouter?.(),
         getProviderList: () => standaloneApp?.activeRouter?.()?.list?.() ?? [],
         log: (msg) => log(String(msg ?? '')),

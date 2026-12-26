@@ -8913,6 +8913,7 @@ window.__ModuleLoader__.load({
       }
 
       let memoryWorkspaceTab = 'core';
+      const weeklyReportState = { loaded: false, loading: false, exporting: false, busyId: '', editingId: '', error: '', notice: '', data: null };
       const dreamState = { loaded: false, loading: false, running: false, busyId: '', error: '', notice: '', data: null };
       const curiosityState = { loaded: false, loading: false, busyId: '', error: '', notice: '', data: null };
       const curiosityDrafts = new Map();
@@ -9264,6 +9265,367 @@ window.__ModuleLoader__.load({
         paint();
         if (!curiosityState.loaded && !curiosityState.loading) void loadCuriosity(false);
       }
+      function buildSvgNode(tag, attrs = {}) {
+        const node = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        }
+        return node;
+      }
+
+      function renderMemoryGraphSvg(nodes = [], edges = []) {
+        const wrap = element('div', '', 'wh-mem-graph-wrap');
+        if (!Array.isArray(nodes) || !nodes.length) {
+          wrap.append(element('p', '暂未形成记忆簇图谱节点，使用几天后会自动关联仓库、论文、日程与习惯。', 'wh-note'));
+          return wrap;
+        }
+        const W = 720, H = 290, cx = W / 2, cy = H / 2;
+        const svg = buildSvgNode('svg', { viewBox: `0 0 ${W} ${H}`, class: 'wh-mem-graph-svg', role: 'img', 'aria-label': '记忆簇关联图谱' });
+        const pos = new Map();
+        const typeColors = {
+          repo: '#38bdf8', github: '#38bdf8', paper: '#818cf8', topic: '#a78bfa',
+          fact: '#34d399', habit: '#34d399', dream: '#f5d487', curiosity: '#fbbf24',
+          mail: '#60a5fa', calendar: '#2dd4bf', default: '#60a5fa',
+        };
+        const count = Math.min(nodes.length, 24);
+        const list = nodes.slice(0, count);
+        const innerCount = Math.min(6, Math.max(1, Math.floor(count / 3)));
+        list.forEach((n, i) => {
+          const id = String(n.id ?? n.key ?? i);
+          if (i === 0 && count > 2) { pos.set(id, { x: cx, y: cy, n }); return; }
+          const ringIdx = i <= innerCount ? 0 : 1;
+          const ringTotal = ringIdx === 0 ? innerCount : Math.max(1, count - innerCount - (count > 2 ? 1 : 0));
+          const localIdx = ringIdx === 0 ? (i - 1) : (i - innerCount - 1);
+          const rx = ringIdx === 0 ? 155 : 275;
+          const ry = ringIdx === 0 ? 72 : 112;
+          const angle = (Math.PI * 2 * localIdx) / ringTotal - Math.PI / 2;
+          pos.set(id, { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry, n });
+        });
+        for (const e of (Array.isArray(edges) ? edges.slice(0, 48) : [])) {
+          const a = pos.get(String(e.source ?? e.from ?? ''));
+          const b = pos.get(String(e.target ?? e.to ?? ''));
+          if (!a || !b) continue;
+          svg.append(buildSvgNode('line', {
+            x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+            class: 'wh-mem-graph-edge',
+            'stroke-width': Math.min(3, Math.max(1, Number(e.weight) || 1.2)).toFixed(1),
+          }));
+        }
+        for (const { x, y, n } of pos.values()) {
+          const g = buildSvgNode('g', { class: 'wh-mem-graph-node', transform: `translate(${x.toFixed(1)},${y.toFixed(1)})` });
+          const color = typeColors[String(n.type || n.kind || 'default').toLowerCase()] || typeColors.default;
+          const r = Math.min(18, Math.max(8, 7 + Math.sqrt(Math.max(1, Number(n.weight ?? n.size ?? 1))) * 2.2));
+          g.append(buildSvgNode('circle', { r: (r + 5).toFixed(1), fill: color, opacity: '0.18' }));
+          g.append(buildSvgNode('circle', { r: r.toFixed(1), fill: color, stroke: '#fff', 'stroke-width': '1.2' }));
+          const lbl = String(n.label ?? n.title ?? n.name ?? n.id ?? '').slice(0, 14);
+          const txt = buildSvgNode('text', { y: (r + 14).toFixed(1), 'text-anchor': 'middle', class: 'wh-mem-graph-label' });
+          txt.textContent = lbl;
+          g.append(txt);
+          const titleEl = buildSvgNode('title');
+          titleEl.textContent = String(n.label ?? n.title ?? n.id ?? '');
+          g.append(titleEl);
+          svg.append(g);
+        }
+        wrap.append(svg);
+        return wrap;
+      }
+
+      function mountWeeklyReportTab(host) {
+        const wrap = element('section', '', 'wh-weekly-panel');
+        wrap.setAttribute('aria-label', '认知成长周报与记忆图谱');
+        const st = weeklyReportState;
+        const paint = () => {
+          wrap.replaceChildren();
+          const head = element('div', '', 'wh-mem-subhead');
+          const info = element('div', '', 'wh-mem-subhead-meta');
+          info.append(
+            element('h3', '认知成长周报 & 记忆图谱'),
+            element('p', '汇总近 7 天活跃仓库、论文兴趣、梦境洞察与沉淀习惯，支持一键修正/删除及导出 Markdown 周报。', 'wh-note'),
+          );
+          const btns = element('div', '', 'wh-direct-card-actions');
+          const exportBtn = button(st.exporting ? '导出中…' : '导出 Markdown 周报', () => { void exportWeeklyMd(); });
+          exportBtn.className = 'wh-primary';
+          exportBtn.disabled = st.exporting || !canUseConsole();
+          const refreshBtn = button(st.loading ? '刷新中…' : '刷新', () => { void loadWeekly(true); });
+          refreshBtn.disabled = st.loading;
+          btns.append(exportBtn, refreshBtn);
+          head.append(info, btns);
+          wrap.append(head);
+
+          if (st.error) {
+            const err = element('div', '', 'wh-direct-alert wh-err wh-mem-inline-alert');
+            err.append(element('span', st.error), button('重试', () => { void loadWeekly(true); }));
+            wrap.append(err);
+          }
+          if (st.notice) wrap.append(element('p', st.notice, 'wh-direct-alert wh-ok'));
+          if (!canUseConsole()) { wrap.append(element('p', '需连接本机控制台后查看成长周报。', 'wh-note')); return; }
+          if (st.loading && !st.data) { wrap.append(element('p', '正在生成近 7 天成长周报与记忆图谱…', 'wh-note')); return; }
+          const data = st.data || {};
+          const counts = isObject(data.counts) ? data.counts : {};
+          const statGrid = element('div', '', 'wh-gov-token-grid');
+          for (const [label, val] of [
+            ['活跃仓库', counts.activeRepos ?? (data.activeRepos || []).length ?? 0],
+            ['近期论文', counts.recentPapers ?? (data.recentPapers || []).length ?? 0],
+            ['待确认追问', counts.pendingFollowups ?? (data.pendingFollowups || []).length ?? 0],
+            ['沉淀习惯/事实', counts.newHabitsAndFacts ?? (data.newHabitsAndFacts || []).length ?? 0],
+            ['梦境洞察', counts.dreamHighlights ?? (data.dreamHighlights || []).length ?? 0],
+          ]) {
+            const tile = element('div', '', 'wh-gov-token-tile');
+            tile.append(element('span', label), element('strong', String(val)));
+            statGrid.append(tile);
+          }
+          wrap.append(statGrid);
+
+          const graphSec = element('section', '', 'wh-direct-card');
+          graphSec.append(element('h4', '记忆簇关联图谱（近 ' + (data.periodDays || 7) + ' 天）'));
+          graphSec.append(renderMemoryGraphSvg(data.graphNodes, data.graphEdges));
+          wrap.append(graphSec);
+
+          const cols = element('div', '', 'wh-weekly-cols');
+          const repoCard = element('section', '', 'wh-direct-card');
+          repoCard.append(element('h4', '活跃仓库'));
+          const repos = Array.isArray(data.activeRepos) ? data.activeRepos : [];
+          if (!repos.length) repoCard.append(element('p', '近 7 天暂无活跃仓库记录。', 'wh-note'));
+          else {
+            const ul = element('ul', '', 'wh-weekly-list');
+            for (const r of repos) ul.append(element('li', typeof r === 'string' ? r : (r.repo || r.name || JSON.stringify(r))));
+            repoCard.append(ul);
+          }
+          const paperCard = element('section', '', 'wh-direct-card');
+          paperCard.append(element('h4', '论文兴趣与近期推荐'));
+          const topics = Array.isArray(data.paperTopics) ? data.paperTopics : [];
+          if (topics.length) {
+            const chipWrap = element('div', '', 'wh-tag-chips');
+            for (const t of topics) chipWrap.append(element('span', String(t), 'wh-tag-chip'));
+            paperCard.append(chipWrap);
+          }
+          const papers = Array.isArray(data.recentPapers) ? data.recentPapers : [];
+          if (!papers.length) paperCard.append(element('p', '近 7 天暂无论文推荐记录。', 'wh-note'));
+          else {
+            const ul = element('ul', '', 'wh-weekly-list');
+            for (const p of papers.slice(0, 6)) {
+              ul.append(element('li', typeof p === 'string' ? p : (p.title || p.summary || '未命名论文')));
+            }
+            paperCard.append(ul);
+          }
+          cols.append(repoCard, paperCard);
+          wrap.append(cols);
+
+          const factsSec = element('section', '', 'wh-direct-card');
+          factsSec.append(element('h4', '新沉淀习惯与事实（支持一键修正 / 删除）'));
+          const facts = Array.isArray(data.newHabitsAndFacts) ? data.newHabitsAndFacts : [];
+          if (!facts.length) factsSec.append(element('p', '近 7 天暂无新沉淀的个人习惯或事实。', 'wh-note'));
+          else {
+            const ul = element('ul', '', 'wh-weekly-facts');
+            for (const item of facts) {
+              const id = String(item?.id ?? '');
+              const li = element('li', '', 'wh-weekly-fact-row');
+              const txt = String(item?.fact ?? item?.text ?? '');
+              const topic = item?.topic ? '[' + item.topic + '] ' : '';
+              if (st.editingId && st.editingId === id) {
+                const input = element('input', '', 'wh-curiosity-input');
+                input.type = 'text';
+                input.value = txt;
+                const rowBtns = element('div', '', 'wh-direct-card-actions');
+                const saveBtn = button(st.busyId === id ? '保存中…' : '保存修正', () => { void saveFact(item, input.value.trim()); });
+                saveBtn.className = 'wh-primary';
+                saveBtn.disabled = !!st.busyId;
+                rowBtns.append(saveBtn, button('取消', () => { st.editingId = ''; paint(); }));
+                li.append(input, rowBtns);
+              } else {
+                li.append(element('span', topic + txt, 'wh-weekly-fact-text'));
+                if (id) {
+                  const rowBtns = element('div', '', 'wh-direct-card-actions');
+                  rowBtns.append(
+                    button('修正', () => { st.editingId = id; paint(); }),
+                    cxConfirm('删除', '确定删除这条记忆「' + txt.slice(0, 24) + '」？', () => deleteFact(id), 'wh-danger'),
+                  );
+                  li.append(rowBtns);
+                }
+              }
+              ul.append(li);
+            }
+            factsSec.append(ul);
+          }
+          wrap.append(factsSec);
+
+          const highlights = Array.isArray(data.dreamHighlights) ? data.dreamHighlights : [];
+          const followups = Array.isArray(data.pendingFollowups) ? data.pendingFollowups : [];
+          if (highlights.length || followups.length) {
+            const extraCols = element('div', '', 'wh-weekly-cols');
+            if (highlights.length) {
+              const hCard = element('section', '', 'wh-direct-card');
+              hCard.append(element('h4', '梦境洞察精选'));
+              const ul = element('ul', '', 'wh-weekly-list');
+              for (const h of highlights.slice(0, 5)) ul.append(element('li', typeof h === 'string' ? h : (h.summary || h.text || h.insight || '')));
+              hCard.append(ul);
+              extraCols.append(hCard);
+            }
+            if (followups.length) {
+              const fCard = element('section', '', 'wh-direct-card');
+              fCard.append(element('h4', '待确认追问'));
+              const ul = element('ul', '', 'wh-weekly-list');
+              for (const q of followups.slice(0, 5)) ul.append(element('li', typeof q === 'string' ? q : (q.questionText || q.question || q.subject || '')));
+              fCard.append(ul);
+              extraCols.append(fCard);
+            }
+            wrap.append(extraCols);
+          }
+        };
+        const loadWeekly = async (force = false) => {
+          if (!canUseConsole() || (st.loading && !force)) return;
+          st.loading = true;
+          st.error = '';
+          paint();
+          try {
+            const res = await consoleCall({ method: 'GET', path: '/api/memory/weekly-report' });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) st.error = json.error || '读取成长周报失败。';
+            else { st.data = json; st.loaded = true; }
+          } catch { st.error = '无法连接成长周报接口。'; }
+          finally { st.loading = false; if (wrap.isConnected) paint(); }
+        };
+        const exportWeeklyMd = async () => {
+          if (st.exporting) return;
+          st.exporting = true;
+          st.error = '';
+          st.notice = '';
+          paint();
+          try {
+            const res = await consoleCall({ method: 'GET', path: '/api/memory/weekly-report?format=markdown' });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || !json.markdown) {
+              st.error = json.error || '导出 Markdown 周报失败。';
+            } else {
+              const url = URL.createObjectURL(new Blob([String(json.markdown)], { type: 'text/markdown;charset=utf-8' }));
+              const a = element('a');
+              a.href = url;
+              a.download = 'xiaojingyu-weekly-report.md';
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+              st.notice = '已生成并下载 Markdown 周报。';
+            }
+          } catch { st.error = '导出周报请求失败。'; }
+          finally { st.exporting = false; if (wrap.isConnected) paint(); }
+        };
+        const saveFact = async (item, newText) => {
+          if (!newText || st.busyId) return;
+          if (!item || item.id === undefined || item.id === null || String(item.id).trim() === '') {
+            st.error = '缺少原记忆 ID，无法原地修正。';
+            if (wrap.isConnected) paint();
+            return;
+          }
+          st.busyId = String(item.id);
+          st.error = '';
+          st.notice = '';
+          paint();
+          try {
+            const payload = { id: item.id, topic: item.topic || 'general', fact: newText };
+            if (item.updatedAt) payload.expectedUpdatedAt = item.updatedAt;
+            const res = await consoleCall({
+              method: 'POST', path: '/api/memory/personal',
+              body: payload,
+            });
+            const status = Number(res?.status) || 0;
+            if (!httpOk(res) || status >= 400 || res?.json?.ok === false) {
+              st.error = res?.json?.error || ('修正记忆失败（HTTP ' + (status || 'err') + '）。');
+            } else { st.editingId = ''; st.notice = '已修正记忆并即时生效。'; await loadWeekly(true); }
+          } catch { st.error = '修正记忆请求失败。'; }
+          finally { st.busyId = ''; if (wrap.isConnected) paint(); }
+        };
+        const deleteFact = async id => {
+          if (st.busyId) return;
+          st.busyId = String(id);
+          st.error = '';
+          st.notice = '';
+          paint();
+          try {
+            const res = await consoleCall({ method: 'POST', path: '/api/memory/personal/delete', body: { id } });
+            if (!httpOk(res) || res?.json?.ok === false) st.error = res?.json?.error || '删除记忆失败。';
+            else { st.notice = '已删除该条记忆。'; await loadWeekly(true); }
+          } catch { st.error = '删除记忆请求失败。'; }
+          finally { st.busyId = ''; if (wrap.isConnected) paint(); }
+        };
+        host.append(wrap);
+        paint();
+        if (!st.loaded && !st.loading) void loadWeekly(false);
+      }
+
+      function cxTokenBillCard() {
+        const panel = element('section', '', 'wh-direct-card wh-token-bill-card');
+        panel.setAttribute('aria-label', '透明 Token 账单对比');
+        const head = element('div', '', 'wh-direct-card-head');
+        const titleWrap = element('div', '', 'wh-mem-subhead-meta');
+        titleWrap.append(element('h3', '透明 Token 账单对比'), element('p', '诚实区分真实 API 消耗与本地 0-Token 拦截估算。', 'wh-note'));
+        const refreshBtn = button('刷新账单', () => { void loadBill(); });
+        head.append(titleWrap, refreshBtn);
+        const body = element('div', '', 'wh-token-bill-body');
+        panel.append(head, body);
+        const fmtNum = v => Math.round(Number(v) || 0).toLocaleString('zh-CN');
+        const loadBill = async () => {
+          if (!canUseConsole()) { body.replaceChildren(element('p', '连接本机控制台后查看 Token 账单。', 'wh-note')); return; }
+          refreshBtn.disabled = true;
+          refreshBtn.textContent = '读取中…';
+          try {
+            const res = await consoleCall({ method: 'GET', path: '/api/governance/token-bill' });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) {
+              body.replaceChildren(element('p', json.error || '暂时无法读取 Token 账单。', 'wh-note'));
+              return;
+            }
+            const actual = isObject(json.actualUsage) ? json.actualUsage : {};
+            const saved = isObject(json.savedByLocal) ? json.savedByLocal : {};
+            const billScope = json.scope || actual.scope || '';
+            const actualScopeLabel = billScope === 'lifetime' ? '累计账本' : (json.dayKey || '今日');
+            const savedScopeLabel = (json.savedScope || saved.scope || billScope) === 'lifetime' ? ' · 累计估算' : '';
+            const cols = element('div', '', 'wh-token-bill-cols');
+            const left = element('div', '', 'wh-token-bill-col');
+            left.append(
+              element('h4', '真实 API 消耗 · ' + actualScopeLabel),
+              element('div', '', 'wh-token-bill-stats'),
+            );
+            const ls = left.lastChild;
+            for (const [k, v] of [
+              ['Prompt Tokens', fmtNum(actual.promptTokens)],
+              ['Completion Tokens', fmtNum(actual.completionTokens)],
+              ['总计 Tokens', fmtNum(actual.totalTokens)],
+              ['预估费用', '¥ ' + Number(actual.estimatedCostCny || 0).toFixed(4)],
+            ]) {
+              const row = element('div', '', 'wh-token-bill-row');
+              row.append(element('span', k), element('strong', v));
+              ls.append(row);
+            }
+            const right = element('div', '', 'wh-token-bill-col wh-ok');
+            right.append(
+              element('h4', '本地 0-Token 拦截与省流' + savedScopeLabel),
+              element('div', '', 'wh-token-bill-stats'),
+            );
+            const rs = right.lastChild;
+            for (const [k, v] of [
+              ['0-Token 确定性指令', fmtNum(saved.deterministicCommands) + ' 次'],
+              ['零 Token 增量同步', fmtNum(saved.zeroTokenSyncs) + ' 次'],
+              ['跳过空闲 LLM 调用', fmtNum(saved.skippedIdleLlmCalls) + ' 次'],
+              ['邮件摘要缓存命中', fmtNum(saved.mailSummaryCacheHits) + ' 次'],
+              ['估算规避 Tokens', '~' + fmtNum(saved.estimatedTokensAvoided)],
+            ]) {
+              const row = element('div', '', 'wh-token-bill-row');
+              row.append(element('span', k), element('strong', v));
+              rs.append(row);
+            }
+            cols.append(left, right);
+            body.replaceChildren(cols);
+            if (json.disclaimer) body.append(element('small', String(json.disclaimer), 'wh-token-bill-disclaimer'));
+          } catch {
+            body.replaceChildren(element('p', '读取 Token 账单失败，请稍后重试。', 'wh-note'));
+          } finally {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = '刷新账单';
+          }
+        };
+        void loadBill();
+        return panel;
+      }
+
       function mountMemoryWorkspace() {
         const tabs = element('div', '', 'wh-mem-tabs');
         tabs.setAttribute('role', 'tablist');
@@ -9275,6 +9637,7 @@ window.__ModuleLoader__.load({
           ['core', '长期与核心记忆'],
           ['dream', '梦境整理'],
           ['curiosity', '认知追问'],
+          ['weekly', '成长周报 & 图谱'],
         ];
         const tabButtons = [];
         const drawActive = () => {
@@ -9287,6 +9650,7 @@ window.__ModuleLoader__.load({
           }
           if (memoryWorkspaceTab === 'dream') mountDreamTab(tabHost);
           else if (memoryWorkspaceTab === 'curiosity') mountCuriosityTab(tabHost);
+          else if (memoryWorkspaceTab === 'weekly') mountWeeklyReportTab(tabHost);
           else {
             if (dialogAccess()) { drawMemory(tabHost); drawPreference(tabHost); drawReading(tabHost); }
             else {
@@ -14064,6 +14428,281 @@ window.__ModuleLoader__.load({
         void read();
       }
 
+      // ── 阶段 1 · 首次启动 3 步引导向导（独立于经典配置向导，仅 shouldShowWizard===true 自动弹出） ──
+      let firstRunChecked = false;
+      let dismissFirstRun = null;
+      function openFirstRunWizard() {
+        if (disposed || doc.hidden || dismissFirstRun || !canUseConsole()) return;
+        shutMenus();
+        const box = element('dialog', '', 'wh-dialog-review wh-first-run-dialog');
+        box.setAttribute('aria-label', '小鲸鱼 3 步新手引导');
+        let closed = false;
+        const close = () => {
+          if (dismissFirstRun !== close) return;
+          dismissFirstRun = null;
+          closed = true;
+          if (box.open) box.close();
+          box.replaceChildren();
+          box.remove();
+        };
+        dismissFirstRun = close;
+        box.oncancel = event => { event.preventDefault(); close(); };
+        box.onclose = () => close();
+
+        const head = element('div', '', 'wh-onboard-head');
+        const title = element('h3', '欢迎来到小鲸鱼 · 3 步快速上手');
+        title.tabIndex = -1;
+        head.append(title, element('small', '无需先绑 QQ，30 秒即可体验模型检测、论文/仓库速递与可选进阶连接。'));
+        const stepper = element('div', '', 'wh-onboard-steps');
+        const statusLine = element('p', '', 'wh-onboard-status');
+        statusLine.setAttribute('role', 'status');
+
+        let step = 1;
+        const stepBtns = new Map();
+        for (const [n, label] of [[1, '1. 模型检测与选择'], [2, '2. 30 秒免 QQ 速递'], [3, '3. 可选进阶连接']]) {
+          const btn = button(label, () => showStep(n));
+          btn.className = 'wh-onboard-step';
+          stepBtns.set(n, btn);
+          stepper.append(btn);
+        }
+
+        // Step 1: detect models + preview mode
+        const pane1 = element('section', '', 'wh-onboard-pane');
+        const modelResult = element('div', '', 'wh-fr-box');
+        const detectBtn = button('重新探测本机模型', () => { void runDetect(); });
+        const previewModeBtn = button('先用免配置预览模式体验', async () => {
+          previewModeBtn.disabled = true;
+          try {
+            await consoleCall({ method: 'POST', path: '/api/onboarding/complete', body: { previewMode: true, completed: false } });
+            statusLine.textContent = '已开启免配置预览模式，可继续体验 30 秒速递。';
+            showStep(2);
+          } catch { statusLine.textContent = '切换预览模式失败，请稍后重试。'; }
+          finally { previewModeBtn.disabled = false; }
+        });
+        const s1Actions = element('div', '', 'wh-direct-card-actions');
+        s1Actions.append(detectBtn, previewModeBtn);
+        pane1.append(element('h4', '自动检测本机 Ollama 与已配置模型接口'), modelResult, s1Actions);
+
+        const runDetect = async () => {
+          detectBtn.disabled = true;
+          modelResult.replaceChildren(element('p', '正在探测本机 Ollama 与已配置的模型接口…', 'wh-note'));
+          try {
+            const res = await consoleCall({ method: 'POST', path: '/api/onboarding/detect-models', body: {} });
+            const json = isObject(res?.json) ? res.json : {};
+            modelResult.replaceChildren();
+            const ol = isObject(json.ollama) ? json.ollama : {};
+            const olRow = element('div', '', 'wh-fr-row');
+            olRow.append(
+              element('strong', '本机 Ollama'),
+              element('span', ol.reachable ? ('在线 · ' + (Array.isArray(ol.models) && ol.models.length ? ol.models.slice(0, 4).join('、') : '未拉取模型')) : '未检测到',
+                'wh-direct-badge' + (ol.reachable ? ' wh-ok' : '')),
+            );
+            modelResult.append(olRow);
+            const providers = Array.isArray(json.providers) ? json.providers : [];
+            if (providers.length) {
+              for (const p of providers.slice(0, 6)) {
+                const row = element('div', '', 'wh-fr-row');
+                row.append(
+                  element('strong', p.label || p.id || '模型接口'),
+                  element('span', p.configured ? '已配置' : '未配置', 'wh-direct-badge' + (p.configured ? ' wh-ok' : '')),
+                );
+                modelResult.append(row);
+              }
+            }
+            if (!json.hasReadyLlm) {
+              modelResult.append(element('p', '暂未检测到可直接对话的模型，可先点「免配置预览模式」体验全部界面与速递。', 'wh-note'));
+            }
+          } catch {
+            modelResult.replaceChildren(element('p', '探测请求失败，可先使用免配置预览模式体验。', 'wh-note'));
+          } finally {
+            detectBtn.disabled = false;
+          }
+        };
+
+        // Step 2: 30s quick value (homepage URL / interest chips / GitHub owner)
+        const pane2 = element('section', '', 'wh-onboard-pane');
+        pane2.hidden = true;
+        const hpInput = element('input', '', 'wh-curiosity-input');
+        hpInput.type = 'url';
+        hpInput.placeholder = '可选：粘贴你的个人主页 / Google Scholar URL 自动提取兴趣';
+        const ghOwnerInput = element('input', '', 'wh-curiosity-input');
+        ghOwnerInput.type = 'text';
+        ghOwnerInput.placeholder = '可选：GitHub 用户名（如 Frostyume）';
+        const interestPresets = ['LLM Reasoning', 'AI Agent', 'Systems', 'RAG', 'Developer Tools', 'Multimodal'];
+        const chosenInterests = new Set(['LLM Reasoning', 'AI Agent']);
+        const chipBar = element('div', '', 'wh-fr-chips');
+        for (const tag of interestPresets) {
+          const c = button(tag, () => {
+            if (chosenInterests.has(tag)) chosenInterests.delete(tag);
+            else chosenInterests.add(tag);
+            c.className = 'wh-ctrl-pill' + (chosenInterests.has(tag) ? ' wh-active' : '');
+            c.setAttribute('aria-pressed', String(chosenInterests.has(tag)));
+          });
+          c.className = 'wh-ctrl-pill' + (chosenInterests.has(tag) ? ' wh-active' : '');
+          c.setAttribute('aria-pressed', String(chosenInterests.has(tag)));
+          chipBar.append(c);
+        }
+        const saveWrap = element('label', '', 'wh-fr-check');
+        const saveCb = element('input');
+        saveCb.type = 'checkbox';
+        saveCb.checked = true;
+        saveWrap.append(saveCb, element('span', '同时保存提取的兴趣词到论文推送配置'));
+        const modeSelect = element('select', '', 'wh-fr-select');
+        for (const [v, t] of [['preview', '安全预览模式（离线即时演示）'], ['live', '实时拉取模式（联网查询）']]) {
+          const o = element('option', t);
+          o.value = v;
+          modeSelect.append(o);
+        }
+        const quickResult = element('div', '', 'wh-fr-results');
+        const fetchQuickBtn = button('生成 30 秒速递', async () => {
+          fetchQuickBtn.disabled = true;
+          fetchQuickBtn.textContent = '生成中…';
+          quickResult.replaceChildren(element('p', '正在生成个性化论文与仓库速递…', 'wh-note'));
+          try {
+            const res = await consoleCall({
+              method: 'POST', path: '/api/onboarding/quick-value',
+              body: {
+                homepageUrl: hpInput.value.trim() || undefined,
+                interests: [...chosenInterests],
+                githubOwner: ghOwnerInput.value.trim() || undefined,
+                mode: modeSelect.value,
+                save: saveCb.checked,
+              },
+            });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) {
+              quickResult.replaceChildren(element('p', json.error || '生成速递失败，请稍后重试。', 'wh-direct-alert wh-err'));
+              return;
+            }
+            quickResult.replaceChildren();
+            if (json.note) quickResult.append(element('p', String(json.note), 'wh-direct-alert wh-ok'));
+            const papers = Array.isArray(json.papers) ? json.papers : [];
+            if (papers.length) {
+              const pSec = element('div', '', 'wh-fr-sub');
+              pSec.append(element('strong', '论文速递（' + papers.length + ' 篇）'));
+              for (const p of papers.slice(0, 4)) {
+                const card = element('div', '', 'wh-fr-mini-card');
+                card.append(element('strong', p.title || '未命名论文'));
+                const paperSummary = String(p.summary || p.tldr || '').trim();
+                if (paperSummary) card.append(element('span', paperSummary));
+                pSec.append(card);
+              }
+              quickResult.append(pSec);
+            }
+            const repos = Array.isArray(json.repos) ? json.repos : [];
+            if (repos.length) {
+              const rSec = element('div', '', 'wh-fr-sub');
+              rSec.append(element('strong', 'GitHub 仓库速递（' + repos.length + ' 个）'));
+              for (const r of repos.slice(0, 4)) {
+                const card = element('div', '', 'wh-fr-mini-card');
+                card.append(element('strong', r.repo || r.fullName || r.name || '仓库'));
+                if (r.description || r.summary) card.append(element('span', r.description || r.summary));
+                rSec.append(card);
+              }
+              quickResult.append(rSec);
+            }
+          } catch {
+            quickResult.replaceChildren(element('p', '速递接口连接失败，请稍后重试。', 'wh-direct-alert wh-err'));
+          } finally {
+            fetchQuickBtn.disabled = false;
+            fetchQuickBtn.textContent = '生成 30 秒速递';
+          }
+        });
+        fetchQuickBtn.className = 'wh-primary';
+        pane2.append(
+          element('h4', '无需绑 QQ，30 秒看第一份论文与仓库速递'),
+          hpInput, chipBar, ghOwnerInput, modeSelect, saveWrap, fetchQuickBtn, quickResult,
+        );
+
+        // Step 3: optional connections read-only probe
+        const pane3 = element('section', '', 'wh-onboard-pane');
+        pane3.hidden = true;
+        const probeRows = [
+          ['qq', 'QQ 网关（可选）', '连接 OneBot / SnowLuma 后支持私聊与群聊双端控制'],
+          ['mail', '个人邮箱（可选）', '只读未读邮件头与本地安全摘要，绝不自动外发'],
+          ['calendar', '飞书 / ICS 日历（可选）', '同步日程冲突检测、晨报与临近会议提醒'],
+          ['mobile-channel', '轻量手机推送（可选）', '飞书机器人或 Telegram 轻量化提醒通道'],
+        ];
+        const probeGrid = element('div', '', 'wh-fr-box');
+        for (const [kind, lbl, desc] of probeRows) {
+          const row = element('div', '', 'wh-fr-probe-row');
+          const meta = element('div', '', 'wh-direct-account-meta');
+          meta.append(element('strong', lbl), element('span', desc));
+          const resBadge = element('span', '未测试', 'wh-direct-badge');
+          const testBtn = button('连通测试', async () => {
+            testBtn.disabled = true;
+            resBadge.textContent = '检测中…';
+            resBadge.className = 'wh-direct-badge';
+            try {
+              const res = await consoleCall({ method: 'POST', path: '/api/onboarding/probe', body: { kind } });
+              const json = isObject(res?.json) ? res.json : {};
+              const ok = httpOk(res) && json.ok !== false && json.reachable !== false;
+              resBadge.textContent = ok ? (json.message || '可用') : (json.error || json.message || '未配置');
+              resBadge.className = 'wh-direct-badge' + (ok ? ' wh-ok' : ' wh-warn');
+            } catch {
+              resBadge.textContent = '探测失败';
+              resBadge.className = 'wh-direct-badge wh-warn';
+            } finally { testBtn.disabled = false; }
+          });
+          row.append(meta, resBadge, testBtn);
+          probeGrid.append(row);
+        }
+        const finishBtn = button('完成进入工作台', async () => {
+          finishBtn.disabled = true;
+          try {
+            await consoleCall({ method: 'POST', path: '/api/onboarding/complete', body: { completed: true } });
+          } catch { /* ignore */ }
+          close();
+        });
+        finishBtn.className = 'wh-primary';
+        pane3.append(element('h4', '可选进阶连接（全程只读探测，后续随时可在应用中心配置）'), probeGrid);
+
+        const prevBtn = button('上一步', () => showStep(step - 1));
+        const nextBtn = button('下一步', () => showStep(step + 1));
+        nextBtn.className = 'wh-primary';
+        const skipBtn = button('暂不提醒', async () => {
+          try { await consoleCall({ method: 'POST', path: '/api/onboarding/complete', body: { dismissed: true } }); } catch { /* ignore */ }
+          close();
+        });
+        const footer = element('div', '', 'wh-task-tools wh-onboard-actions');
+        footer.append(prevBtn, nextBtn, finishBtn, skipBtn);
+
+        const panes = [pane1, pane2, pane3];
+        function showStep(next) {
+          step = Math.min(3, Math.max(1, Number(next) || 1));
+          panes.forEach((p, i) => { p.hidden = i + 1 !== step; });
+          for (const [n, btn] of stepBtns) {
+            if (n === step) btn.setAttribute('aria-current', 'step');
+            else btn.removeAttribute('aria-current');
+          }
+          prevBtn.disabled = step === 1;
+          nextBtn.hidden = step === 3;
+          finishBtn.hidden = step !== 3;
+          statusLine.textContent = step === 1 ? '第 1 步：检测本地 Ollama 与模型服务；也可跳过直接使用预览模式。'
+            : step === 2 ? '第 2 步：输入兴趣词或主页 URL，立即生成 30 秒免 QQ 速递。'
+            : '第 3 步：按需测试可选连接，点击「完成进入工作台」开始使用。';
+        }
+
+        box.append(head, stepper, statusLine, pane1, pane2, pane3, footer);
+        root.append(box);
+        if (typeof box.showModal === 'function') box.showModal();
+        showStep(1);
+        void runDetect();
+        title.focus();
+      }
+
+      async function maybeAutoOpenFirstRunWizard() {
+        if (firstRunChecked || disposed || doc.hidden || !canUseConsole() || dismissOnboarding || dismissFirstRun) return;
+        firstRunChecked = true;
+        try {
+          const res = await consoleCall({ method: 'GET', path: '/api/onboarding/status' });
+          if (disposed || doc.hidden || dismissOnboarding || dismissFirstRun) return;
+          if (httpOk(res) && res?.json?.shouldShowWizard === true) {
+            openFirstRunWizard();
+          }
+        } catch { /* silent best-effort check */ }
+      }
+
       // ── 开箱向导：3 步弹窗（选使用场景 / 试检数据源 / 运行自检） ──────
       function openOnboardingWizard() {
         if (disposed || doc.hidden || dismissOnboarding) return;
@@ -14118,7 +14757,9 @@ window.__ModuleLoader__.load({
         const heading = element('h3', '配置向导');
         heading.tabIndex = -1;
         const head = element('div', '', 'wh-onboard-head');
-        head.append(heading, element('small', '三步完成开箱：选场景 → 试检数据源 → 运行自检。试检全程只读，不修改文件、不发送消息。'));
+        const quickGuideLink = button('体验 3 步快速引导 →', () => { close(); openFirstRunWizard(); });
+        quickGuideLink.className = 'wh-direct-link-btn';
+        head.append(heading, element('small', '三步完成开箱：选场景 → 试检数据源 → 运行自检。试检全程只读，不修改文件、不发送消息。'), quickGuideLink);
         const stepper = element('div', '', 'wh-onboard-steps');
         stepper.setAttribute('aria-label', '向导步骤');
         const statusLine = element('p', '', 'wh-onboard-status');
@@ -25667,6 +26308,11 @@ window.__ModuleLoader__.load({
           box.append(note);
         }
 
+        if (canUseConsole()) {
+          box.append(buildRadarPacksNode(() => directAppsPaint()));
+          if (!radarState.loaded && !radarState.loading) void loadRadarPacks(false, () => directAppsPaint());
+        }
+
         const grid = element('div', '', 'wh-direct-apps-grid');
         for (const app of DIRECT_APPS_DEFS) {
           const mod = resolveDirectAppMod(modMap, app.ids);
@@ -25747,6 +26393,11 @@ window.__ModuleLoader__.load({
 
         integrations.append(mailCard, docCard, cfgCard);
         box.append(integrations);
+
+        if (canUseConsole()) {
+          box.append(buildMobileChannelNode(() => directAppsPaint()));
+          if (!mobileChanState.loaded && !mobileChanState.loading) void loadMobileChannel(false, () => directAppsPaint());
+        }
       }
 
       async function directAppsLoad(force = false) {
@@ -25803,6 +26454,443 @@ window.__ModuleLoader__.load({
           directAppsState.busyId = '';
           directAppsPaint();
         }
+      }
+
+      function cxDiagnoseCard() {
+        const card = element('section', '', 'wh-direct-card wh-diagnose-card');
+        card.setAttribute('aria-label', '一键环境诊断与自愈');
+        const head = element('div', '', 'wh-direct-card-head');
+        const meta = element('div', '', 'wh-mem-subhead-meta');
+        meta.append(element('h3', '一键环境诊断与自愈'), element('p', '实时检查目录、配置、存储与调度状态，支持白名单安全自愈。', 'wh-note'));
+        const scanBtn = button('运行诊断', () => { void runDiag(); });
+        scanBtn.className = 'wh-primary';
+        head.append(meta, scanBtn);
+        const body = element('div', '', 'wh-diag-body');
+        const notice = element('p', '', 'wh-direct-alert');
+        notice.hidden = true;
+        card.append(head, notice, body);
+
+        const levelMeta = lvl => {
+          if (lvl === 'ok' || lvl === 'pass') return ['正常', 'wh-ok'];
+          if (lvl === 'warn' || lvl === 'warning') return ['注意', 'wh-warn'];
+          if (lvl === 'error' || lvl === 'fail') return ['异常', 'wh-err-badge'];
+          return ['未知', ''];
+        };
+        const runHeal = async (actionId, label, btn) => {
+          btn.disabled = true;
+          btn.textContent = '执行中…';
+          notice.hidden = true;
+          try {
+            const res = await consoleCall({ method: 'POST', path: '/api/services/diagnose/heal', body: { action: actionId } });
+            const json = isObject(res?.json) ? res.json : {};
+            const ok = httpOk(res) && json.ok !== false;
+            notice.textContent = ok ? ('自愈完成：「' + label + '」' + (json.message ? ' · ' + json.message : '')) : ('自愈失败：' + (json.error || '请稍后重试'));
+            notice.className = 'wh-direct-alert ' + (ok ? 'wh-ok' : 'wh-err');
+            notice.hidden = false;
+            await runDiag();
+          } catch {
+            notice.textContent = '自愈请求失败，请检查桥接连接。';
+            notice.className = 'wh-direct-alert wh-err';
+            notice.hidden = false;
+          } finally {
+            btn.disabled = false;
+            btn.textContent = label;
+          }
+        };
+        const runDiag = async () => {
+          if (!canUseConsole()) { body.replaceChildren(element('p', '连接本机控制台后可运行环境诊断。', 'wh-note')); return; }
+          scanBtn.disabled = true;
+          scanBtn.textContent = '诊断中…';
+          try {
+            const res = await consoleCall({ method: 'GET', path: '/api/services/diagnose' });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) {
+              body.replaceChildren(element('p', json.error || '读取诊断结果失败。', 'wh-direct-alert wh-err'));
+              return;
+            }
+            body.replaceChildren();
+            const checks = Array.isArray(json.checks) ? json.checks : [];
+            if (checks.length) {
+              const grid = element('div', '', 'wh-diag-grid');
+              for (const chk of checks) {
+                const [lbl, cls] = levelMeta(String(chk?.level || '').toLowerCase());
+                const tile = element('div', '', 'wh-diag-tile');
+                const tHead = element('div', '', 'wh-diag-tile-head');
+                tHead.append(element('strong', chk.label || chk.id || '检查项'), element('span', lbl, 'wh-direct-badge' + (cls ? ' ' + cls : '')));
+                tile.append(tHead, element('small', String(chk.detail || '—')));
+                grid.append(tile);
+              }
+              body.append(grid);
+            }
+            const heals = Array.isArray(json.healableActions) ? json.healableActions : [];
+            if (heals.length) {
+              const healSec = element('div', '', 'wh-diag-heals');
+              healSec.append(element('h4', '白名单安全自愈操作'));
+              const hRow = element('div', '', 'wh-direct-card-actions');
+              for (const act of heals) {
+                const hBtn = button(act.label || act.id, () => { void runHeal(act.id, act.label || act.id, hBtn); });
+                if (act.description) hBtn.title = act.description;
+                hRow.append(hBtn);
+              }
+              healSec.append(hRow);
+              body.append(healSec);
+            }
+          } catch {
+            body.replaceChildren(element('p', '诊断接口连接失败。', 'wh-direct-alert wh-err'));
+          } finally {
+            scanBtn.disabled = false;
+            scanBtn.textContent = '运行诊断';
+          }
+        };
+        void runDiag();
+        return card;
+      }
+
+      function cxUpdaterCard() {
+        const card = element('section', '', 'wh-direct-card wh-updater-card');
+        card.setAttribute('aria-label', '版本与更新');
+        const head = element('div', '', 'wh-direct-card-head');
+        const meta = element('div', '', 'wh-mem-subhead-meta');
+        meta.append(element('h3', '版本与更新'), element('p', '检查官方更新清单与签名状态（只读核验，绝不擅自自动替换文件）。', 'wh-note'));
+        const checkBtn = button('检查更新', () => { void runCheck(); });
+        head.append(meta, checkBtn);
+        const body = element('div', '', 'wh-updater-body');
+        card.append(head, body);
+
+        const paintInfo = info => {
+          body.replaceChildren();
+          const curVer = info.currentVersion || '2.0.0';
+          const row = element('div', '', 'wh-fr-row');
+          row.append(
+            element('strong', '当前版本：v' + String(curVer).replace(/^v/i, '')),
+            element('span', info.updateAvailable ? ('发现新版本 v' + String(info.latestVersion || '').replace(/^v/i, '')) : '已是最新版本',
+              'wh-direct-badge' + (info.updateAvailable ? ' wh-warn' : ' wh-ok')),
+          );
+          body.append(row);
+          if (info.latestVersion || info.signatureStatus || info.sha256) {
+            const sig = String(info.signatureStatus || '').toLowerCase();
+            const metaLine = element('div', '', 'wh-updater-meta');
+            if (info.latestVersion) metaLine.append(element('span', '远端版本：v' + String(info.latestVersion).replace(/^v/i, '')));
+            if (sig) {
+              metaLine.append(element('span', sig === 'signed' ? '已签名（signed）' : '未签名（unsigned）',
+                'wh-direct-badge ' + (sig === 'signed' ? 'wh-ok' : 'wh-warn')));
+            }
+            if (info.sha256) metaLine.append(element('code', 'SHA256: ' + String(info.sha256).slice(0, 24) + '…'));
+            body.append(metaLine);
+          }
+          if (info.message) body.append(element('p', String(info.message), 'wh-note'));
+          const dlUrl = cxFtSafeUrl(info.downloadUrl || info.url);
+          if (dlUrl) {
+            const a = element('a', '前往下载页 →', 'wh-direct-link-btn');
+            a.href = dlUrl;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            body.append(a);
+          }
+        };
+        const loadStatus = async () => {
+          if (!canUseConsole()) { body.replaceChildren(element('p', '连接本机控制台后可检查更新。', 'wh-note')); return; }
+          try {
+            const res = await consoleCall({ method: 'GET', path: '/api/services/updater/status' });
+            const json = isObject(res?.json) ? res.json : {};
+            if (httpOk(res) && json.ok !== false) {
+              const last = isObject(json.lastCheck) ? json.lastCheck : {};
+              paintInfo({ currentVersion: json.currentVersion, ...last });
+            }
+          } catch { body.replaceChildren(element('p', '暂未读取到更新状态。', 'wh-note')); }
+        };
+        const runCheck = async () => {
+          if (!canUseConsole()) return;
+          checkBtn.disabled = true;
+          checkBtn.textContent = '检查中…';
+          try {
+            const res = await consoleCall({ method: 'POST', path: '/api/services/updater/check', body: {} });
+            const json = isObject(res?.json) ? res.json : {};
+            if (!httpOk(res) || json.ok === false) {
+              body.replaceChildren(element('p', json.error || '检查更新失败，请稍后重试。', 'wh-direct-alert wh-err'));
+            } else {
+              paintInfo(json);
+            }
+          } catch {
+            body.replaceChildren(element('p', '检查更新请求失败。', 'wh-direct-alert wh-err'));
+          } finally {
+            checkBtn.disabled = false;
+            checkBtn.textContent = '检查更新';
+          }
+        };
+        void loadStatus();
+        return card;
+      }
+
+      const radarState = { loaded: false, loading: false, busyId: '', preview: null, error: '', notice: '', packs: [] };
+      const mobileChanState = {
+        loaded: false, loading: false, saving: false, testing: false,
+        error: '', notice: '', testPreview: '',
+        data: null, provider: 'feishu', enabled: false, dryRun: true, outboundArmed: false,
+        webhookUrl: '', feishuSecret: '', telegramBotToken: '', telegramChatId: '', dailyLimit: '20',
+      };
+
+      function buildRadarPacksNode(repaint) {
+        const sec = element('section', '', 'wh-radar-section');
+        sec.setAttribute('aria-label', '场景雷达包');
+        const head = element('div', '', 'wh-radar-head');
+        const meta = element('div', '', 'wh-mem-subhead-meta');
+        meta.append(element('h3', '场景雷达包'), element('p', '一键预览并启用成套主动感知能力（保留原有凭据、仓库与关键词）。', 'wh-note'));
+        const refBtn = button(radarState.loading ? '刷新中…' : '刷新雷达包', () => { void loadRadarPacks(true, repaint); });
+        refBtn.disabled = radarState.loading;
+        head.append(meta, refBtn);
+        sec.append(head);
+
+        if (radarState.error) sec.append(element('p', radarState.error, 'wh-direct-alert wh-err'));
+        if (radarState.notice) sec.append(element('p', radarState.notice, 'wh-direct-alert wh-ok'));
+
+        if (radarState.preview) {
+          const pv = radarState.preview;
+          const pvBox = element('div', '', 'wh-radar-preview');
+          pvBox.append(element('strong', '变更预览：' + (pv.name || pv.packId) + '（干跑未写入）'));
+          if (pv.summary) pvBox.append(element('p', String(pv.summary), 'wh-note'));
+          const mods = Array.isArray(pv.changes || pv.modules) ? (pv.changes || pv.modules) : [];
+          if (mods.length) {
+            const list = element('p', '将启用/同步：' + mods.map(m => typeof m === 'string' ? m : (m.label || m.id || '')).filter(Boolean).join('、'), 'wh-direct-hint');
+            pvBox.append(list);
+          }
+          const pvBtns = element('div', '', 'wh-direct-card-actions');
+          const confirmBtn = button(radarState.busyId === pv.packId ? '应用中…' : '确认应用', () => { void applyRadarPack(pv.packId, false, repaint); });
+          confirmBtn.className = 'wh-primary';
+          confirmBtn.disabled = !!radarState.busyId;
+          pvBtns.append(confirmBtn, button('取消', () => { radarState.preview = null; repaint(); }));
+          pvBox.append(pvBtns);
+          sec.append(pvBox);
+        }
+
+        const grid = element('div', '', 'wh-radar-grid');
+        const packs = Array.isArray(radarState.packs) ? radarState.packs : [];
+        if (!packs.length && radarState.loading) {
+          sec.append(element('p', '正在读取场景雷达包…', 'wh-note'));
+        } else {
+          for (const pk of packs) {
+            const card = element('article', '', 'wh-direct-card wh-radar-card');
+            const cHead = element('div', '', 'wh-direct-card-head');
+            const titleLine = element('div', '', 'wh-radar-title');
+            titleLine.append(element('strong', pk.name || pk.id));
+            if (pk.badge) titleLine.append(element('span', pk.badge, 'wh-direct-badge'));
+            cHead.append(titleLine, element('span', (pk.active ? '已启用 ' : '') + (pk.activeCount ?? 0) + '/' + (pk.totalCount ?? 0),
+              'wh-direct-badge' + (pk.active ? ' wh-ok' : '')));
+            const actBtn = button(radarState.busyId === pk.id ? '预览中…' : '预览变更', () => { void applyRadarPack(pk.id, true, repaint); });
+            actBtn.className = pk.active ? '' : 'wh-primary';
+            actBtn.disabled = !!radarState.busyId;
+            card.append(cHead, element('p', pk.summary || '', 'wh-note'), actBtn);
+            grid.append(card);
+          }
+          sec.append(grid);
+        }
+        return sec;
+      }
+
+      async function loadRadarPacks(force, repaint) {
+        if (!canUseConsole() || (radarState.loading && !force)) return;
+        radarState.loading = true;
+        radarState.error = '';
+        repaint();
+        try {
+          const res = await consoleCall({ method: 'GET', path: '/api/life/radar-packs' });
+          const json = isObject(res?.json) ? res.json : {};
+          if (!httpOk(res) || json.ok === false) radarState.error = json.error || '读取场景雷达包失败。';
+          else { radarState.packs = Array.isArray(json.packs) ? json.packs : []; radarState.loaded = true; }
+        } catch { radarState.error = '无法连接场景雷达包接口。'; }
+        finally { radarState.loading = false; repaint(); }
+      }
+
+      async function applyRadarPack(packId, dryRun, repaint) {
+        if (radarState.busyId) return;
+        radarState.busyId = packId;
+        radarState.error = '';
+        radarState.notice = '';
+        repaint();
+        try {
+          const res = await consoleCall({ method: 'POST', path: '/api/life/radar-packs/apply', body: { packId, dryRun } });
+          const json = isObject(res?.json) ? res.json : {};
+          if (!httpOk(res) || json.ok === false) {
+            radarState.error = json.error || (dryRun ? '预览雷达包失败。' : '应用雷达包失败。');
+          } else if (dryRun) {
+            const pk = radarState.packs.find(p => p.id === packId) || {};
+            radarState.preview = { packId, name: pk.name || packId, summary: json.summary || json.message || pk.summary, changes: json.changes || json.modules || pk.modules };
+          } else {
+            radarState.preview = null;
+            radarState.notice = json.message || '场景雷达包已应用并实时生效。';
+            await Promise.all([loadRadarPacks(true, repaint), directAppsLoad(true)]);
+          }
+        } catch { radarState.error = '请求场景雷达包接口失败。'; }
+        finally { radarState.busyId = ''; repaint(); }
+      }
+
+      function buildMobileChannelNode(repaint) {
+        const st = mobileChanState;
+        const card = element('section', '', 'wh-direct-card wh-mobile-channel-card');
+        card.setAttribute('aria-label', '轻量手机推送通道');
+        const head = element('div', '', 'wh-direct-card-head');
+        const meta = element('div', '', 'wh-mem-subhead-meta');
+        meta.append(element('h3', '轻量手机推送（飞书 Webhook / Telegram）'), element('p', '三重硬锁保护：默认关闭、默认干跑、未武装绝不真实外发。', 'wh-note'));
+        const locks = isObject(st.data?.locks) ? st.data.locks : { enabled: st.enabled, dryRun: st.dryRun, outboundArmed: st.outboundArmed };
+        const lockBar = element('div', '', 'wh-direct-card-actions');
+        lockBar.append(
+          element('span', locks.enabled ? '已开启' : '未开启', 'wh-direct-badge' + (locks.enabled ? ' wh-ok' : '')),
+          element('span', locks.dryRun !== false ? '干跑保护' : '实发模式', 'wh-direct-badge' + (locks.dryRun !== false ? ' wh-ok' : ' wh-warn')),
+          element('span', locks.outboundArmed ? '已武装' : '未武装', 'wh-direct-badge' + (locks.outboundArmed ? ' wh-warn' : ' wh-ok')),
+        );
+        head.append(meta, lockBar);
+        card.append(head);
+
+        if (st.error) card.append(element('p', st.error, 'wh-direct-alert wh-err'));
+        if (st.notice) card.append(element('p', st.notice, 'wh-direct-alert wh-ok'));
+
+        const provRow = element('div', '', 'wh-direct-presets');
+        for (const [id, lbl] of [['feishu', '飞书自定义机器人'], ['telegram', 'Telegram Bot']]) {
+          const b = button(lbl, () => { st.provider = id; repaint(); });
+          b.className = 'wh-direct-chip' + (st.provider === id ? ' wh-active' : '');
+          provRow.append(b);
+        }
+        card.append(provRow);
+
+        const form = element('div', '', 'wh-direct-form-grid');
+        if (st.provider === 'feishu') {
+          const wLabel = element('label', 'Webhook URL（保存后掩码显示）');
+          const wIn = element('input');
+          wIn.type = 'password';
+          wIn.placeholder = st.data?.channel?.webhookConfigured ? '已配置（留空保留原值）' : 'https://open.feishu.cn/open-apis/bot/v2/hook/...';
+          wIn.value = st.webhookUrl;
+          wIn.oninput = () => { st.webhookUrl = wIn.value; };
+          wLabel.append(wIn);
+          const sLabel = element('label', '加签密钥（可选）');
+          const sIn = element('input');
+          sIn.type = 'password';
+          sIn.placeholder = st.data?.channel?.secretConfigured ? '已配置（留空保留原值）' : '可选签名密钥';
+          sIn.value = st.feishuSecret;
+          sIn.oninput = () => { st.feishuSecret = sIn.value; };
+          sLabel.append(sIn);
+          form.append(wLabel, sLabel);
+        } else {
+          const tLabel = element('label', 'Bot Token（保存后掩码显示）');
+          const tIn = element('input');
+          tIn.type = 'password';
+          tIn.placeholder = st.data?.channel?.telegramTokenConfigured ? '已配置（留空保留原值）' : 'Bot Token';
+          tIn.value = st.telegramBotToken;
+          tIn.oninput = () => { st.telegramBotToken = tIn.value; };
+          tLabel.append(tIn);
+          const cLabel = element('label', 'Chat ID');
+          const cIn = element('input');
+          cIn.type = 'text';
+          cIn.placeholder = '例如 123456789';
+          cIn.value = st.telegramChatId;
+          cIn.oninput = () => { st.telegramChatId = cIn.value; };
+          cLabel.append(cIn);
+          form.append(tLabel, cLabel);
+        }
+        const dLabel = element('label', '每日推送上限');
+        const dIn = element('input');
+        dIn.type = 'number'; dIn.min = '1'; dIn.max = '200'; dIn.value = st.dailyLimit;
+        dIn.oninput = () => { st.dailyLimit = dIn.value; };
+        dLabel.append(dIn);
+        form.append(dLabel);
+        card.append(form);
+
+        const toggles = element('div', '', 'wh-ft-checks');
+        const mkChk = (lbl, checked, onChange) => {
+          const l = element('label', '', 'wh-fr-check');
+          const cb = element('input'); cb.type = 'checkbox'; cb.checked = checked;
+          cb.onchange = () => onChange(cb.checked);
+          l.append(cb, element('span', lbl));
+          return l;
+        };
+        toggles.append(
+          mkChk('启用手机推送通道', st.enabled, v => { st.enabled = v; }),
+          mkChk('保持干跑模式（仅预览不外发）', st.dryRun, v => { st.dryRun = v; }),
+          mkChk('武装外发开关（解除拦截）', st.outboundArmed, v => { st.outboundArmed = v; }),
+        );
+        card.append(toggles);
+
+        const btns = element('div', '', 'wh-direct-card-actions');
+        const saveBtn = button(st.saving ? '保存中…' : '保存通道设置', () => { void saveMobileChannel(repaint); });
+        saveBtn.className = 'wh-primary';
+        saveBtn.disabled = st.saving;
+        const testBtn = button(st.testing ? '校验中…' : '验证载荷（不外发）', () => { void testMobileChannel(repaint); });
+        testBtn.disabled = st.testing;
+        btns.append(saveBtn, testBtn);
+        card.append(btns);
+        if (st.testPreview) card.append(element('pre', st.testPreview, 'wh-log wh-mc-preview'));
+        return card;
+      }
+
+      async function loadMobileChannel(force, repaint) {
+        if (!canUseConsole() || (mobileChanState.loading && !force)) return;
+        mobileChanState.loading = true;
+        try {
+          const res = await consoleCall({ method: 'GET', path: '/api/services/mobile-channel/status' });
+          const json = isObject(res?.json) ? res.json : {};
+          if (httpOk(res) && json.ok !== false) {
+            mobileChanState.data = json;
+            mobileChanState.loaded = true;
+            if (isObject(json.locks)) {
+              mobileChanState.enabled = json.locks.enabled === true;
+              mobileChanState.dryRun = json.locks.dryRun !== false;
+              mobileChanState.outboundArmed = json.locks.outboundArmed === true;
+            }
+            if (json.channel?.provider === 'telegram' || json.channel?.provider === 'feishu') {
+              mobileChanState.provider = json.channel.provider;
+            }
+            if (json.channel?.dailyLimit) mobileChanState.dailyLimit = String(json.channel.dailyLimit);
+          }
+        } catch { /* keep quiet until user interacts */ }
+        finally { mobileChanState.loading = false; repaint(); }
+      }
+
+      async function saveMobileChannel(repaint) {
+        const st = mobileChanState;
+        st.saving = true; st.error = ''; st.notice = ''; repaint();
+        try {
+          const body = {
+            provider: st.provider,
+            enabled: st.enabled,
+            dryRun: st.dryRun,
+            outboundArmed: st.outboundArmed,
+            dailyLimit: Number(st.dailyLimit) || 20,
+          };
+          if (st.provider === 'feishu') {
+            const hookVal = st.webhookUrl.trim();
+            const sigVal = st.feishuSecret.trim();
+            if (hookVal) Object.assign(body, { webhookUrl: hookVal });
+            if (sigVal) Object.assign(body, { feishuSecret: sigVal });
+          } else {
+            const botVal = st.telegramBotToken.trim();
+            const chatVal = st.telegramChatId.trim();
+            if (botVal) Object.assign(body, { telegramBotToken: botVal });
+            if (chatVal) Object.assign(body, { telegramChatId: chatVal });
+          }
+          const res = await consoleCall({ method: 'POST', path: '/api/services/mobile-channel/save', body });
+          const json = isObject(res?.json) ? res.json : {};
+          if (!httpOk(res) || json.ok === false) st.error = json.error || '保存推送通道失败。';
+          else {
+            st.webhookUrl = ''; st.feishuSecret = ''; st.telegramBotToken = '';
+            st.notice = '轻量手机推送通道设置已保存。';
+            await loadMobileChannel(true, repaint);
+          }
+        } catch { st.error = '保存请求失败。'; }
+        finally { st.saving = false; repaint(); }
+      }
+
+      async function testMobileChannel(repaint) {
+        const st = mobileChanState;
+        st.testing = true; st.error = ''; st.notice = ''; st.testPreview = ''; repaint();
+        try {
+          const res = await consoleCall({ method: 'POST', path: '/api/services/mobile-channel/test', body: { dryRun: true, text: '小鲸鱼干跑载荷验证：通道配置正常（未真实外发）。' } });
+          const json = isObject(res?.json) ? res.json : {};
+          if (!httpOk(res) || json.ok === false) st.error = json.error || '载荷验证失败。';
+          else {
+            st.notice = json.message || '干跑载荷校验通过（未向外发送真实消息）。';
+            if (json.payload || json.preview) st.testPreview = JSON.stringify(json.payload || json.preview, null, 2);
+          }
+        } catch { st.error = '校验请求失败。'; }
+        finally { st.testing = false; repaint(); }
       }
 
       function cxDirectAppsPanel() {
@@ -25996,7 +27084,22 @@ window.__ModuleLoader__.load({
         }
         if (page === 'system') {
           content.append(cxAppearancePanel());
+          if (canUseConsole()) {
+            const onbRow = element('section', '', 'wh-direct-card wh-reopen-onboard');
+            const oHead = element('div', '', 'wh-direct-card-head');
+            const oMeta = element('div', '', 'wh-mem-subhead-meta');
+            oMeta.append(element('h3', '新手引导'), element('p', '重新打开 3 步快速引导，检测本机模型或生成 30 秒论文 / GitHub 速递。', 'wh-note'));
+            const reopenBtn = button('重新打开新手引导', () => openFirstRunWizard());
+            reopenBtn.className = 'wh-primary';
+            oHead.append(oMeta, reopenBtn);
+            onbRow.append(oHead);
+            content.append(onbRow);
+          }
           content.append(cxModelsSettingsPanel({ initial: servicesStatus }));
+          if (canUseConsole()) {
+            content.append(cxDiagnoseCard());
+            content.append(cxUpdaterCard());
+          }
           drawNotificationSettings();
         }
         const brief = page === 'home' || page === 'calendar' ? todayBrief() : null;
@@ -26119,8 +27222,12 @@ window.__ModuleLoader__.load({
             }
           }
         }
-        if (page === 'home') drawProactiveBrief();
+        if (page === 'home') {
+          drawProactiveBrief();
+          if (canUseConsole()) content.append(cxTokenBillCard());
+        }
         scheduleStandaloneAutoConnect();
+        if (canUseConsole() && !firstRunChecked) void maybeAutoOpenFirstRunWizard();
         if (page !== 'system') return;
         if (!(snap && api.local === true && validPort(current.consolePort))) {
           content.append(element('p', api.local ? '未核对本机控制台端口，已隐藏快捷入口。' : '远程工作台不提供本机控制台入口。'));
@@ -29628,11 +30735,87 @@ window.__ModuleLoader__.load({
       .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail-summary,.wh-tag-label,.wh-tag-empty,.wh-tag-hint,.wh-gh-picker-meta){
         color:#c6daf7
       }
+      /* ── 阶段 1–4 · 新手引导、成长周报图谱、透明 Token 账单、雷达包、手机推送、诊断与更新 ── */
+      .wh-workspace .wh-first-run-dialog{width:min(680px,calc(100vw - 24px));max-height:calc(100dvh - 36px);overflow:auto;padding:clamp(16px,3.5vw,24px);border-radius:18px;background:var(--wh-paper);color:var(--wh-text);border:1px solid var(--wh-line);box-shadow:var(--wh-float)}
+      .wh-workspace .wh-fr-box{display:grid;gap:8px;margin:10px 0}
+      .wh-workspace .wh-fr-row,.wh-workspace .wh-fr-probe-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--wh-line);border-radius:11px;background:var(--wh-fog)}
+      .wh-workspace .wh-fr-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+      .wh-workspace .wh-ctrl-pill.wh-active{background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action)}
+      .wh-workspace .wh-fr-check{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--wh-text);cursor:pointer;margin:4px 0}
+      .wh-workspace .wh-fr-select{min-height:36px;padding:6px 10px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:13px;margin:4px 0;width:100%;max-width:320px}
+      .wh-workspace .wh-fr-results,.wh-workspace .wh-fr-sub{display:grid;gap:8px;margin-top:8px}
+      .wh-workspace .wh-fr-mini-card{display:flex;flex-direction:column;gap:3px;padding:9px 11px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-fog);font-size:12.5px}
+      .wh-workspace .wh-weekly-panel{display:flex;flex-direction:column;gap:14px;max-width:880px;min-width:0}
+      .wh-workspace .wh-weekly-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;align-items:start}
+      .wh-workspace .wh-weekly-list,.wh-workspace .wh-weekly-facts{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+      .wh-workspace .wh-weekly-list li{font-size:13px;line-height:1.5;padding:6px 9px;border-radius:8px;background:var(--wh-fog);overflow-wrap:anywhere}
+      .wh-workspace .wh-weekly-fact-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-fog)}
+      .wh-workspace .wh-weekly-fact-text{flex:1 1 200px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+      .wh-workspace .wh-mem-graph-wrap{width:100%;overflow:hidden;border-radius:12px;background:var(--wh-fog);border:1px solid var(--wh-line);padding:8px;box-sizing:border-box}
+      .wh-workspace .wh-mem-graph-svg{display:block;width:100%;height:auto;max-height:300px}
+      .wh-workspace .wh-mem-graph-edge{stroke:color-mix(in srgb,var(--wh-accent) 42%,transparent)}
+      .wh-workspace .wh-mem-graph-label{font-size:11px;fill:var(--wh-text);font-weight:500}
+      .wh-workspace .wh-token-bill-card{margin-top:14px}
+      .wh-workspace .wh-token-bill-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+      .wh-workspace .wh-token-bill-col{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;border:1px solid var(--wh-line);background:var(--wh-fog)}
+      .wh-workspace .wh-token-bill-col.wh-ok{border-color:var(--wh-ok-line);background:var(--wh-ok-bg)}
+      .wh-workspace .wh-token-bill-col h4{margin:0;font-size:13.5px;font-weight:650}
+      .wh-workspace .wh-token-bill-stats{display:grid;gap:6px}
+      .wh-workspace .wh-token-bill-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
+      .wh-workspace .wh-token-bill-row strong{font-variant-numeric:tabular-nums;font-weight:650}
+      .wh-workspace .wh-token-bill-disclaimer{display:block;margin-top:8px;color:var(--wh-muted);font-size:12px;line-height:1.5}
+      .wh-workspace .wh-radar-section{display:flex;flex-direction:column;gap:10px;margin:4px 0 8px}
+      .wh-workspace .wh-radar-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-radar-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:start}
+      .wh-workspace .wh-radar-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+      .wh-workspace .wh-radar-preview{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;border:1px solid color-mix(in srgb,var(--wh-accent) 42%,var(--wh-line));background:var(--wh-soft)}
+      .wh-workspace .wh-mobile-channel-card{margin-top:6px}
+      .wh-workspace .wh-mc-preview{max-height:180px;overflow:auto;font-size:12px;margin:6px 0 0}
+      .wh-workspace .wh-diagnose-card,.wh-workspace .wh-updater-card,.wh-workspace .wh-reopen-onboard{margin:14px 0}
+      .wh-workspace .wh-diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:8px}
+      .wh-workspace .wh-diag-tile{display:flex;flex-direction:column;gap:4px;padding:11px 13px;border:1px solid var(--wh-line);border-radius:11px;background:var(--wh-fog)}
+      .wh-workspace .wh-diag-tile-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+      .wh-workspace .wh-diag-tile small{color:var(--wh-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+      .wh-workspace .wh-diag-heals{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+      .wh-workspace .wh-diag-heals h4{margin:0;font-size:13px;font-weight:650}
+      .wh-workspace .wh-direct-badge.wh-err-badge{color:var(--wh-attention);border-color:color-mix(in srgb,var(--wh-attention) 44%,var(--wh-line));background:color-mix(in srgb,var(--wh-attention) 12%,transparent)}
+      .wh-workspace .wh-updater-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0;font-size:12.5px}
+      .wh-workspace .wh-updater-meta code{font-size:11.5px;padding:2px 6px;border-radius:6px;background:var(--wh-fog);border:1px solid var(--wh-line)}
+      .wh-workspace :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button:not(.wh-mem-tab):not(.wh-ctrl-pill):not(.wh-tag-chip-del):not(.wh-direct-chip){
+        min-height:34px;padding:6px 13px;border-radius:10px;border:1px solid var(--wh-line);
+        background:var(--wh-paper);color:var(--wh-text);font:inherit;font-size:13px;font-weight:550;cursor:pointer;white-space:nowrap
+      }
+      .wh-workspace :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button:not(.wh-mem-tab):not(.wh-ctrl-pill):not(.wh-tag-chip-del):not(.wh-direct-chip):hover:not(:disabled){
+        border-color:var(--wh-accent);background:var(--wh-soft)
+      }
+      .wh-workspace :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button.wh-primary{
+        background:var(--wh-action);border-color:var(--wh-action);color:var(--wh-on-action)
+      }
+      .wh-workspace :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button.wh-primary:hover:not(:disabled){
+        background:var(--wh-action-hover,var(--wh-accent));border-color:var(--wh-action-hover,var(--wh-accent))
+      }
+      .wh-workspace :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button:disabled{opacity:.56;cursor:default}
+      .wh-workspace[data-appearance="standard"] :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button:not(.wh-primary):not(.wh-mem-tab):not(.wh-ctrl-pill):not(.wh-tag-chip-del):not(.wh-direct-chip){
+        background:rgba(13,30,58,0.78);border-color:rgba(126,200,255,0.3);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-weekly-panel,.wh-token-bill-card,.wh-radar-section,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard,.wh-first-run-dialog) button.wh-primary{
+        background:#5874d6;border-color:#7490eb;color:#ffffff
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-first-run-dialog,.wh-weekly-panel .wh-direct-card,.wh-token-bill-card,.wh-radar-card,.wh-mobile-channel-card,.wh-diagnose-card,.wh-updater-card,.wh-reopen-onboard){
+        background:rgba(11,25,48,0.84);border-color:rgba(116,176,255,0.24);color:#eaf2ff;
+        backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15)
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-fr-row,.wh-fr-probe-row,.wh-fr-mini-card,.wh-fr-select,.wh-weekly-list li,.wh-weekly-fact-row,.wh-mem-graph-wrap,.wh-token-bill-col,.wh-diag-tile,.wh-updater-meta code){
+        background:rgba(8,20,40,0.78);border-color:rgba(116,176,255,0.24);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] .wh-radar-preview{background:rgba(77,107,254,0.18);border-color:rgba(126,200,255,0.42);color:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-mem-graph-label{fill:#eaf2ff}
+      .wh-workspace[data-appearance="standard"] .wh-token-bill-disclaimer,.wh-workspace[data-appearance="standard"] .wh-diag-tile small{color:#c6daf7}
       @media (max-width:420px){
-        .wh-workspace .wh-dream-stages,.wh-workspace .wh-dream-assoc-grid,.wh-workspace .wh-gov-token-grid{
+        .wh-workspace .wh-dream-stages,.wh-workspace .wh-dream-assoc-grid,.wh-workspace .wh-gov-token-grid,.wh-workspace .wh-weekly-cols,.wh-workspace .wh-token-bill-cols,.wh-workspace .wh-radar-grid,.wh-workspace .wh-diag-grid{
           grid-template-columns:minmax(0,1fr)
         }
-        .wh-workspace .wh-mem-tabs{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+        .wh-workspace .wh-mem-tabs{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
         .wh-workspace .wh-mem-tab{padding:5px 6px;font-size:12px;text-align:center}
       }
       `,

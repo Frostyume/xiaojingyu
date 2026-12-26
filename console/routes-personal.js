@@ -9,7 +9,13 @@ import {
   probeCalendarSource as defaultProbeCalendarSource,
   probeMailRule as defaultProbeMailRule,
   buildOnboardingSummary as defaultBuildOnboardingSummary,
+  readOnboardingState as defaultReadOnboardingState,
+  writeOnboardingState as defaultWriteOnboardingState,
+  isAlreadyConfigured as defaultIsAlreadyConfigured,
+  detectLocalModels as defaultDetectLocalModels,
+  buildQuickValuePreview as defaultBuildQuickValuePreview,
 } from '../runtime/kernel/onboarding.js';
+import { validateMobileChannelConfig as defaultValidateMobileChannelConfig } from '../channels/notify/webhook.js';
 import {
   buildProactiveBrief as defaultBuildProactiveBrief,
   selectPkmKeywords as defaultSelectPkmKeywords,
@@ -82,6 +88,12 @@ export function createPersonalRouteHandler(deps = {}) {
   const probeCalendarSource = pick('probeCalendarSource', defaultProbeCalendarSource);
   const probeMailRule = pick('probeMailRule', defaultProbeMailRule);
   const buildOnboardingSummary = pick('buildOnboardingSummary', defaultBuildOnboardingSummary);
+  const readOnboardingState = pick('readOnboardingState', defaultReadOnboardingState);
+  const writeOnboardingState = pick('writeOnboardingState', defaultWriteOnboardingState);
+  const isAlreadyConfigured = pick('isAlreadyConfigured', defaultIsAlreadyConfigured);
+  const detectLocalModels = pick('detectLocalModels', defaultDetectLocalModels);
+  const buildQuickValuePreview = pick('buildQuickValuePreview', defaultBuildQuickValuePreview);
+  const validateMobileChannelConfig = pick('validateMobileChannelConfig', defaultValidateMobileChannelConfig);
   const buildProactiveBrief = pick('buildProactiveBrief', defaultBuildProactiveBrief);
   const selectPkmKeywords = pick('selectPkmKeywords', defaultSelectPkmKeywords);
   const extractDocument = pick('extractDocument', defaultExtractDocument);
@@ -357,14 +369,92 @@ export function createPersonalRouteHandler(deps = {}) {
   return async function handlePersonalRequest({ req, url, readBody, sendJson }) {
     if (req.method === 'GET' && url.pathname === '/api/onboarding/status') {
       const cfg = getCfg();
+      const status = { mode: getCurrentMode(), dshReady: Boolean(isDshReady()), snowluma: snowlumaHealthSnapshot() };
+      const state = readOnboardingState(getStateDir());
+      const detectedHint = {
+        hasReadyLlm: Boolean(
+          status.dshReady
+          || cfg?.dsh?.baseUrl || cfg?.dsh?.apiKey || cfg?.dsh?.authToken || cfg?.dsh?.model
+          || (Array.isArray(cfg?.providers) && cfg.providers.some((p) => p && (p.baseUrl || p.apiKeyEnv)))
+        ),
+      };
+      const alreadyConfigured = isAlreadyConfigured({ cfg, status, detected: detectedHint });
+      const shouldShowWizard = !(state.completed || state.dismissed || alreadyConfigured);
       sendJson({
         ok: true,
         presets: ONBOARDING_PRESETS,
-        summary: buildOnboardingSummary({
-          cfg,
-          status: { mode: getCurrentMode(), dshReady: Boolean(isDshReady()), snowluma: snowlumaHealthSnapshot() }
-        })
+        summary: buildOnboardingSummary({ cfg, status }),
+        state,
+        alreadyConfigured,
+        shouldShowWizard,
+        previewModeAvailable: true,
       });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/detect-models') {
+      const body = await readBody(16 * 1024).catch(() => ({}));
+      const detected = await detectLocalModels({
+        cfg: getCfg(),
+        ollamaBaseUrl: typeof body?.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined,
+        timeoutMs: 1500,
+      });
+      sendJson(detected);
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/quick-value') {
+      const body = await readBody(64 * 1024);
+      const preview = await buildQuickValuePreview({
+        homepageUrl: typeof body?.homepageUrl === 'string' ? body.homepageUrl : '',
+        interests: Array.isArray(body?.interests) ? body.interests : [],
+        githubOwner: typeof body?.githubOwner === 'string' ? body.githubOwner : '',
+        mode: body?.mode === 'live' ? 'live' : 'preview',
+      });
+      if (!preview.ok) {
+        sendJson(preview, 400);
+        return true;
+      }
+      let savedKeywords = false;
+      if (body?.save === true && preview.keywords.length > 0) {
+        try {
+          const cfgFile = path.join(getRoot(), 'config.json');
+          const disk = readConfigObject(cfgFile);
+          const sim = asPlainObject(disk.simulation);
+          const life = asPlainObject(sim.lifeButler);
+          const mods = asPlainObject(life.modules);
+          const paper = asPlainObject(mods.paper);
+          paper.keywords = [...preview.keywords].slice(0, 20);
+          mods.paper = paper;
+          life.modules = mods;
+          sim.lifeButler = life;
+          disk.simulation = sim;
+          writeConfigFile(disk, { tag: 'onboarding-quick-value' });
+          const cfg = getCfg();
+          if (cfg && typeof cfg === 'object') {
+            const cSim = asPlainObject(cfg.simulation);
+            const cLife = asPlainObject(cSim.lifeButler);
+            const cMods = asPlainObject(cLife.modules);
+            cMods.paper = { ...asPlainObject(cMods.paper), keywords: [...paper.keywords] };
+            cLife.modules = cMods;
+            cSim.lifeButler = cLife;
+            cfg.simulation = cSim;
+          }
+          savedKeywords = true;
+        } catch (err) {
+          sendJson({ ...preview, savedKeywords: false, saveError: String(err?.message || err) }, 500);
+          return true;
+        }
+      }
+      sendJson({ ...preview, savedKeywords });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/complete') {
+      const body = await readBody(16 * 1024);
+      const nextState = writeOnboardingState(getStateDir(), {
+        ...(body?.completed !== undefined ? { completed: body.completed === true } : { completed: true }),
+        ...(body?.dismissed !== undefined ? { dismissed: body.dismissed === true } : {}),
+        ...(body?.previewMode !== undefined ? { previewMode: body.previewMode === true } : {}),
+      });
+      sendJson({ ok: true, state: nextState, shouldShowWizard: false });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/onboarding/probe') {
@@ -380,6 +470,54 @@ export function createPersonalRouteHandler(deps = {}) {
       }
       if (kind === 'mail') {
         sendJson(probeMailRule({ allowedRecipients: body.allowedRecipients, dailyLimit: body.dailyLimit }));
+        return true;
+      }
+      if (kind === 'ollama') {
+        const detected = await detectLocalModels({
+          cfg: {},
+          ollamaBaseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+          timeoutMs: 1500,
+        });
+        sendJson({
+          ok: detected.ollama.reachable,
+          kind: 'ollama',
+          ollama: detected.ollama,
+          message: detected.ollama.reachable
+            ? `本机 Ollama 可用，检测到 ${detected.ollama.models.length} 个模型`
+            : '未检测到本机 Ollama（127.0.0.1:11434）',
+        });
+        return true;
+      }
+      if (kind === 'llm') {
+        const detected = await detectLocalModels({ cfg: getCfg(), timeoutMs: 1500 });
+        sendJson({
+          ok: detected.hasReadyLlm || Boolean(isDshReady()),
+          kind: 'llm',
+          dshReady: Boolean(isDshReady()),
+          hasReadyLlm: detected.hasReadyLlm,
+          providersCount: detected.providers.length,
+          message: isDshReady() ? 'DSH 思考引擎已就绪' : (detected.hasReadyLlm ? '已检测到可用模型提供方' : '暂未检测到可用模型'),
+        });
+        return true;
+      }
+      if (kind === 'qq') {
+        const qq = snowlumaHealthSnapshot() || {};
+        sendJson({
+          ok: Boolean(qq.connected),
+          kind: 'qq',
+          connected: Boolean(qq.connected),
+          message: qq.connected ? 'QQ 网关已连接' : 'QQ 网关未连接（免 QQ 预览/桌面模式仍可正常使用）',
+        });
+        return true;
+      }
+      if (kind === 'mobile-channel') {
+        const check = validateMobileChannelConfig(body.config || body);
+        sendJson({
+          ok: check.ok,
+          kind: 'mobile-channel',
+          dryRun: true,
+          ...(check.ok ? { provider: check.provider, endpointHost: check.endpointHost, message: '手机推送通道参数与白名单校验通过（纯干跑，未外发）' } : { code: check.code, message: check.message }),
+        }, check.ok ? 200 : 400);
         return true;
       }
       sendJson({ ok: false, code: 'probe-kind-invalid', message: '不支持的试检类型' }, 400);
