@@ -5,7 +5,7 @@
 import { sanitizeTitle } from '../../kernel/redact.js';
 
 const API = 'https://api.github.com';
-const MAX_REPOS = 20;
+const MAX_REPOS = 30;
 const MAX_EVENTS = 30;
 const MAX_KNOWN = 300;
 const MAX_RELEASES = 30;
@@ -253,13 +253,107 @@ function isStopError(error) {
   return name === 'LifeAuthError' || name === 'LifeQuotaError' || Number(error?.status) === 401;
 }
 
+/**
+ * 只读发现当前 Token 可访问的主力 GitHub 仓库（含组织/协作仓库）。
+ * Token 仅放在请求头，绝不进入 URL、日志或返回体。
+ */
+export async function discoverAccessibleRepos({
+  http,
+  token = '',
+  includeOrgs = true,
+  excludeOwners = [],
+  excludeRepos = [],
+  activeWithinDays = 180,
+  includeForks = false,
+  limit = MAX_REPOS,
+  nowMs = Date.now(),
+} = {}) {
+  const cleanToken = String(token ?? '').trim();
+  if (!cleanToken) return { repos: [], total: 0, error: 'missing-token' };
+  const affiliation = includeOrgs === false ? 'owner,collaborator' : 'owner,collaborator,organization_member';
+  const url = `${API}/user/repos?affiliation=${affiliation}&sort=pushed&per_page=100`;
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    authorization: `Bearer ${cleanToken}`,
+  };
+  let response;
+  try {
+    response = await http.fetch(url, { headers });
+  } catch (error) {
+    return { repos: [], total: 0, error: String(error?.message ?? error).slice(0, 160) };
+  }
+  const status = Number(response?.status);
+  if (!Number.isFinite(status) || status < 200 || status >= 300) {
+    const statusLabel = Number.isFinite(status) && status > 0 ? `HTTP ${status}` : '未知状态';
+    return { repos: [], total: 0, error: `GitHub 可访问仓库列表请求失败（${statusLabel}）` };
+  }
+  let raw;
+  try {
+    raw = JSON.parse(response.body);
+  } catch {
+    return { repos: [], total: 0, error: 'GitHub 可访问仓库列表响应不是合法 JSON' };
+  }
+  if (!Array.isArray(raw)) return { repos: [], total: 0, error: '仓库列表格式异常' };
+  const excludedOwnerSet = new Set((Array.isArray(excludeOwners) ? excludeOwners : []).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean));
+  const excludedRepoSet = new Set((Array.isArray(excludeRepos) ? excludeRepos : []).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean));
+  const days = Math.max(7, Math.min(730, Math.round(Number(activeWithinDays) || 180)));
+  const cutoff = nowMs - days * 86_400_000;
+  const cap = Math.max(1, Math.min(100, Math.round(Number(limit) || MAX_REPOS)));
+
+  const filtered = [];
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue;
+    const fullName = String(r.full_name ?? '').trim();
+    if (!REPO_RE.test(fullName)) continue;
+    if (r.archived === true) continue;
+    if (r.fork === true && includeForks !== true) continue;
+    const owner = String(r.owner?.login ?? '').trim();
+    if (owner && excludedOwnerSet.has(owner.toLowerCase())) continue;
+    if (excludedRepoSet.has(fullName.toLowerCase())) continue;
+    const pushedMs = isoMs(r.pushed_at);
+    if (pushedMs != null && pushedMs < cutoff) continue;
+    filtered.push({
+      repo: fullName,
+      owner,
+      private: Boolean(r.private),
+      pushedAt: String(r.pushed_at ?? ''),
+      stars: num(r.stargazers_count),
+      openIssues: num(r.open_issues_count),
+    });
+  }
+  return { repos: filtered.slice(0, cap), total: filtered.length };
+}
+
 export default {
   id: 'github',
   maxBytes: 1024 * 1024,
   allowedHosts,
   async sync({ config, http, now, cursor, preview = false, recordPulls }) {
     const nowMs = now();
-    const repos = normalizeRepoList(config?.repos);
+    const configuredRepos = normalizeRepoList(config?.repos);
+    let repos = configuredRepos;
+    let discoveredCount = 0;
+    if (config?.autoSyncRepos === true && config?.token) {
+      try {
+        const disc = await discoverAccessibleRepos({
+          http,
+          token: config.token,
+          includeOrgs: config.includeOrgs !== false,
+          excludeOwners: config.excludeOwners,
+          excludeRepos: config.excludeRepos,
+          activeWithinDays: config.activeWithinDays,
+          limit: MAX_REPOS,
+          nowMs,
+        });
+        if (Array.isArray(disc?.repos) && disc.repos.length > 0) {
+          discoveredCount = disc.repos.length;
+          repos = normalizeRepoList([...configuredRepos, ...disc.repos.map((r) => r.repo)]);
+        }
+      } catch {
+        // 发现异常时优雅回退仅同步显式配置仓库
+      }
+    }
     const previous = parseCursor(cursor);
     const prevRepos = previous?.repos && typeof previous.repos === 'object' ? { ...previous.repos } : {};
     const headers = {
@@ -334,6 +428,7 @@ export default {
         repos: results,
         errors,
         anonymous: !config?.token,
+        discoveredCount,
         changes: results.reduce((sum, item) => sum + (item.issues?.length ?? 0) + (item.pulls?.length ?? 0) + (item.releases?.length ?? 0), 0)
       }
     };

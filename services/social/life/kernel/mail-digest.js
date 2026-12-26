@@ -95,6 +95,47 @@ function pruneSeen(seenObj, nowMs) {
   return Object.fromEntries(entries.slice(0, CURSOR_MAX_KEYS));
 }
 
+const SENSITIVE_BODY_RE = new RegExp(
+  [
+    '(?:验证码|校验码|动态码|安全码|登录码|登陆码|授权码|确认码|一次性密码|动态口令|密码重置|重置密码|找回密码|通行密钥|双因素|双重验证|两步验证|安全验证|支付密码|交易密码|银行卡验证码|cvv|passcode|otp|2fa|mfa|verification\\s*code|password\\s*reset|reset\\s*(?:your\\s+)?password|magic\\s*link|security\\s*code|login\\s*code|reset\\s*code|confirm(?:ation)?\\s*code|following\\s*code|one[-\\s]?time\\s*(?:password|passcode|code|pin|link))',
+    '\\b(?:use|enter|input)\\s+(?:the\\s+)?(?:following\\s+)?(?:code|pin)\\b',
+    '\\byour\\s+(?:code|pin)\\s*(?:is|:)',
+    '\\b(?:use|enter|input)\\s+(?<!\\d)\\d{4,8}(?!\\d)\\s+to\\s+(?:confirm|verify|reset|sign[-\\s]?in|log[-\\s]?in|authenticate|complete|approve|authorize|unlock)\\b',
+    '(?<!\\d)\\d{4,8}(?!\\d)\\s+to\\s+(?:confirm|verify|reset|sign[-\\s]?in|log[-\\s]?in|authenticate|approve|authorize|unlock)\\b',
+    '\\b(?:token|reset_token|auth_code|verify_code)=[A-Za-z0-9._-]{8,}',
+  ].join('|'),
+  'iu'
+);
+
+export function isSensitiveMailBody(text) {
+  const norm = normalizeForMatch(text).trim();
+  if (!norm) return false;
+  if (SENSITIVE_PHRASE_RE.test(norm)) return true;
+  if (SENSITIVE_BODY_RE.test(norm)) {
+    if (/(?:reset_token|auth_code|verify_code|token)=|password\s*reset|重置密码|找回密码|magic\s*link|cvv/iu.test(norm)) return true;
+    if (DIGIT_TOKEN_RE.test(norm)) return true;
+  }
+  if (STANDALONE_6_DIGIT_PHRASE_RE.test(norm)) return true;
+  return false;
+}
+
+export function summarizeMailFallback(snippet, maxChars = 85) {
+  const cap = Math.max(20, Math.min(240, Math.round(Number(maxChars) || 85)));
+  const cleaned = String(snippet ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/https?:\/\/\S+|www\.\S+/gi, '[链接]')
+    .replace(/\n{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (Array.from(cleaned).length <= cap) return cleaned;
+  const slice = Array.from(cleaned).slice(0, cap).join('');
+  const cut = Math.max(slice.lastIndexOf('。'), slice.lastIndexOf('；'), slice.lastIndexOf('!'), slice.lastIndexOf('？'), slice.lastIndexOf('. '));
+  if (cut >= Math.floor(cap * 0.45)) return slice.slice(0, cut + 1).trim();
+  const ws = slice.lastIndexOf(' ');
+  return `${(ws >= Math.floor(cap * 0.6) ? slice.slice(0, ws) : slice).trim()}…`;
+}
+
 export function isSensitiveMailHeader({ subject = '', from = '' } = {}) {
   const subj = normalizeForMatch(subject);
   const sender = normalizeForMatch(from);
@@ -169,6 +210,8 @@ export function filterAndDedupMailDigest({
 
   const maxPerAccount = Math.max(1, Math.min(20, Math.round(Number(module?.maxPerAccount) || 8)));
   const importantOnly = module?.importantOnly === true;
+  const summarizeBody = module?.summarizeBody !== false;
+  const maxSummaryChars = Math.max(30, Math.min(240, Math.round(Number(module?.maxSummaryChars) || 90)));
   const keywords = Array.isArray(module?.keywords) ? module.keywords : [];
 
   let filteredSensitive = 0;
@@ -193,7 +236,7 @@ export function filterAndDedupMailDigest({
       const key = `${rawAlias}:${uid}`;
       if (!preview && prevSeen[key]) continue;
 
-      if (isSensitiveMailHeader(item)) {
+      if (isSensitiveMailHeader(item) || item.bodySensitive === true || isSensitiveMailBody(item.snippet || '')) {
         nextSeen[key] = nowMs;
         filteredSensitive += 1;
         continue;
@@ -207,7 +250,16 @@ export function filterAndDedupMailDigest({
 
       const safeSubject = sanitizeTitle(item.subject || '(无主题)', 80) || '(无主题)';
       const safeFrom = sanitizeTitle(item.from || '', 40);
-      const entry = { _seenKey: key, safeSubject, safeFrom, important: priority.important, reason: priority.reason };
+      let summary = '';
+      if (summarizeBody) {
+        const rawSummary = typeof item.summary === 'string' && item.summary.trim()
+          ? item.summary.trim()
+          : summarizeMailFallback(item.snippet || '', maxSummaryChars);
+        if (rawSummary && !isSensitiveMailBody(rawSummary)) {
+          summary = Array.from(rawSummary.replace(/\s+/g, ' ').trim()).slice(0, maxSummaryChars).join('');
+        }
+      }
+      const entry = { _seenKey: key, safeSubject, safeFrom, important: priority.important, reason: priority.reason, summary };
       if (priority.important) priorityItems.push(entry);
       else ordinaryItems.push(entry);
     }
@@ -226,6 +278,7 @@ export function filterAndDedupMailDigest({
       } else {
         lines.push(`• ${entry.safeSubject}${sender}`);
       }
+      if (entry.summary) lines.push(`  摘要：${entry.summary}`);
     }
     if (ordered.length > shown.length) {
       lines.push(`  ……其余 ${ordered.length - shown.length} 封未展开`);

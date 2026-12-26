@@ -1160,8 +1160,36 @@
                       "type": "number",
                       "default": 1
                     },
+                    "activeWithinDays": {
+                      "title": "活跃时间窗口（天）",
+                      "type": "number",
+                      "default": 180,
+                      "minimum": 7,
+                      "maximum": 730
+                    },
+                    "autoSyncRepos": {
+                      "title": "自动发现并合并主力仓库",
+                      "type": "boolean",
+                      "default": false,
+                      "description": "开启且有 GitHub Token 时，自动合并个人/协作/组织内近期活跃仓库（上限 30 个）"
+                    },
                     "enabled": {
                       "title": "GitHub 监控",
+                      "type": "boolean",
+                      "default": true
+                    },
+                    "excludeOwners": {
+                      "title": "排除 Owner / 组织",
+                      "type": "array",
+                      "default": []
+                    },
+                    "excludeRepos": {
+                      "title": "排除仓库（owner/repo）",
+                      "type": "array",
+                      "default": []
+                    },
+                    "includeOrgs": {
+                      "title": "包含组织仓库",
                       "type": "boolean",
                       "default": true
                     },
@@ -1493,6 +1521,19 @@
                       "default": 8,
                       "minimum": 1,
                       "maximum": 20
+                    },
+                    "maxSummaryChars": {
+                      "title": "邮件摘要字数上限",
+                      "type": "number",
+                      "default": 90,
+                      "minimum": 30,
+                      "maximum": 240
+                    },
+                    "summarizeBody": {
+                      "title": "安全总结邮件核心内容",
+                      "type": "boolean",
+                      "default": true,
+                      "description": "只读 PEEK 非敏感正文，经隔离防注入后生成简体中文核心摘要；验证码/口令/重置链接硬过滤绝不发送"
                     },
                     "time": {
                       "title": "邮箱巡检时间",
@@ -7288,12 +7329,54 @@
       "advanced": true
     },
     {
+      "key": "simulation.lifeButler.modules.github.activeWithinDays",
+      "label": "活跃时间窗口（天）",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 7,
+      "max": 730
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.autoSyncRepos",
+      "label": "自动发现并合并主力仓库",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
+    },
+    {
       "key": "simulation.lifeButler.modules.github.enabled",
       "label": "GitHub 监控",
       "group": "生活管家",
       "type": "boolean",
       "restart": "none",
       "advanced": false
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.excludeOwners",
+      "label": "排除 Owner / 组织",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.excludeRepos",
+      "label": "排除仓库（owner/repo）",
+      "group": "生活管家",
+      "type": "array",
+      "restart": "none",
+      "advanced": true
+    },
+    {
+      "key": "simulation.lifeButler.modules.github.includeOrgs",
+      "label": "包含组织仓库",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": true
     },
     {
       "key": "simulation.lifeButler.modules.github.repos",
@@ -7508,6 +7591,24 @@
       "advanced": true,
       "min": 1,
       "max": 20
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.maxSummaryChars",
+      "label": "邮件摘要字数上限",
+      "group": "生活管家",
+      "type": "number",
+      "restart": "none",
+      "advanced": true,
+      "min": 30,
+      "max": 240
+    },
+    {
+      "key": "simulation.lifeButler.modules.mailDigest.summarizeBody",
+      "label": "安全总结邮件核心内容",
+      "group": "生活管家",
+      "type": "boolean",
+      "restart": "none",
+      "advanced": false
     },
     {
       "key": "simulation.lifeButler.modules.mailDigest.time",

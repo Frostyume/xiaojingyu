@@ -5414,10 +5414,11 @@ window.__ModuleLoader__.load({
         }
         if (canUseConsole()) {
           const quickPresets = [
-            ['今日简报', '今日邮件与日程简报', 'fill'],
-            ['仓库动态', '检查仓库动态', 'fill'],
-            ['推荐论文', '推荐最新论文', 'fill'],
-            ['功能开关', '查看所有功能开关', 'ctrl'],
+            ['最新邮件摘要', '读取最新邮件', 'ctrl'],
+            ['今日日程', '看看我的日程', 'ctrl'],
+            ['仓库动态', '检查仓库动态', 'ctrl'],
+            ['推荐论文', '推荐最新论文', 'ctrl'],
+            ['调整论文兴趣', '论文兴趣加上 ', 'fill'],
             ['梦境整理', '立即做梦整理', 'ctrl'],
           ];
           for (const [label, promptText, mode] of quickPresets) {
@@ -9139,7 +9140,7 @@ window.__ModuleLoader__.load({
           wrap.replaceChildren();
           const head = element('div', '', 'wh-mem-subhead');
           const info = element('div', '', 'wh-mem-subhead-meta');
-          info.append(element('h3', '认知追问（Dot Curiosity）'), element('p', '小鲸鱼在邮件、日程与承诺里发现的待确认细节，你答复后会自动沉淀为记忆。', 'wh-note'));
+          info.append(element('h3', '认知追问'), element('p', '小鲸鱼在邮件、日程与承诺里发现的待确认细节，你答复后会自动沉淀为记忆。', 'wh-note'));
           const refBtn = button(curiosityState.loading ? '刷新中…' : '刷新', () => { void loadCuriosity(true); });
           refBtn.disabled = curiosityState.loading;
           head.append(info, refBtn);
@@ -16442,6 +16443,88 @@ window.__ModuleLoader__.load({
         const wrap = element('div', '', 'wh-config');
         const msgEl = element('p', '', 'wh-note');
         const previewBox = element('div', '', 'wh-preview');
+        const cxTagChipsEditor = ({ label, values = [], placeholder = '', hint = '' }) => {
+          const items = [];
+          const seen = new Set();
+          const root = element('div', '', 'wh-tag-editor');
+          const lbl = element('span', label, 'wh-tag-label');
+          const chipList = element('div', '', 'wh-tag-chips');
+          const entryRow = element('div', '', 'wh-tag-input-row');
+          const input = element('input', '', 'wh-tag-input');
+          input.type = 'text';
+          input.placeholder = placeholder;
+          input.autocomplete = 'off';
+          const status = element('small', '', 'wh-tag-hint');
+          const pushRaw = raw => {
+            const parts = String(raw || '').split(/[,，;\n]+/).map(s => s.trim()).filter(Boolean);
+            let added = 0;
+            let skipped = 0;
+            for (const part of parts) {
+              const key = part.toLowerCase();
+              if (seen.has(key)) { skipped += 1; continue; }
+              seen.add(key);
+              items.push(part);
+              added += 1;
+            }
+            if (added) { status.textContent = skipped ? '已添加 ' + added + ' 项，已跳过 ' + skipped + ' 项重复。' : ''; renderChips(); }
+            else if (skipped) status.textContent = '该条目已存在，未重复添加。';
+          };
+          const addBtn = button('+', () => {
+            if (!input.value.trim()) return;
+            pushRaw(input.value);
+            input.value = '';
+            input.focus();
+          });
+          addBtn.className = 'wh-tag-add-btn';
+          addBtn.setAttribute('aria-label', '添加 ' + label);
+          input.onkeydown = event => {
+            if (event.key === 'Enter' && !event.isComposing) {
+              event.preventDefault();
+              if (!input.value.trim()) return;
+              pushRaw(input.value);
+              input.value = '';
+            }
+          };
+          const renderChips = () => {
+            chipList.replaceChildren();
+            if (!items.length) {
+              chipList.append(element('span', '暂无条目，可在下方输入后按回车或点 + 添加', 'wh-tag-empty'));
+              return;
+            }
+            items.forEach((val, idx) => {
+              const chip = element('span', '', 'wh-tag-chip');
+              chip.append(element('span', val, 'wh-tag-chip-text'));
+              const del = button('×', () => {
+                items.splice(idx, 1);
+                seen.delete(val.toLowerCase());
+                status.textContent = '';
+                renderChips();
+              });
+              del.className = 'wh-tag-chip-del';
+              del.setAttribute('aria-label', '删除 ' + val);
+              chip.append(del);
+              chipList.append(chip);
+            });
+          };
+          const setValues = arr => {
+            items.length = 0;
+            seen.clear();
+            pushRaw(Array.isArray(arr) ? arr.join('\n') : String(arr || ''));
+            renderChips();
+          };
+          setValues(values);
+          if (hint) status.textContent = hint;
+          entryRow.append(input, addBtn);
+          root.append(lbl, chipList, entryRow, status);
+          return {
+            el: root,
+            read: () => {
+              if (input.value.trim()) { pushRaw(input.value); input.value = ''; }
+              return [...items];
+            },
+            setValues,
+          };
+        };
         const previewAction = (modId, label, btnText = '预览（不发 QQ）') => button(btnText, async () => {
           cxFtSetMsg(msgEl, '正在预览（只读，不发送）…');
           const res = await act('预览' + label, 'POST', '/api/features/life-panel', { action: 'preview', module: modId }, {
@@ -16589,8 +16672,16 @@ window.__ModuleLoader__.load({
         if (panelId === 'paper') {
           mounted?.add('paper');
           const p = life.paper || {};
-          const topics = cxField({ label: '主题（每行一个，也可用逗号分隔）', type: 'textarea', rows: 3, value: (p.topics || []).join('\n'), placeholder: 'cs.AI\ncs.CL\n大模型推理' });
-          const keywords = cxField({ label: '额外关键词（可选）', value: (p.keywords || []).join(', '), placeholder: '逗号分隔，例如 多模态, 代码生成' });
+          const topicsEditor = cxTagChipsEditor({
+            label: '论文主题',
+            values: p.topics || [],
+            placeholder: '输入如 cs.AI 或 大模型推理，按回车添加',
+          });
+          const keywordsEditor = cxTagChipsEditor({
+            label: '论文兴趣（关键词）',
+            values: p.keywords || [],
+            placeholder: '输入兴趣词如 多模态、代码生成，按回车添加',
+          });
           const source = cxField({ label: '来源', type: 'select', value: p.source || 'openalex', options: [{ value: 'openalex', label: 'OpenAlex（默认）' }, { value: 'arxiv', label: 'arXiv' }] });
           const frequency = cxField({ label: '频率', type: 'select', value: p.frequency || 'daily', options: cxFtFreqs });
           const time = cxField({ label: '时间', type: 'time', value: p.time || '09:00' });
@@ -16601,8 +16692,8 @@ window.__ModuleLoader__.load({
           const actions = element('div', '', 'wh-ft-actions');
           actions.append(
             button('保存论文设置', () => {
-              const list = cxFtSplitList(topics.read());
-              if (!list.length) { cxFtSetMsg(msgEl, '至少填写一个主题（例如 cs.AI）', 'err'); return; }
+              const list = topicsEditor.read();
+              if (!list.length) { cxFtSetMsg(msgEl, '至少添加一个论文主题（例如 cs.AI）', 'err'); return; }
               const t = String(time.read() || '');
               if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) { cxFtSetMsg(msgEl, '推送时间必须是 HH:MM', 'err'); return; }
               const iv = Number(intervalDays.read()), cnt = Number(count.read()), win = Number(windowDays.read());
@@ -16611,7 +16702,7 @@ window.__ModuleLoader__.load({
               if (!Number.isInteger(win) || win < 1 || win > 30) { cxFtSetMsg(msgEl, '时间窗口必须是 1–30 天', 'err'); return; }
               void cxFtSaveLifeSettings(act, {
                 'lifeButler.modules.paper.topics': list,
-                'lifeButler.modules.paper.keywords': cxFtSplitList(keywords.read()),
+                'lifeButler.modules.paper.keywords': keywordsEditor.read(),
                 'lifeButler.modules.paper.source': source.read(),
                 'lifeButler.modules.paper.frequency': frequency.read(),
                 'lifeButler.modules.paper.time': t,
@@ -16623,7 +16714,8 @@ window.__ModuleLoader__.load({
             }),
             previewAction('paper', '论文'),
           );
-          wrap.append(topics, keywords, source, frequency, time, weekday, intervalDays, count, windowDays, actions, msgEl, cxFtLifeStatus(life.status?.paper), previewBox);
+          const chatTip = element('p', '在桌面对话或 QQ 私聊里直接说「论文兴趣加上 …」也能随时改', 'wh-note wh-tag-chat-tip');
+          wrap.append(topicsEditor.el, keywordsEditor.el, source, frequency, time, weekday, intervalDays, count, windowDays, actions, chatTip, msgEl, cxFtLifeStatus(life.status?.paper), previewBox);
           return wrap;
         }
 
@@ -16631,6 +16723,102 @@ window.__ModuleLoader__.load({
           mounted?.add('github');
           const gh = life.github || {};
           const repos = cxField({ label: '仓库（owner/repo，每行一个）', type: 'textarea', rows: 3, value: (gh.repos || []).join('\n'), placeholder: 'owner/repo\nanother/repo' });
+          const autoSyncRepos = cxField({ label: '自动同步活跃仓库', type: 'checkbox', value: gh.autoSyncRepos === true });
+          const excludeOwners = Array.isArray(gh.excludeOwners) ? gh.excludeOwners.filter(Boolean) : [];
+          const excludeTip = element('p', excludeOwners.length
+            ? '已排除组织 / 拥有者：' + excludeOwners.join('、') + '（自动发现与同步时将跳过）'
+            : '提示：如需跳过公司或合作组织仓，可在配置 excludeOwners 中填入组织名。', 'wh-note');
+          const pickerHost = element('div', '', 'wh-gh-picker-host');
+          let pickerLoading = false;
+          const openRepoPicker = async () => {
+            if (pickerLoading) return;
+            pickerLoading = true;
+            importBtn.disabled = true;
+            importBtn.textContent = '拉取仓库中…';
+            pickerHost.replaceChildren(element('p', '正在向 GitHub 查询可访问的活跃仓库…', 'wh-note'));
+            try {
+              const res = await act('拉取 GitHub 活跃仓库', 'POST', '/api/life/github/discover-repos', {}, {
+                refresh: false,
+                describe: (json, ok) => ok ? '已拉取 ' + (Array.isArray(json.repos) ? json.repos.length : 0) + ' 个活跃仓库' : (json.error || '拉取可访问仓库失败'),
+              });
+              const json = isObject(res?.json) ? res.json : {};
+              if (!res?.ok || json.ok === false) {
+                pickerHost.replaceChildren(element('p', json.error || '拉取 GitHub 活跃仓库失败，请确认已配置 GitHub Token。', 'wh-direct-alert wh-err'));
+                return;
+              }
+              const list = Array.isArray(json.repos) ? json.repos : [];
+              if (!list.length) {
+                pickerHost.replaceChildren(element('p', '未发现符合条件的近期活跃仓库。', 'wh-note'));
+                return;
+              }
+              const currentSet = new Set(cxFtSplitList(repos.read()).map(r => r.toLowerCase()));
+              const cfgSet = new Set((Array.isArray(json.configured) ? json.configured : []).map(r => String(r).toLowerCase()));
+              const cutoffMs = Date.now() - 180 * 86400 * 1000;
+              const selected = new Set();
+              const checkboxes = [];
+              const picker = element('div', '', 'wh-gh-picker');
+              const pHead = element('div', '', 'wh-gh-picker-head');
+              pHead.append(
+                element('strong', '选择要监控的主力仓库（共 ' + list.length + ' 个）'),
+                button('收起', () => pickerHost.replaceChildren()),
+              );
+              const pTools = element('div', '', 'wh-gh-picker-tools');
+              const syncCount = () => { applyBtn.textContent = '保存勾选的仓库（' + selected.size + '）'; };
+              const rowsWrap = element('div', '', 'wh-gh-picker-list');
+              for (const item of list) {
+                const name = String(item?.repo || item?.fullName || '').trim();
+                if (!name) continue;
+                const pushedMs = item?.pushedAt ? Date.parse(item.pushedAt) : 0;
+                const pushedStr = item?.pushedAt ? String(item.pushedAt).slice(0, 10) : '未知时间';
+                const checked = currentSet.has(name.toLowerCase()) || cfgSet.has(name.toLowerCase()) || (Number.isFinite(pushedMs) && pushedMs >= cutoffMs);
+                if (checked) selected.add(name);
+                const row = element('label', '', 'wh-gh-picker-row');
+                const cb = element('input');
+                cb.type = 'checkbox';
+                cb.checked = checked;
+                cb.onchange = () => { if (cb.checked) selected.add(name); else selected.delete(name); syncCount(); };
+                checkboxes.push({ name, cb });
+                const info = element('span', '', 'wh-gh-picker-info');
+                const titleLine = element('span', '', 'wh-gh-picker-title');
+                titleLine.append(element('strong', name));
+                if (item?.private === true) titleLine.append(element('span', '私有', 'wh-direct-badge wh-warn'));
+                const metaLine = element('small', '最近推送 ' + pushedStr + (item?.stars != null ? ' · ★ ' + item.stars : ''), 'wh-gh-picker-meta');
+                info.append(titleLine, metaLine);
+                row.append(cb, info);
+                rowsWrap.append(row);
+              }
+              const applyBtn = button('保存勾选的仓库（' + selected.size + '）', async () => {
+                const merged = [...selected];
+                cxFtSetField(repos, merged.join('\n'));
+                await cxFtSaveLifeSettings(act, {
+                  'lifeButler.modules.github.repos': merged,
+                }, msgEl, '已导入并保存 ' + merged.length + ' 个监控仓库');
+                pickerHost.replaceChildren();
+              });
+              applyBtn.className = 'wh-primary';
+              const selectAllBtn = button('全选', () => {
+                for (const entry of checkboxes) { entry.cb.checked = true; selected.add(entry.name); }
+                syncCount();
+              });
+              const invertBtn = button('反选', () => {
+                for (const entry of checkboxes) {
+                  entry.cb.checked = !entry.cb.checked;
+                  if (entry.cb.checked) selected.add(entry.name); else selected.delete(entry.name);
+                }
+                syncCount();
+              });
+              pTools.append(selectAllBtn, invertBtn, applyBtn);
+              picker.append(pHead, rowsWrap, pTools);
+              pickerHost.replaceChildren(picker);
+            } catch {
+              pickerHost.replaceChildren(element('p', '拉取 GitHub 仓库失败，请检查网络连接。', 'wh-direct-alert wh-err'));
+            } finally {
+              pickerLoading = false;
+              importBtn.disabled = false;
+              importBtn.textContent = '从 GitHub 导入主力仓库';
+            }
+          };
+          const importBtn = button('从 GitHub 导入主力仓库', () => { void openRepoPicker(); });
           const checks = element('div', '', 'wh-ft-checks');
           const stars = cxField({ label: 'star 变化', type: 'checkbox', value: gh.metrics?.stars !== false });
           const forks = cxField({ label: 'fork 变化', type: 'checkbox', value: gh.metrics?.forks !== false });
@@ -16655,6 +16843,7 @@ window.__ModuleLoader__.load({
             if (!Number.isInteger(wInt) || wInt < 5 || wInt > 240) { cxFtSetMsg(msgEl, '增量轮询间隔必须是 5–240 分钟', 'err'); return; }
             void cxFtSaveLifeSettings(act, {
               'lifeButler.modules.github.repos': cxFtSplitList(repos.read()),
+              'lifeButler.modules.github.autoSyncRepos': autoSyncRepos.read(),
               'lifeButler.modules.github.metrics.stars': stars.read(),
               'lifeButler.modules.github.metrics.forks': forks.read(),
               'lifeButler.modules.github.metrics.issues': issues.read(),
@@ -16668,11 +16857,11 @@ window.__ModuleLoader__.load({
               'lifeButler.modules.github.watchEnabled': watchEnabled.read(),
               'lifeButler.modules.github.watchIntervalMinutes': wInt,
             }, msgEl, 'GitHub 监控与轮询设置已保存');
-          }), previewAction('github', 'GitHub 监控'));
+          }), importBtn, previewAction('github', 'GitHub 监控'));
           const ghAdv = element('details', '', 'wh-fold wh-adv-fold');
           ghAdv.append(element('summary', '高级设置：增量轮询'), watchEnabled, watchIntervalMinutes);
           const extraWarn = life.githubToken?.configured ? '' : '未配置 token：匿名接口每小时 60 次，仓库多时容易触发限流。';
-          wrap.append(repos, checks, frequency, time, weekday, intervalDays, notifyNoChanges, ghAdv, actions, msgEl, cxFtLifeTokenBox(life, act), cxFtLifeStatus(life.status?.github, extraWarn), previewBox);
+          wrap.append(repos, autoSyncRepos, excludeTip, pickerHost, checks, frequency, time, weekday, intervalDays, notifyNoChanges, ghAdv, actions, msgEl, cxFtLifeTokenBox(life, act), cxFtLifeStatus(life.status?.github, extraWarn), previewBox);
           return wrap;
         }
 
@@ -16777,7 +16966,7 @@ window.__ModuleLoader__.load({
             const minEp = Number(minEpisodesForDreamLlm.read());
             const cool = Number(idleCooldownMinutes.read());
             if (!Number.isInteger(minEp) || minEp < 1 || minEp > 50) { cxFtSetMsg(msgEl, '最少碎片数必须是 1–50', 'err'); return; }
-            if (!Number.isInteger(cool) || cool < 5 || cool > 1440) { cxFtSetMsg(msgEl, '空闲冷却窗口必须是 5–1440 分钟', 'err'); return; }
+            if (!Number.isInteger(cool) || cool < 5 || cool > 1440) { cxFtSetMsg(msgEl, '空闲冷却窗口需在 5 分钟至 24 小时之间', 'err'); return; }
             void cxFtSaveLifeSettings(act, {
               'tokenGovernor.enabled': enabled.read(),
               'tokenGovernor.skipIdleReflection': skipIdleReflection.read(),
@@ -16798,9 +16987,9 @@ window.__ModuleLoader__.load({
         if (panelId === 'curiosityLoop') {
           mounted?.add('curiosityLoop');
           const cl = life.curiosityLoop || {};
-          const enabled = cxField({ label: '启用主动认知追问（Dot Curiosity）', type: 'checkbox', value: cl.enabled !== false });
+          const enabled = cxField({ label: '启用主动认知追问', type: 'checkbox', value: cl.enabled !== false });
           const maxAsksPerDay = cxField({ label: '每日最多主动追问次数', type: 'number', min: 0, max: 20, value: cl.maxAsksPerDay ?? 2 });
-          const minGapMinutes = cxField({ label: '两次追问最小间隔（分钟）', type: 'number', min: 5, max: 1440, value: cl.minGapMinutes ?? 90 });
+          const minGapMinutes = cxField({ label: '两次追问最小间隔（分钟，最长 24 小时）', type: 'number', min: 5, max: 1440, value: cl.minGapMinutes ?? 90 });
           const followUpHours = cxField({ label: '未回复后复追延迟（小时）', type: 'number', min: 1, max: 168, value: cl.followUpHours ?? 24 });
           const maxFollowUps = cxField({ label: '同一疑问最多追问轮次', type: 'number', min: 1, max: 10, value: cl.maxFollowUps ?? 3 });
           const respectQuietHours = cxField({ label: '严格遵守夜间静默时段', type: 'checkbox', value: cl.respectQuietHours !== false });
@@ -16809,7 +16998,7 @@ window.__ModuleLoader__.load({
             const perDay = Number(maxAsksPerDay.read()), gap = Number(minGapMinutes.read());
             const fHrs = Number(followUpHours.read()), maxF = Number(maxFollowUps.read());
             if (!Number.isInteger(perDay) || perDay < 0 || perDay > 20) { cxFtSetMsg(msgEl, '每日最多追问次数必须是 0–20', 'err'); return; }
-            if (!Number.isInteger(gap) || gap < 5 || gap > 1440) { cxFtSetMsg(msgEl, '最小间隔必须是 5–1440 分钟', 'err'); return; }
+            if (!Number.isInteger(gap) || gap < 5 || gap > 1440) { cxFtSetMsg(msgEl, '最小间隔需在 5 分钟至 24 小时之间', 'err'); return; }
             if (!Number.isInteger(fHrs) || fHrs < 1 || fHrs > 168) { cxFtSetMsg(msgEl, '复追延迟必须是 1–168 小时', 'err'); return; }
             if (!Number.isInteger(maxF) || maxF < 1 || maxF > 10) { cxFtSetMsg(msgEl, '最多追问轮次必须是 1–10', 'err'); return; }
             void cxFtSaveLifeSettings(act, {
@@ -16832,7 +17021,7 @@ window.__ModuleLoader__.load({
         if (panelId === 'sleepConsolidation') {
           mounted?.add('sleepConsolidation');
           const sc = life.sleepConsolidation || {};
-          const enabled = cxField({ label: '启用夜间 4 阶段梦境整理（Claude Dream）', type: 'checkbox', value: sc.enabled !== false });
+          const enabled = cxField({ label: '启用夜间 4 阶段梦境整理', type: 'checkbox', value: sc.enabled !== false });
           const scheduleWindow = cxField({ label: '整理时间窗（如 02:30-04:30）', value: sc.scheduleWindow || '02:30-04:30', placeholder: '02:30-04:30' });
           const minEpisodes = cxField({ label: '触发整理最少碎片数', type: 'number', min: 1, max: 100, value: sc.minEpisodes ?? 3 });
           const maxLlmCallsPerRun = cxField({ label: '单次整理 LLM 调用上限', type: 'number', min: 0, max: 10, value: sc.maxLlmCallsPerRun ?? 2 });
@@ -24809,6 +24998,7 @@ window.__ModuleLoader__.load({
         presets: DIRECT_MAIL_FALLBACK_PRESETS, accounts: [], drafts: [],
         formOpen: null, selectedPreset: 'qq', alias: 'personal', address: '', authCode: '', host: 'imap.qq.com', port: '993',
         unreadAlias: '', unread: null, unreadLoading: false, unreadError: '', briefMode: false,
+        summaryRefreshing: false, summaryByKey: new Map(), summaryHiddenCount: 0,
         composeTarget: null, composeTo: '', composeSubject: '', composeBody: '', draftSaving: false, draftError: '',
       };
       let directMailHost = null;
@@ -24996,16 +25186,38 @@ window.__ModuleLoader__.load({
           uHead.append(element('strong', '未读邮件头 · ' + (st.unreadAlias || '')));
           const uBtns = element('div', '', 'wh-direct-card-actions');
           if (st.unread && Array.isArray(st.unread.items)) {
+            const refreshSumBtn = button(st.summaryRefreshing ? '刷新摘要中…' : '刷新摘要', () => {
+              void directMailRefreshSummary();
+            });
+            refreshSumBtn.disabled = st.unreadLoading || st.summaryRefreshing;
             const briefBtn = button(st.briefMode ? '查看全部邮件头' : '整理今日重要邮件', () => {
               st.briefMode = !st.briefMode;
               directMailPaint();
             });
             briefBtn.className = st.briefMode ? '' : 'wh-direct-accent-btn';
-            uBtns.append(briefBtn);
+            uBtns.append(refreshSumBtn, briefBtn);
           }
           uHead.append(uBtns);
           unreadSec.append(uHead);
-          if (st.unreadError) unreadSec.append(element('p', st.unreadError, 'wh-direct-alert wh-err'));
+          if (st.unreadError) {
+            const errBar = element('div', '', 'wh-direct-alert wh-err wh-mem-inline-alert');
+            errBar.append(element('span', st.unreadError));
+            if (st.unreadAlias) {
+              const retryBtn = button('重试', () => { void directMailUnread(st.unreadAlias); });
+              retryBtn.disabled = st.unreadLoading;
+              errBar.append(retryBtn);
+            }
+            unreadSec.append(errBar);
+          }
+          const hiddenSensitiveCount = Math.max(0, Number(
+            st.unread?.hiddenSensitive ?? st.unread?.hiddenCount ?? st.unread?.skippedSensitive ??
+            st.unread?.filteredCount ?? st.unread?.sensitiveHidden ?? st.summaryHiddenCount ?? 0,
+          ) || 0);
+          if (hiddenSensitiveCount > 0) {
+            const warnBar = element('p', '已自动隐藏 ' + hiddenSensitiveCount + ' 封含验证码/敏感信息的邮件', 'wh-direct-alert wh-direct-warn-banner');
+            warnBar.setAttribute('role', 'status');
+            unreadSec.append(warnBar);
+          }
           const items = Array.isArray(st.unread?.items) ? st.unread.items : [];
           if (st.unread && st.briefMode) {
             const brief = mailBrief(items, st.unread.more === true, Date.now());
@@ -25039,6 +25251,16 @@ window.__ModuleLoader__.load({
                 const subj = element('strong', item.subject || '（无主题）', 'wh-direct-mail-subject');
                 subj.setAttribute('dir', 'auto');
                 li.append(meta, subj);
+                const subjKey = String(item.subject || '').trim().toLowerCase();
+                const uidKey = item.uid != null && item.uid !== '' ? 'uid:' + String(item.uid) : '';
+                const coreSummary = String(
+                  item.summary || item.snippet ||
+                  (uidKey ? st.summaryByKey.get(uidKey) : '') ||
+                  (subjKey ? st.summaryByKey.get('subj:' + subjKey) : '') || '',
+                ).trim();
+                if (coreSummary) {
+                  li.append(element('p', coreSummary, 'wh-direct-mail-summary'));
+                }
                 if (item.from && item.replyTo && item.from !== item.replyTo) {
                   li.append(element('p', '回复地址与发件人不同：' + item.replyTo + '，请核对后再保存草稿。', 'wh-mail-mismatch'));
                 }
@@ -25240,6 +25462,54 @@ window.__ModuleLoader__.load({
           st.unreadError = '无法连接邮箱或桥接接口，请核对授权码与网络。';
         } finally {
           st.unreadLoading = false;
+          directMailPaint();
+        }
+      }
+
+      async function directMailRefreshSummary() {
+        const st = directMailState;
+        if (st.summaryRefreshing || st.unreadLoading) return;
+        st.summaryRefreshing = true;
+        st.error = '';
+        st.notice = '';
+        directMailPaint();
+        try {
+          const calls = [
+            consoleCall({ method: 'POST', path: '/api/features/life-panel', body: { action: 'preview', module: 'mailDigest' } }),
+          ];
+          if (st.unreadAlias) {
+            calls.push(consoleCall({ method: 'POST', path: '/api/services/mail/unread', body: { alias: st.unreadAlias } }));
+          }
+          const [digestRes, unreadRes] = await Promise.allSettled(calls);
+          let updated = false;
+          if (unreadRes && unreadRes.status === 'fulfilled' && httpOk(unreadRes.value) && unreadRes.value?.json?.ok === true) {
+            st.unread = unreadRes.value.json;
+            st.unreadError = '';
+            updated = true;
+          }
+          if (digestRes.status === 'fulfilled' && httpOk(digestRes.value)) {
+            const json = isObject(digestRes.value?.json) ? digestRes.value.json : {};
+            const nextMap = new Map(st.summaryByKey);
+            const rows = Array.isArray(json.items) ? json.items : [];
+            for (const row of rows) {
+              const s = String(row?.summary || row?.snippet || '').trim();
+              if (!s) continue;
+              if (row?.uid != null && row.uid !== '') nextMap.set('uid:' + String(row.uid), s);
+              const sk = String(row?.subject || '').trim().toLowerCase();
+              if (sk) nextMap.set('subj:' + sk, s);
+            }
+            st.summaryByKey = nextMap;
+            st.summaryHiddenCount = Math.max(0, Number(
+              json.hiddenSensitive ?? json.hiddenCount ?? json.skippedSensitive ?? json.filteredCount ?? json.sensitiveHidden ?? 0,
+            ) || 0);
+            updated = true;
+          }
+          if (updated) st.notice = '已刷新未读邮件与中文摘要。';
+          else st.error = '刷新摘要失败，请稍后重试。';
+        } catch {
+          st.error = '刷新摘要请求失败，请检查桥接连接。';
+        } finally {
+          st.summaryRefreshing = false;
           directMailPaint();
         }
       }
@@ -29197,7 +29467,7 @@ window.__ModuleLoader__.load({
         min-height:22px;padding:0 8px;border-radius:7px;border:1px solid var(--wh-line);
         background:transparent;color:var(--wh-muted);font-size:11px;cursor:pointer
       }
-      .wh-workspace .wh-ctrl-receipt-text{margin:0;font-size:13px;line-height:1.55;color:var(--wh-text)}
+      .wh-workspace .wh-ctrl-receipt-text{margin:0;font-size:13px;line-height:1.6;color:var(--wh-text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
       .wh-workspace .wh-ctrl-receipt-diff{
         display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:7px 10px;border-radius:10px;
         background:var(--wh-fog);border:1px solid var(--wh-line);font-size:12px
@@ -29315,6 +29585,43 @@ window.__ModuleLoader__.load({
       }
       .wh-workspace[data-appearance="standard"] .wh-ctrl-pill:hover{
         background:rgba(77,107,254,0.28);border-color:rgba(126,200,255,0.5);color:#fff
+      }
+      /* ── Round 4A · 邮件中文摘要、GitHub 仓选择器、论文兴趣标签纸 ── */
+      .wh-workspace .wh-direct-mail-summary{margin:0;font-size:12.5px;line-height:1.55;color:var(--wh-muted);overflow-wrap:anywhere;word-break:break-word}
+      .wh-workspace .wh-direct-warn-banner{background:var(--wh-warn-bg);border-color:var(--wh-warn-line);color:var(--wh-warn-fg)}
+      .wh-workspace .wh-tag-editor{display:flex;flex-direction:column;gap:7px;min-width:0}
+      .wh-workspace .wh-tag-label{font-size:12px;font-weight:600;color:var(--wh-muted)}
+      .wh-workspace .wh-tag-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:32px;padding:6px 8px;border:1px solid var(--wh-line);border-radius:10px;background:var(--wh-fog)}
+      .wh-workspace .wh-tag-empty{font-size:12px;color:var(--wh-muted)}
+      .wh-workspace .wh-tag-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 6px 3px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--wh-accent) 34%,var(--wh-line));background:var(--wh-paper);color:var(--wh-text);font-size:12px;line-height:1.35}
+      .wh-workspace .wh-tag-chip-text{overflow-wrap:anywhere;word-break:break-word}
+      .wh-workspace .wh-tag-chip-del{min-width:18px;min-height:18px;width:18px;height:18px;padding:0;border-radius:999px;border:none;background:transparent;color:var(--wh-muted);font-size:14px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+      .wh-workspace .wh-tag-chip-del:hover{background:color-mix(in srgb,var(--wh-attention) 16%,transparent);color:var(--wh-attention)}
+      .wh-workspace .wh-tag-input-row{display:flex;gap:6px;align-items:center}
+      .wh-workspace .wh-tag-input{flex:1 1 auto;min-width:0;min-height:34px;padding:6px 10px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-fog);color:var(--wh-text);font:inherit;font-size:13px;outline:none}
+      .wh-workspace .wh-tag-input:focus-visible{outline:2px solid var(--wh-accent);outline-offset:1px;border-color:var(--wh-accent)}
+      .wh-workspace .wh-tag-add-btn{min-width:34px;min-height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--wh-line);background:var(--wh-paper);color:var(--wh-text);font-size:16px;font-weight:600;cursor:pointer}
+      .wh-workspace .wh-tag-hint{margin:0;font-size:11.5px;color:var(--wh-muted)}
+      .wh-workspace .wh-tag-chat-tip{margin:2px 0 0;font-size:12px}
+      .wh-workspace .wh-gh-picker-host:empty{display:none}
+      .wh-workspace .wh-gh-picker{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid color-mix(in srgb,var(--wh-accent) 36%,var(--wh-line));border-radius:12px;background:var(--wh-fog);min-width:0}
+      .wh-workspace .wh-gh-picker-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+      .wh-workspace .wh-gh-picker-head strong{font-size:13px;font-weight:650}
+      .wh-workspace .wh-gh-picker-list{display:grid;gap:6px;max-height:260px;overflow-y:auto;padding-right:2px}
+      .wh-workspace .wh-gh-picker-row{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border:1px solid var(--wh-line);border-radius:9px;background:var(--wh-paper);cursor:pointer;min-width:0}
+      .wh-workspace .wh-gh-picker-row input{margin-top:3px;flex:0 0 auto}
+      .wh-workspace .wh-gh-picker-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+      .wh-workspace .wh-gh-picker-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;overflow-wrap:anywhere;word-break:break-word}
+      .wh-workspace .wh-gh-picker-meta{font-size:11.5px;color:var(--wh-muted)}
+      .wh-workspace .wh-gh-picker-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+      .wh-workspace[data-appearance="standard"] :is(.wh-tag-chips,.wh-tag-input,.wh-gh-picker){
+        background:rgba(8,20,40,0.78);border-color:rgba(116,176,255,0.24);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-tag-chip,.wh-tag-add-btn,.wh-gh-picker-row){
+        background:rgba(11,25,48,0.86);border-color:rgba(116,176,255,0.28);color:#eaf2ff
+      }
+      .wh-workspace[data-appearance="standard"] :is(.wh-direct-mail-summary,.wh-tag-label,.wh-tag-empty,.wh-tag-hint,.wh-gh-picker-meta){
+        color:#c6daf7
       }
       @media (max-width:420px){
         .wh-workspace .wh-dream-stages,.wh-workspace .wh-dream-assoc-grid,.wh-workspace .wh-gov-token-grid{

@@ -65,6 +65,7 @@ const get = new Set([
 ]);
 const post = new Set([
   '/api/features/control', '/api/features/advanced', '/api/features/reset-advanced', '/api/features/life-panel',
+  '/api/life/github/discover-repos',
   '/api/blacklist', '/api/whitelist', '/api/security',
   '/api/reliability/outbox/retry', '/api/reliability/outbox/discard', '/api/reliability/jobs/retry', '/api/reliability/jobs/acknowledge',
   '/api/config/validate', '/api/config/apply',

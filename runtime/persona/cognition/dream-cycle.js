@@ -4,6 +4,7 @@
 // Phase 3 (REM): 跨领域联想编织 + 未解疑问推入 curiosityQueue
 // Phase 4 (Dream Journal): 运行日志落盘 cognition_dream_runs
 import { createHash } from 'node:crypto';
+import { isSensitiveMailBody } from '../../../services/social/life/kernel/mail-digest.js';
 
 export const DREAM_DEFAULTS = Object.freeze({
   enabled: true,
@@ -276,13 +277,52 @@ export async function runDreamCycle({
   }
 
   // Phase 3: REM 跨领域联想编织 + 未解疑问推入 curiosityQueue
+  const safeDreamText = (raw) => {
+    const cleaned = String(raw ?? '').replace(/https?:\/\/\S+|www\.\S+/gi, '').replace(/\s+/g, ' ').trim();
+    if (!cleaned || isSensitiveMailBody(cleaned)) return '';
+    return cleaned;
+  };
+  const DOMAIN_LABELS = { mail: '邮件', calendar: '日程', github: 'GitHub', paper: '论文', memory: '记忆', commitment: '委托' };
   const remDomains = [
-    { name: 'mail', items: (Array.isArray(mailItems) ? mailItems : []).map((x, i) => ({ ref: `mail:${x.id || x.uid || i}`, text: `${x.title || x.subject || ''} ${x.summary || ''}` })) },
-    { name: 'calendar', items: (Array.isArray(calendarItems) ? calendarItems : []).map((x, i) => ({ ref: `cal:${x.id || i}`, text: `${x.title || ''} ${x.summary || ''}` })) },
-    { name: 'github', items: (Array.isArray(githubItems) ? githubItems : []).map((x, i) => ({ ref: `gh:${x.id || i}`, text: `${x.title || ''} ${x.summary || ''}` })) },
-    { name: 'paper', items: (Array.isArray(paperItems) ? paperItems : []).map((x, i) => ({ ref: `paper:${x.id || i}`, text: `${x.title || ''} ${x.summary || ''}` })) },
-    { name: 'memory', items: memList.map((m) => ({ ref: `mem:${m.ref}`, text: m.text })) },
-    { name: 'commitment', items: (Array.isArray(commitments) ? commitments : []).map((c, i) => ({ ref: `task:${c.id || i}`, text: String(c.goal || c.title || '') })) },
+    {
+      name: 'mail',
+      items: (Array.isArray(mailItems) ? mailItems : [])
+        .map((x, i) => ({
+          ref: `mail:${x?.id || x?.uid || i}`,
+          text: safeDreamText(`${x?.title || x?.subject || ''} ${x?.summary || ''}`),
+        }))
+        .filter((x) => x.text),
+    },
+    {
+      name: 'calendar',
+      items: (Array.isArray(calendarItems) ? calendarItems : [])
+        .map((x, i) => ({ ref: `cal:${x?.id || i}`, text: safeDreamText(`${x?.title || ''} ${x?.summary || ''}`) }))
+        .filter((x) => x.text),
+    },
+    {
+      name: 'github',
+      items: (Array.isArray(githubItems) ? githubItems : [])
+        .map((x, i) => ({
+          ref: `gh:${x?.id || x?.fullName || x?.repo || i}`,
+          text: safeDreamText(`${x?.fullName || x?.repo || x?.name || ''} ${x?.title || ''} ${x?.summary || x?.event || x?.action || ''}`),
+        }))
+        .filter((x) => x.text),
+    },
+    {
+      name: 'paper',
+      items: (Array.isArray(paperItems) ? paperItems : [])
+        .map((x, i) => {
+          const kw = Array.isArray(x?.keywords) ? x.keywords.join(' ') : (x?.topic || '');
+          const tp = Array.isArray(x?.topics) ? x.topics.join(' ') : '';
+          return {
+            ref: `paper:${x?.id || i}`,
+            text: safeDreamText(`${x?.title || ''} ${kw} ${tp} ${x?.summary || x?.tldr || ''}`),
+          };
+        })
+        .filter((x) => x.text),
+    },
+    { name: 'memory', items: memList.map((m) => ({ ref: `mem:${m.ref}`, text: safeDreamText(m.text) })).filter((x) => x.text) },
+    { name: 'commitment', items: (Array.isArray(commitments) ? commitments : []).map((c, i) => ({ ref: `task:${c?.id || i}`, text: safeDreamText(c?.goal || c?.title || '') })).filter((x) => x.text) },
   ];
 
   const dreamGaps = [];
@@ -300,7 +340,9 @@ export async function runDreamCycle({
             if (score >= 0.25 && associationsCreated < 12) {
               const aid = stableId('assoc', `${a.ref}:${b.ref}`);
               if (!db.get('SELECT id FROM cognition_dream_associations WHERE id = ?', aid)) {
-                const insight = `跨域关联（${left.name} ↔ ${right.name}）：「${a.text.trim().slice(0, 36)}」与「${b.text.trim().slice(0, 36)}」主题重合`;
+                const shared = [...ta].filter((t) => tb.has(t)).slice(0, 4);
+                const sharedHint = shared.length ? `（共同点：${shared.join(' / ')}）` : '';
+                const insight = `跨域关联（${DOMAIN_LABELS[left.name] || left.name} ↔ ${DOMAIN_LABELS[right.name] || right.name}）：「${a.text.trim().slice(0, 36)}」与「${b.text.trim().slice(0, 36)}」主题重合${sharedHint}`;
                 db.run(
                   `INSERT INTO cognition_dream_associations (id, run_id, left_ref, right_ref, relation, insight, confidence, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

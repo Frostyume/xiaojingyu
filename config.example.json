@@ -429,6 +429,8 @@
           "intervalDays": 1,
           "maxPerAccount": 8,
           "importantOnly": false,
+          "summarizeBody": true,
+          "maxSummaryChars": 90,
           "watchEnabled": true,
           "watchIntervalMinutes": 10,
           "freshnessHours": 24,
@@ -452,7 +454,12 @@
           "intervalDays": 1,
           "notifyNoChanges": false,
           "watchEnabled": true,
-          "watchIntervalMinutes": 30
+          "watchIntervalMinutes": 30,
+          "autoSyncRepos": false,
+          "includeOrgs": true,
+          "excludeOwners": [],
+          "excludeRepos": [],
+          "activeWithinDays": 180
         },
         "githubDiscover": {
           "enabled": true,

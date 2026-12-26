@@ -268,5 +268,9 @@ export const auditCases = [
   'universal-control.test.mjs',
   'incremental-watch-and-token-governor.test.mjs',
   'curiosity-and-dream.test.mjs',
+  'round1-github-mail.test.mjs',
+  'round2-pending-intent.test.mjs',
+  'round3-universal-control.test.mjs',
+  'round4-cognition.test.mjs',
   'desktop-tauri-contract.test.mjs',
 ];

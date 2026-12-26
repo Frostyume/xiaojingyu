@@ -47,6 +47,7 @@
     "/api/inner-life/status",
     "/api/library/images",
     "/api/library/images/update",
+    "/api/life/github/discover-repos",
     "/api/live/snapshot",
     "/api/live/stream",
     "/api/login",

@@ -1834,8 +1834,8 @@ window.WHALE_HB_DATA = {
         "未读",
         "allowedRecipients"
       ],
-      "sumZh": "仅在你主动点击「查未读」时读取授权邮箱的邮件头并整理今日重点，支持本机加密回复草稿与默认关闭的白名单纯文本发信确认。",
-      "sumEn": "Checks unread email headers on demand for QQ Mail, Gmail, and Outlook, with encrypted local reply drafts and opt-in allowlisted plain-text sending.",
+      "sumZh": "支持按需「查未读」与「刷新摘要」：以 `PEEK` 只读不标已读读取授权邮箱，过滤促销噪音与正文 OTP/密码重置并隔离 `<untrusted_email_content>`，14 天缓存提炼中文核心摘要；同时支持本机加密回复草稿与默认关闭的白名单纯文本发信确认。",
+      "sumEn": "Supports on-demand unread checks and summary refreshes: uses read-only `PEEK` (never marks read) with hard body OTP/password-reset filtering, nested `<untrusted_email_content>` fencing, and 14-day cached Chinese summaries, plus encrypted local reply drafts and opt-in allowlisted sending.",
       "useZh": "当你不想把收件箱正文和附件一股脑喂给 AI、只想快速扫一眼今天有哪些重要未读邮件需要优先处理，并安全地拟一段回复草稿时使用。「邮件中心」默认不读正文、不下载附件、不标记已读；发信白名单也默认关闭，杜绝任何模型越权群发邮件。",
       "useEn": "Use Mail Center to triage urgent unread headers without exposing email bodies or attachments to the model, and to save encrypted local reply drafts. Outbound sending is off by default and strictly limited to allowlisted plain-text recipients.",
       "opts": [
@@ -2986,8 +2986,8 @@ window.WHALE_HB_DATA = {
         "你能做什么",
         "规则"
       ],
-      "sumZh": "无需打开网页控制台，在桌面端「与我对话」或主人 QQ 私聊里用一句话 0-Token 开关任意功能、调整高级参数、即时调用数据源、设必达主人 QQ 的提醒，并完成高危操作 `/确认 <6 位码>`。",
-      "sumEn": "In desktop Talk to Me or the owner's QQ DM, use one sentence for 0-token toggles, advanced parameter tweaks, on-demand source pulls, QQ-guaranteed reminders, and guarded `/确认 <6-digit code>` approvals.",
+      "sumZh": "无需打开网页控制台，在桌面端「与我对话」或主人 QQ 私聊里用一句话 0-Token 开关任意功能、调整参数与 8 个配置列表（如 `paper.keywords`、`paper.topics`、`github.repos`，附可编辑 Tag Chips）、即时调用数据源并获得富内容回执，签名/草稿支持「好/算了/换一版/短一点」自然口语消歧；L2/L3 高危操作继续走 `/确认 <6 位码>`。",
+      "sumEn": "In desktop Talk to Me or owner QQ DM, use one sentence for 0-token toggles, parameter updates, CRUD over 8 list fields (`paper.keywords`, `paper.topics`, `github.repos`, with editable tag chips), rich trigger receipts, and natural replies (`ok/skip/rewrite/shorter`) for pending drafts; L2/L3 actions stay guarded by `/确认 <6-digit code>`.",
       "sampleLabel": "主人私聊常用指令速查（仅私聊生效）",
       "sample": "内心状态                     # 查看心情 / 精力 / 兴趣\n发 / 不发                    # 审批当前 QQ 空间说说草稿\n跑一次说说 / 跑一次分享 / 反思一下\n发分享 <id> / 暂停分享 <id> / 恢复分享 <id> / 验证通过 <id>\n关说说 / 开说说 / 关AI分享 / 开AI分享 / 删说说 / 改签名\n你能做什么 / 规则是多少      # 查询真实配置（修改需确认）\n/确认 <6 位码>               # 高危或跨会话操作二次确认",
       "sampleOutBanner": "安全边界：仅认 allow.ownerQQ 且仅在私聊生效",

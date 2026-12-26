@@ -1,6 +1,7 @@
 // OpenAI Dot 式主动认知追问闭环（0-Token 确定性信号入队 + 未获肯定答复后续自动记起再问）。
 // 独立懒建表 cognition_curiosity_queue，不改动 SCHEMA_VERSION，默认启用但严格尊重静默时段/每日上限/最小间隔。
 import { createHash } from 'node:crypto';
+import { isSensitiveMailBody } from '../../../services/social/life/kernel/mail-digest.js';
 
 export const CURIOSITY_DEFAULTS = Object.freeze({
   enabled: true,
@@ -12,6 +13,8 @@ export const CURIOSITY_DEFAULTS = Object.freeze({
 });
 
 const MAIL_ANOMALY_RE = /(退信|失败|错误|异常|逾期|待确认|补交|未送达|拒绝|警告|超时|中断|bounce|failed|failure|error|urgent|revision|deadline|action\s+required|overdue|rejected|undelivered)/i;
+const MAIL_PROMO_NOISE_RE = /(促销|限时折扣|满减|优惠券|会员福利|订阅周报|周刊推荐|推广|广告|unsubscribe|special\s+offer|newsletter|discount|sale\s+ends|promo\s+code)/i;
+const MAIL_HARD_ANOMALY_RE = /(退信|失败|逾期|补交|未送达|截止|deadline|bounce|failed|failure|overdue|undelivered|payment\s+failed|action\s+required)/i;
 const DISMISS_REPLY_RE = /(不用管|忽略|不用再问|别问了|不需要|算了|关掉|跳过|ignore|dismiss|skip|no need|never\s*mind)/i;
 const DEFER_REPLY_RE = /(等下|稍后|晚点|一会儿|回头|不确定|再看看|还没来得及|还没看|晚些|明天再|忙着|待会|later|maybe|not sure|check later|busy)/i;
 const RESOLVE_REPLY_RE = /^(?:好[的呀啦]?|嗯+|是[的啊]?|对|搞定了|解决了|处理好了|已完成|弄好了|妥当了|没问题了?|可以了|已经.{1,20}(?:了|好|完)|done|resolved|fixed|ok|yes|handled)/i;
@@ -100,14 +103,28 @@ export function detectMailAnomaly(mail = {}) {
   const subject = String(mail.subject ?? '').trim();
   const sender = String(mail.from ?? mail.sender ?? '').trim();
   if (!subject) return null;
-  const hit = MAIL_ANOMALY_RE.exec(subject);
+  const rawSummary = String(mail.summary ?? '').trim();
+  const rawSnippet = rawSummary ? '' : String(mail.snippet ?? '').trim();
+  const rawCtx = rawSummary || rawSnippet;
+  // 严守零敏感泄露：主题或正文/摘要命中敏感规则时直接跳过，绝不入队追问。
+  if (isSensitiveMailBody(subject) || (rawCtx && isSensitiveMailBody(rawCtx))) return null;
+  const combined = rawCtx ? `${subject} ${rawCtx}` : subject;
+  // 降噪：纯促销/广告/营销折扣/订阅周报且不含真截止/失败/退信时抑制误报。
+  if (MAIL_PROMO_NOISE_RE.test(combined) && !MAIL_HARD_ANOMALY_RE.test(combined)) return null;
+  const hit = MAIL_ANOMALY_RE.exec(combined);
   if (!hit) return null;
+  const safeCtx = rawCtx
+    .replace(/https?:\/\/\S+|www\.\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  const ctxHint = safeCtx && !isSensitiveMailBody(safeCtx) ? `（大概说到：${safeCtx}）` : '';
   return {
     category: 'mail_anomaly',
     priority: 80,
     subject: subject.slice(0, 120),
     keyword: hit[0],
-    questionText: `对了，之前收到一封关于「${subject.slice(0, 60)}」的异常/待办邮件，后来处理妥当了吗？如果已经解决我就记下来不再打扰啦～`,
+    questionText: `对了，刚看到一封关于「${subject.slice(0, 60)}」的邮件${ctxHint}，好像需要留意一下，处理妥当了跟我说声我就放心啦～`,
     evidence: { subject: subject.slice(0, 120), sender: sender.slice(0, 80), keyword: hit[0] },
   };
 }
@@ -336,10 +353,13 @@ export class CuriosityLoop {
 
   buildAskText(item) {
     if (!item) return '';
-    if (item.askCount > 0) {
-      return `对了，之前提到的「${item.subject.slice(0, 60)}」后来处理妥当了吗？如果已经解决我就记下来不再打扰啦～`;
+    const subj = String(item.subject || '').slice(0, 60);
+    const count = Number(item.askCount) || 0;
+    if (count === 0) return item.questionText;
+    if (count === 1) {
+      return `前两天问过你「${subj}」，后来有空看吗？已经弄好或者不急的话告诉我一声就好。`;
     }
-    return item.questionText;
+    return `最后确认一下「${subj}」啦～要是不需要管的话我就先不惦记啦。`;
   }
 
   async tick({ nowMs = null, isQuietHours = false, sendPrivate = null } = {}) {

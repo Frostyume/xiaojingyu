@@ -114,6 +114,7 @@ import * as outerWorldSubtitle from '../services/social/outer-world/media/subtit
 import * as coreTokenGovernor from '../runtime/kernel/token-governor.js';
 import * as cognitionCuriosityLoop from '../runtime/persona/cognition/curiosity-loop.js';
 import * as universalControl from '../runtime/control/universal-control.js';
+import * as pendingIntent from '../runtime/control/pending-intent.js';
 import * as ownerRuntime from '../runtime/control/owner-runtime.js';
 import calendarIcsAdapter from '../services/social/life/adapters/calendar-ics/index.js';
 import { whaleCore } from '../integrations/dsh/whale-workspace/lib/whale-persona.js';
@@ -364,6 +365,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...coreTokenGovernor,
     ...cognitionCuriosityLoop,
     ...universalControl,
+    ...pendingIntent,
     ...ownerRuntime,
     calendarIcsAdapter,
     ...coreRice,

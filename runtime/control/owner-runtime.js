@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { isSensitiveMailHeader } from '../../services/social/life/kernel/mail-digest.js';
+import { isSensitiveMailHeader, isSensitiveMailBody, summarizeMailFallback } from '../../services/social/life/kernel/mail-digest.js';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -56,6 +56,7 @@ export function createIncrementalWatchers(deps = {}) {
   const isNightQuietNow = typeof deps.isNightQuietNow === 'function' ? deps.isNightQuietNow : () => false;
   const readMailImapAccounts = typeof deps.readMailImapAccounts === 'function' ? deps.readMailImapAccounts : () => [];
   const fetchImapUnread = typeof deps.fetchImapUnread === 'function' ? deps.fetchImapUnread : null;
+  const summarizeMailItems = typeof deps.summarizeMailItems === 'function' ? deps.summarizeMailItems : null;
   const fetchCalendarEvents = typeof deps.fetchCalendarEvents === 'function' ? deps.fetchCalendarEvents : null;
   const sendOwnerPrivate = typeof deps.sendOwnerPrivate === 'function' ? deps.sendOwnerPrivate : async () => ({ ok: false });
   const log = typeof deps.log === 'function' ? deps.log : () => {};
@@ -112,16 +113,22 @@ export function createIncrementalWatchers(deps = {}) {
       if (!acc || !acc.alias) continue;
       let res;
       try {
-        res = await fetchImapUnread(acc, { limit: 20 });
+        res = await fetchImapUnread(acc, {
+          limit: 20,
+          includeBody: mailCfg.summarizeBody !== false,
+          shouldSkipBody: isSensitiveMailHeader,
+          maxBodyItems: Math.min(8, maxAlerts),
+        });
       } catch (err) {
         log(`[mail-watch] ${acc.alias} 拉取失败：${err?.message || err}`);
         continue;
       }
       if (!res?.ok || !Array.isArray(res.items)) continue;
-      const items = res.items.filter((m) => !isSensitiveMailHeader(m));
-      for (const m of items) freshAll.push({ ...m, alias: acc.alias });
-      const maxUid = items.reduce((mx, m) => Math.max(mx, Number(m.uid) || 0), 0);
+      const items = res.items.filter((m) => !isSensitiveMailHeader(m) && !isSensitiveMailBody(m?.snippet || ''));
       const nextUidValidity = res.uidValidity != null && Number.isFinite(Number(res.uidValidity)) ? Number(res.uidValidity) : null;
+      const uvField = nextUidValidity != null ? { uidValidity: nextUidValidity } : {};
+      for (const m of items) freshAll.push({ ...m, alias: acc.alias, ...uvField });
+      const maxUid = items.reduce((mx, m) => Math.max(mx, Number(m.uid) || 0), 0);
       const prev = cursor.accounts[acc.alias];
       prevAccountsSnapshot[acc.alias] = prev ? { ...prev, seenUids: Array.isArray(prev.seenUids) ? [...prev.seenUids] : [] } : null;
       const validityChanged = nextUidValidity != null && prev?.uidValidity != null && Number(prev.uidValidity) !== nextUidValidity;
@@ -137,7 +144,7 @@ export function createIncrementalWatchers(deps = {}) {
         const uid = Number(m.uid) || 0;
         const msgAt = Number(m.at) || at;
         if (uid > prevMax && !seenSet.has(uid) && at - msgAt <= freshnessMs) {
-          alerts.push({ ...m, alias: acc.alias });
+          alerts.push({ ...m, alias: acc.alias, ...uvField });
           seenSet.add(uid);
         }
       }
@@ -151,20 +158,58 @@ export function createIncrementalWatchers(deps = {}) {
     }
 
     liveMailHeaders = freshAll.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 20);
+    const maxSummaryChars = Math.max(30, Math.min(240, Math.round(Number(mailCfg.maxSummaryChars) || 90)));
+    const wantSummary = mailCfg.summarizeBody !== false;
+
+    const enrichWithSummaries = async (list) => {
+      if (!wantSummary || !Array.isArray(list) || !list.length) return list;
+      let generated = null;
+      if (summarizeMailItems) {
+        try {
+          generated = await summarizeMailItems(list, { maxChars: maxSummaryChars });
+        } catch (err) {
+          log(`[mail-watch] 邮件核心摘要生成失败，回退确定性截断：${err?.message || err}`);
+        }
+      }
+      return list.map((m, idx) => {
+        const cand = Array.isArray(generated) && typeof generated[idx] === 'string' && generated[idx].trim()
+          ? generated[idx].trim()
+          : summarizeMailFallback(m?.snippet || '', maxSummaryChars);
+        const safe = cand && !isSensitiveMailBody(cand) ? cand : '';
+        return safe ? { ...m, summary: safe } : m;
+      });
+    };
+
+    if (force && liveMailHeaders.length > 0) {
+      liveMailHeaders = await enrichWithSummaries(liveMailHeaders);
+    }
 
     // 仅对基线建立后新到达且非静默/投递成功的邮件推送通知与入队追问（严禁首轮刷屏存量邮件！）。
     const deliveredAlerts = [];
     if (notify && alerts.length > 0 && !isNightQuietNow()) {
-      const shown = alerts.slice(0, maxAlerts);
+      const shown = await enrichWithSummaries(alerts.slice(0, maxAlerts));
       const lines = [`📬 新邮件提醒（${alerts.length} 封）`];
       for (let i = 0; i < shown.length; i++) {
-        lines.push(`${i + 1}. [${shown[i].alias}] ${String(shown[i].subject || '（无主题）').slice(0, 80)}`);
+        const fromText = String(shown[i].from || '').trim().slice(0, 36);
+        const fromSuffix = fromText ? `（${fromText}）` : '';
+        lines.push(`${i + 1}. [${shown[i].alias}] ${String(shown[i].subject || '（无主题）').slice(0, 80)}${fromSuffix}`);
+        if (shown[i].summary) lines.push(`   摘要：${shown[i].summary}`);
       }
       if (alerts.length > shown.length) lines.push(`其余 ${alerts.length - shown.length} 封可在桌面端邮件中心查看`);
       const sent = await sendAlertGuarded(lines.join('\n'), at);
       if (sent !== false && sent?.ok !== false) {
         deliveredAlerts.push(...alerts);
-        getCuriosityLoop()?.scanSignals?.({ mailHeaders: alerts, nowMs: at });
+        const summaryByKey = new Map(shown.map((m) => [`${m.alias}:${m.uid}`, m.summary || '']));
+        const safeMailHeaders = alerts.map((m) => {
+          const s = summaryByKey.get(`${m.alias}:${m.uid}`) || '';
+          const safeSnippet = m.snippet && !isSensitiveMailBody(m.snippet) ? m.snippet : '';
+          return {
+            ...m,
+            ...(s && !isSensitiveMailBody(s) ? { summary: s } : {}),
+            ...(safeSnippet ? { snippet: safeSnippet } : {}),
+          };
+        });
+        getCuriosityLoop()?.scanSignals?.({ mailHeaders: safeMailHeaders, nowMs: at });
       }
     } else if (alerts.length === 0) {
       getTokenGovernor()?.recordZeroTokenSync?.('mail-watch-quiet', 600);

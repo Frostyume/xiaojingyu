@@ -2486,24 +2486,25 @@ if (cfg.simulation?.innerLife?.enabled !== false) {
   });
   server.tool(
     'whale_owner_control',
-    '万能主人控制工具（仅主人私聊）：用自然语言或结构化参数查询/开关任意功能卡片、修改高级参数、立即触发邮件/日程/GitHub/论文/梦境整理、管理必达主人私人 QQ 的提醒。',
+    '万能主人控制工具（仅主人私聊）：用自然语言或结构化参数查询/开关任意功能卡片、修改高级参数与列表偏好（论文兴趣/主题、GitHub 监控仓库/排除组织、开源发现主题/语言/关键词、重要邮件关键词）、立即触发邮件/日程/GitHub/论文/梦境整理、管理必达主人私人 QQ 的提醒。当主人用自由口语表达偏好调整（如“我最近在做 chiplet，以后论文多推这类”、“别忘了盯住某组织的新仓库”）时，应调用本工具（list_add/list_remove/list_set/set_param/toggle）实际落盘并返回核验回执。',
     {
       key: z.string().describe('会话 key，必须是主人私聊 private:QQ号'),
       token: z.string().describe('会话令牌'),
-      text: z.string().optional().describe('自然语言控制指令，如“关闭个性签名更新”“30分钟后提醒我喝水”'),
-      action: z.enum(['status', 'token_stats', 'toggle', 'set_param', 'trigger', 'reminder_list', 'reminder_create', 'reminder_cancel']).optional(),
-      target: z.string().optional().describe('功能 id 或触发目标（mail/calendar/github/paper/dream/curiosity）'),
+      text: z.string().optional().describe('自然语言控制指令，如“关闭个性签名更新”“把论文兴趣加上 chiplet”“30分钟后提醒我喝水”'),
+      action: z.enum(['status', 'token_stats', 'toggle', 'set_param', 'list_get', 'list_add', 'list_remove', 'list_set', 'trigger', 'reminder_list', 'reminder_create', 'reminder_cancel']).optional(),
+      target: z.string().optional().describe('功能 id、列表目标（paper.keywords/paper.topics/github.repos/github.excludeOwners/githubDiscover.topics/githubDiscover.languages/githubDiscover.keywords/mailDigest.keywords）或触发目标（mail/calendar/github/paper/github_discover_repos/dream/curiosity）'),
       enabled: z.boolean().optional(),
       paramKey: z.string().optional().describe('参数键（绝不会覆盖会话鉴权 key）'),
       configKey: z.string().optional().describe('paramKey 兼容别名（不会覆盖会话鉴权 key）'),
       label: z.string().optional(),
-      value: z.union([z.number(), z.string(), z.boolean()]).optional(),
+      value: z.union([z.number(), z.string(), z.boolean(), z.array(z.string())]).optional(),
+      items: z.array(z.string()).optional().describe('用于 list_add/list_remove/list_set 的条目数组'),
       dueAt: z.number().optional().describe('提醒时间戳（毫秒）'),
       recurrence: z.enum(['daily', 'weekly']).optional(),
       query: z.string().optional().describe('取消提醒时的关键词'),
       id: z.string().optional().describe('提醒 ID')
     },
-    async ({ key, token, text, action, target, enabled, paramKey, configKey, label, value, dueAt, recurrence, query, id }) => {
+    async ({ key, token, text, action, target, enabled, paramKey, configKey, label, value, items, dueAt, recurrence, query, id }) => {
       try {
         if (!cfg.ownerQQ || String(key) !== `private:${cfg.ownerQQ}`) throw new Error('只允许主人私聊');
         const resolvedParamKey = paramKey || configKey;
@@ -2516,6 +2517,7 @@ if (cfg.simulation?.innerLife?.enabled !== false) {
           ...(resolvedParamKey ? { paramKey: resolvedParamKey } : {}),
           ...(label ? { label } : {}),
           ...(value !== undefined ? { value } : {}),
+          ...(Array.isArray(items) ? { items } : {}),
           ...(dueAt !== undefined ? { dueAt } : {}),
           ...(recurrence ? { recurrence } : {}),
           ...(query ? { query } : {}),

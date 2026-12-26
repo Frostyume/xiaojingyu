@@ -29,6 +29,7 @@ import { postQzone, listQzone, deleteQzone, qzoneHasContent, qzoneItemTid, qzone
 import { DEFAULT_QUIET_HOURS, normalizeQuietHours, isQuietNow, quietEndAt } from './quiet-hours.js';
 import { SENSITIVE_RE } from '../../runtime/kernel/sensitive.js';
 import { parseBlacklistIntentOutput } from '../../runtime/control/blacklist.js';
+import { formatHumanTtl } from '../../runtime/control/pending-intent.js';
 import { cleanMoodVoiceTail, MOOD_VOICE_TAIL_MAX_CHARS } from '../media/mood-voice-cadence.js';
 import { AI_TIP_CATEGORIES, categoryById, inWindow, isDuplicateTip, nextSlotAt, pickCategory, pickTipLinks, parseTipOutput, rollDailyTarget } from '../../runtime/persona/ai-tips.js';
 import { normalizeShareConfig, normalizeShareModule, moduleFacets, engineFacets, hasEngineFacets, facetRuntime, pickShareFacet, parseShareOutput, validateShareOutput, verificationPending, moduleDailyCap, moduleDayTarget, nextFacetAt, inWindowAt, topicTooSimilar, recentShareUrls, urlAlreadyShared, SHARE_TEMPLATES } from '../../runtime/share/share-modules.js';
@@ -1768,9 +1769,8 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     if (image && !imageDigest) return { status: 'image-missing' };
     if (image && !await previewQzoneImage(image.id, imageDigest, owner)) return { status: 'preview-failed' };
     if (owner !== cfg.ownerQQ) return { status: 'draft-changed' };
-    const timeoutMin = Math.round(il.approvalTimeoutMs / 60000);
     const visibility = Number(il.qzone.visibility) || 1;
-    const body = `【空间说说草稿】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${text}${imageName ? `\n\n配图：${imageName}` : ''}\n\n回复「发说说」发布，回复「不发说说」放弃；想改就直接回我，比如「短一点」「换个更具体的说法」（${timeoutMin} 分钟内有效）`;
+    const body = `【空间说说草稿】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${text}${imageName ? `\n\n配图：${imageName}` : ''}\n\n觉得合适直接回「发说说」，不发就回「不发说说」；想怎么改也可以直接告诉我（${formatHumanTtl(il.approvalTimeoutMs)}内有效）`;
     const sent = await sendOwner(body);
     const messageId = sent?.message_id ?? sent?.messageId ?? '';
     if (!ownerPreviewConfirmed(sent)) return { status: 'preview-failed' };
@@ -1819,11 +1819,11 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       if (!ok) { await sendOwner('未能确认原配图，请核对素材或回复「去掉图」。'); return; }
     }
     const visibility = Number(ilCfg().qzone.visibility) || 1;
-    const timeoutMin = Math.ceil((draft.expiresAt - Date.now()) / 60000);
-    if (timeoutMin <= 0) return;
+    const remainMs = Number(draft.expiresAt) - Date.now();
+    if (remainMs <= 0) return;
     const imagePart = draft.imageName ? `\n\n配图：${draft.imageName}` : '';
     const title = retryPreview ? '空间说说草稿' : '空间说说草稿·已改';
-    const sent = await sendOwner(`【${title}】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${refined}${imagePart}\n\n回复「发说说」发布，回复「不发说说」放弃；还想改就继续说（${timeoutMin} 分钟内有效）`);
+    const sent = await sendOwner(`【${title}】\n可见范围：${qzoneVisibilityLabel(visibility)}\n${refined}${imagePart}\n\n觉得合适回「发说说」，不发回「不发说说」；还想改就继续说（${formatHumanTtl(remainMs)}内有效）`);
     const checked = loadInner(true);
     if (cfg.ownerQQ !== owner || draftIdentity(checked.pendingDraft) !== revision) return;
     if (!ownerPreviewConfirmed(sent)) {
@@ -2083,7 +2083,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
     const visibility = draft.targetKind === 'qzone' ? Number(ilCfg().qzone.visibility) || 1 : null;
     const audience = visibility == null ? '' : '（' + qzoneVisibilityLabel(visibility) + '）';
     if (draftIdentity(loadInner(true).pendingLifeShare) !== previewId) return { status: 'draft-changed' };
-    const receipt = draft.sceneFile && !previewSent ? null : await sendOwner(`【生活分享草稿】\n内容：${draft.text}\n场景：${draft.sceneLabel || draft.scene}${previewSent ? '（贴纸预览在上方）' : ''}\n目标：${lifeShareTargetLabel(draft.target)}${audience}\n\n回复「发生活」发布，回复「不发生活」放弃（${timeoutMin} 分钟内有效）`);
+    const receipt = draft.sceneFile && !previewSent ? null : await sendOwner(`【生活分享草稿】\n内容：${draft.text}\n场景：${draft.sceneLabel || draft.scene}${previewSent ? '（贴纸预览在上方）' : ''}\n目标：${lifeShareTargetLabel(draft.target)}${audience}\n\n觉得行回「发生活」，算了回「不发生活」（${formatHumanTtl(draft.expiresAt - draft.createdAt)}内有效）`);
     const latest = loadInner(true);
     if (draftIdentity(latest.pendingLifeShare) !== previewId) return { status: 'draft-changed' };
     if (!ownerPreviewConfirmed(receipt)) {
@@ -2716,7 +2716,7 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
       '评论：' + cleanLine(who, 240),
       ...others.slice(0, 5).map(c => '其他评论：' + cleanLine((c?.name || '空间好友') + '：' + (c?.text || ''), 60)),
       '回复内容：' + draft.reply,
-      commentAttempted(draft) ? '' : Math.ceil((draft.expiresAt - Date.now()) / 60000) + ' 分钟内有效。',
+      commentAttempted(draft) ? '' : `${formatHumanTtl(draft.expiresAt - Date.now())}内有效。`,
       replyInstructions(draft)
     ].filter(Boolean).join('\n'));
   }
@@ -4046,14 +4046,13 @@ ${shareVoiceBlock(roleStyle())}${timeBlock}${toneBlock}\n【候选见闻】\n${f
         createdAt: Date.now(),
         expiresAt: Date.now() + timeoutMs
       };
-      const timeoutMin = Math.round(timeoutMs / 60000);
       const receipt = await sendOwner(`【群分享草稿】
 目标：${target}
 ${share.text}${share.item?.url ? `
 
 来源：${share.item.url}` : ''}
 
-回复「发分享」发布，回复「不发分享」放弃；没有其他草稿时直接回「发」/「不发」也可以（${timeoutMin} 分钟内有效）。`);
+觉得行回「发分享」，算了回「不发分享」；没有其他草稿时直接回「发」/「不发」也可以（${formatHumanTtl(timeoutMs)}内有效）。`);
       if (!ownerPreviewConfirmed(receipt)) return { status: 'preview-failed' };
       state.pendingShare.messageId = receipt.message_id ?? receipt.messageId;
       saveInner(state);

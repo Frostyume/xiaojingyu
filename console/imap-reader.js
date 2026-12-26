@@ -123,6 +123,134 @@ function decodeEncodedWordBytes(encoding, payload) {
  * 支持 UTF-8 / GBK / GB18030 / GB2312 / ISO-8859-1，合并相邻同字符集编码词字节以避免多字节汉字截断；
  * 任何畸形输入均原样容错，绝不抛错。
  */
+function decodeTransferEncoding(buf, encoding) {
+  const enc = String(encoding ?? '').trim().toLowerCase();
+  const latin = buf.toString('latin1');
+  if (enc === 'base64') {
+    try {
+      return Buffer.from(latin.replace(/\s+/g, ''), 'base64');
+    } catch {
+      return buf;
+    }
+  }
+  if (enc === 'quoted-printable') {
+    // 处理软换行 =\r\n / =\n，再解码 =XX 十六进制字节（保留下划线，正文 QP 与 RFC2047 Q 编码不同）
+    const unfolded = latin.replace(/=\r?\n/g, '');
+    const bytes = [];
+    for (let i = 0; i < unfolded.length; i += 1) {
+      const ch = unfolded[i];
+      if (ch === '=' && i + 2 < unfolded.length && /^[0-9a-fA-F]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+        bytes.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+        i += 2;
+      } else {
+        bytes.push(ch.charCodeAt(0) & 0xff);
+      }
+    }
+    return Buffer.from(bytes);
+  }
+  return buf;
+}
+
+function extractCharsetFromContentType(ct) {
+  const m = /charset\s*=\s*"?([^";\s]+)"?/i.exec(String(ct ?? ''));
+  return m ? m[1] : 'utf-8';
+}
+
+function extractBoundaryFromContentType(ct) {
+  const m = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(String(ct ?? ''));
+  return m ? (m[1] || m[2] || '').trim() : '';
+}
+
+function stripHtmlToText(html) {
+  return String(html ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<(?:br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d{1,5});/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    });
+}
+
+function cleanSnippetText(text, maxChars = 1200) {
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const out = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^--\s*$/.test(rawLine)) break; // 标准邮件签名分隔符
+    if (/^-{3,}\s*(?:Original Message|原始邮件|Forwarded message)\s*-{3,}/i.test(trimmed)) break;
+    if (/^On\s+.+\s+wrote:\s*$/i.test(trimmed)) break;
+    if (/^发件人[:：]\s*\S+/.test(trimmed)) break;
+    if (trimmed.startsWith('>')) continue; // 引用回复行
+    out.push(trimmed);
+  }
+  const normalized = out.join('\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const cap = Math.max(80, Math.min(4000, Math.round(Number(maxChars) || 1200)));
+  return Array.from(normalized).slice(0, cap).join('');
+}
+
+function parseSinglePart(partBuf, contentType, transferEncoding) {
+  const decodedBytes = decodeTransferEncoding(partBuf, transferEncoding);
+  const charset = extractCharsetFromContentType(contentType);
+  const text = makeDecoder(charset).decode(decodedBytes);
+  if (/text\/html/i.test(contentType)) return stripHtmlToText(text);
+  return text;
+}
+
+/**
+ * 从原始 IMAP TEXT 缓冲安全提取非敏感邮件正文摘要片段（纯函数，零 IO）。
+ * 支持 multipart/* boundary（优先 text/plain，回退 text/html 去标签）、base64/QP、UTF-8/GBK/GB18030/ISO-8859-1，
+ * 并剥离引用回复链与签名块。
+ */
+export function extractMailBodySnippet(rawBuf, contentType = '', transferEncoding = '', maxChars = 1200) {
+  try {
+    const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(String(rawBuf ?? ''), 'utf8');
+    if (!buf.length) return '';
+    const ct = String(contentType ?? '');
+    const boundary = extractBoundaryFromContentType(ct);
+    if (boundary && /multipart\//i.test(ct)) {
+      const latin = buf.toString('latin1');
+      const marker = `--${boundary}`;
+      const chunks = latin.split(marker).slice(1);
+      let plainCandidate = '';
+      let htmlCandidate = '';
+      for (const chunk of chunks) {
+        if (chunk.startsWith('--')) break;
+        const trimmed = chunk.replace(/^\r?\n/, '');
+        const sepIdx = trimmed.indexOf('\r\n\r\n') >= 0 ? trimmed.indexOf('\r\n\r\n') : trimmed.indexOf('\n\n');
+        if (sepIdx < 0) continue;
+        const sepLen = trimmed.indexOf('\r\n\r\n') >= 0 ? 4 : 2;
+        const hdrRaw = trimmed.slice(0, sepIdx);
+        const bodyRaw = trimmed.slice(sepIdx + sepLen);
+        const hdrs = parseHeaders(hdrRaw);
+        const partCt = String(hdrs['content-type'] ?? 'text/plain; charset=utf-8');
+        const partEnc = String(hdrs['content-transfer-encoding'] ?? '');
+        if (/multipart\//i.test(partCt)) {
+          const nested = extractMailBodySnippet(Buffer.from(bodyRaw, 'latin1'), partCt, partEnc, maxChars);
+          if (nested && !plainCandidate) plainCandidate = nested;
+        } else if (/text\/plain/i.test(partCt) && !plainCandidate) {
+          plainCandidate = parseSinglePart(Buffer.from(bodyRaw, 'latin1'), partCt, partEnc);
+        } else if (/text\/html/i.test(partCt) && !htmlCandidate) {
+          htmlCandidate = parseSinglePart(Buffer.from(bodyRaw, 'latin1'), partCt, partEnc);
+        }
+      }
+      const chosen = plainCandidate || htmlCandidate;
+      return cleanSnippetText(chosen, maxChars);
+    }
+    return cleanSnippetText(parseSinglePart(buf, ct || 'text/plain; charset=utf-8', transferEncoding), maxChars);
+  } catch {
+    return '';
+  }
+}
+
 export function decodeMimeWords(raw) {
   if (typeof raw !== 'string' || !raw) return '';
   try {
@@ -581,7 +709,9 @@ async function runImapSession(account, opts, mode) {
       minVersion: 'TLSv1.2',
     });
 
-    stream = createImapStream(socket, MAX_RECV_BYTES);
+    const includeBody = opts?.includeBody === true && mode === 'unread';
+    const sessionMaxBytes = includeBody ? 1024 * 1024 : MAX_RECV_BYTES;
+    stream = createImapStream(socket, sessionMaxBytes);
 
     // 1. Read server greeting.
     const greeting = await stream.readLine();
@@ -736,6 +866,60 @@ async function runImapSession(account, opts, mode) {
       items.push({ uid, subject, from, replyTo, at });
     }
     items.sort((a, b) => b.uid - a.uid);
+
+    // 仅在显式请求 includeBody===true 时执行严格只读 BODY.PEEK 正文拉取，且跳过敏感邮件。
+    if (includeBody && items.length > 0) {
+      const shouldSkipBody = typeof opts?.shouldSkipBody === 'function' ? opts.shouldSkipBody : () => false;
+      const maxBodyItems = Math.min(items.length, Math.max(1, Number(opts?.maxBodyItems) || 8));
+      const bodyTargets = [];
+      for (const it of items) {
+        if (shouldSkipBody(it)) {
+          it.snippet = '';
+          continue;
+        }
+        if (it.uid > 0 && bodyTargets.length < maxBodyItems) bodyTargets.push(it);
+      }
+      if (bodyTargets.length > 0) {
+        const bodyUids = bodyTargets.map((it) => it.uid);
+        const byUid = new Map(bodyTargets.map((it) => [it.uid, it]));
+        try {
+          const bodyTag = nextTag();
+          stream.write(`${bodyTag} UID FETCH ${bodyUids.join(',')} (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.24576>)\r\n`);
+          const bodyRes = await stream.readTagged(bodyTag);
+          if (bodyRes.status === 'OK') {
+            for (const u of bodyRes.untagged) {
+              if (!/^\*\s+\d+\s+FETCH\b/i.test(u.line)) continue;
+              const metaText = u.segments.join(' ');
+              const uidMatch = /\bUID\s+(\d+)\b/i.exec(metaText);
+              const uid = uidMatch ? Number(uidMatch[1]) : 0;
+              const target = byUid.get(uid);
+              if (!target) continue;
+              let hdrBuf = Buffer.alloc(0);
+              let textBuf = Buffer.alloc(0);
+              for (let si = 0; si < u.literals.length; si += 1) {
+                const seg = String(u.segments[si] ?? '');
+                const toks = [...seg.matchAll(/BODY\[(HEADER\.FIELDS\b[^\]]*|TEXT)\]/gi)];
+                const lastTok = toks.length ? toks[toks.length - 1][1].toUpperCase() : '';
+                if (lastTok.startsWith('HEADER.FIELDS')) {
+                  hdrBuf = u.literals[si] || Buffer.alloc(0);
+                } else if (lastTok === 'TEXT') {
+                  textBuf = u.literals[si] || Buffer.alloc(0);
+                }
+              }
+              const hdrs = parseHeaders(hdrBuf.toString('utf8'));
+              target.snippet = extractMailBodySnippet(
+                textBuf,
+                hdrs['content-type'] || 'text/plain; charset=utf-8',
+                hdrs['content-transfer-encoding'] || '',
+                1200
+              );
+            }
+          }
+        } catch {
+          // 正文拉取失败时保留已获取邮件头，不影响巡检主流程
+        }
+      }
+    }
 
     await doLogout();
     return {

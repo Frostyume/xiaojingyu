@@ -42,6 +42,8 @@ export const RECOMMENDED_LIFE_DEFAULTS = Object.freeze({
     time: '09:15',
     maxPerAccount: 8,
     importantOnly: false,
+    summarizeBody: true,
+    maxSummaryChars: 90,
     keywords: Object.freeze([]),
     accounts: Object.freeze([])
   }),
@@ -49,7 +51,12 @@ export const RECOMMENDED_LIFE_DEFAULTS = Object.freeze({
     enabled: true,
     frequency: 'daily',
     time: '09:30',
-    notifyNoChanges: false
+    notifyNoChanges: false,
+    autoSyncRepos: false,
+    includeOrgs: true,
+    excludeOwners: Object.freeze([]),
+    excludeRepos: Object.freeze([]),
+    activeWithinDays: 180
   }),
   githubDiscover: Object.freeze({
     enabled: true,
@@ -150,7 +157,7 @@ function normalizeGithubModule(raw) {
     if (!REPO_RE.test(repo) || seen.has(key)) continue;
     seen.add(key);
     repos.push(repo);
-    if (repos.length >= 20) break;
+    if (repos.length >= 30) break;
   }
   const metrics = asObject(src.metrics);
   return {
@@ -170,6 +177,11 @@ function normalizeGithubModule(raw) {
     notifyNoChanges: src.notifyNoChanges === true,
     watchEnabled: bool(src.watchEnabled, true),
     watchIntervalMinutes: int(src.watchIntervalMinutes, 30, 5, 240),
+    autoSyncRepos: bool(src.autoSyncRepos, false),
+    includeOrgs: bool(src.includeOrgs, true),
+    excludeOwners: stringList(src.excludeOwners, { max: 20, maxChars: 40, fallback: [], allowEmpty: true }),
+    excludeRepos: stringList(src.excludeRepos, { max: 30, maxChars: 140, fallback: [], allowEmpty: true }),
+    activeWithinDays: int(src.activeWithinDays, 180, 7, 730),
     // 只由桥接在运行时从 state/life-secrets.json 注入；不写入 config.json。
     token: typeof src.token === 'string' ? src.token.trim().slice(0, 255) : ''
   };
@@ -264,6 +276,8 @@ function normalizeMailDigestModule(raw) {
     intervalDays: int(src.intervalDays, 1, 1, 30),
     maxPerAccount: int(src.maxPerAccount, 8, 1, 20),
     importantOnly: bool(src.importantOnly, false),
+    summarizeBody: bool(src.summarizeBody, true),
+    maxSummaryChars: int(src.maxSummaryChars, 90, 30, 240),
     watchEnabled: bool(src.watchEnabled, true),
     watchIntervalMinutes: int(src.watchIntervalMinutes, 10, 2, 120),
     freshnessHours: int(src.freshnessHours, 24, 1, 168),

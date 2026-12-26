@@ -701,6 +701,8 @@ export function createScheduler({
         fetched = await port.mailDigest({
           aliases: module.accounts,
           maxPerAccount: module.maxPerAccount,
+          includeBody: module.summarizeBody !== false,
+          maxSummaryChars: module.maxSummaryChars || 90,
           preview: false
         });
       } catch (error) {
