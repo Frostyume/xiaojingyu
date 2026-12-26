@@ -724,11 +724,13 @@ test('calendarMorning 二次同步未变更：仍完整播报今日 2 项日程�
 
 test('calendarMorning 静默期顺延去重：quietHours 内连续触发 2 次，静默结束后只投递 1 条最新晨报', async () => {
   const db = openDatabase({ file: ':memory:' });
-  let nowMs = Date.UTC(2026, 10, 1, 17, 0, 0); // 2026-11-02 01:00 Asia/Shanghai（在 23:30-08:30 静默期内）
+  // 使用运行机本地时区构造时间戳，确保在 UTC（CI runner）/ Asia/Shanghai / 任意 OS 时区下恒成立
+  const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  let nowMs = new Date(2026, 10, 2, 1, 0, 0).getTime(); // 当地 01:00（在 23:30-08:30 静默期内）
   const clock = { now: () => nowMs };
   const config = normalizeLifeConfig({
     enabled: true,
-    digest: { enabled: false, timezone: TZ },
+    digest: { enabled: false, timezone: localTz },
     quietHours: { enabled: true, start: '23:30', end: '08:30' },
     notify: { coalesceMs: 0 },
     modules: { calendarMorning: { enabled: true, frequency: 'daily', time: '07:30' } },
@@ -741,7 +743,7 @@ test('calendarMorning 静默期顺延去重：quietHours 内连续触发 2 次�
   const calAdapter = makeAdapter('calendar-ics', {
     sync: async () => {
       version += 1;
-      const evStart = Date.UTC(2026, 10, 2, 2, 0, 0); // 2026-11-02 10:00 Asia/Shanghai
+      const evStart = new Date(2026, 10, 2, 10, 0, 0).getTime(); // 当地 10:00
       return {
         items: [{
           kind: 'calendar',
@@ -783,12 +785,12 @@ test('calendarMorning 静默期顺延去重：quietHours 内连续触发 2 次�
   assert.equal(notified.length, 0, 'must defer during quietHours');
 
   // 2) 07:30 再次触发（同日静默期顺延，应去重/替换为最新晨报）
-  nowMs = Date.UTC(2026, 10, 1, 23, 30, 0); // 2026-11-02 07:30 Asia/Shanghai
+  nowMs = new Date(2026, 10, 2, 7, 30, 0).getTime(); // 当地 07:30
   await scheduler.runPush('calendarMorning', 'schedule');
   assert.equal(notified.length, 0, 'must still defer at 07:30 inside quietHours');
 
   // 3) 静默期结束（08:30:05）运行到期任务：必须只投递 1 条且为最新晨报
-  nowMs = Date.UTC(2026, 10, 2, 0, 30, 5); // 2026-11-02 08:30:05 Asia/Shanghai
+  nowMs = new Date(2026, 10, 2, 8, 30, 5).getTime(); // 当地 08:30:05
   await queue.runDue();
   assert.equal(notified.length, 1, `quietHours end must deliver strictly 1 calendarMorning brief, got ${notified.length}`);
   assert.match(notified[0].text, /最新晨会版本/, 'deferred brief must carry the latest content');
