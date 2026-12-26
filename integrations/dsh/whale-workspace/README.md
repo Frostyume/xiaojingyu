@@ -29,5 +29,5 @@
 
 ## 版本与离线验证
 
-- 版本口径与仓库 `package.json` 一致：`2.0.0-alpha.1`。
+- 版本口径与仓库 `package.json` 一致：`2.0.0`。
 - 在仓库根目录执行：`node --test tests/whale-workspace.test.mjs tests/console-transport.test.mjs tests/standalone-e2e.test.mjs tests/memory-panel.test.mjs`。

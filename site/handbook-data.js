@@ -1,6 +1,6 @@
-// 小鲸鱼功能手册数据源 (v2.0.0-alpha.1) — 中英双语、零遗漏、纯静态
+// WhaleOS · 小鲸鱼功能手册数据源 (v2.0.0) — 中英双语、零遗漏、纯静态
 window.WHALE_HB_DATA = {
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0",
   "stats": [
     {
       "num": "11",
@@ -38,15 +38,15 @@ window.WHALE_HB_DATA = {
   ],
   "ui": {
     "zh": {
-      "brand": "小鲸鱼功能手册",
-      "brandShort": "小鲸鱼手册",
+      "brand": "WhaleOS · 小鲸鱼功能手册",
+      "brandShort": "WhaleOS 手册",
       "navIndex": "功能索引",
       "navPaths": "上手路径",
       "navGallery": "架构图览",
       "navGlossary": "术语表",
       "downloadOffline": "下载离线手册 ↓",
-      "heroBadge": "v2.0.0-alpha.1 · Local-First Personal Agent",
-      "heroTitle": "小鲸鱼功能手册",
+      "heroBadge": "v2.0.0 · Local-First Personal Agent",
+      "heroTitle": "WhaleOS · 小鲸鱼功能手册",
       "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 84 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
       "sideSearchPh": "搜索功能、工具名…",
@@ -124,15 +124,15 @@ window.WHALE_HB_DATA = {
       "topSearchPh": "搜索功能、工具名…"
     },
     "en": {
-      "brand": "XiaoJingYu Handbook",
-      "brandShort": "Whale Docs",
+      "brand": "WhaleOS · XiaoJingYu Handbook",
+      "brandShort": "WhaleOS Docs",
       "navIndex": "Index",
       "navPaths": "Paths",
       "navGallery": "Gallery",
       "navGlossary": "Glossary",
       "downloadOffline": "Download offline ↓",
-      "heroBadge": "v2.0.0-alpha.1 · Local-First Personal Agent",
-      "heroTitle": "XiaoJingYu Handbook",
+      "heroBadge": "v2.0.0 · Local-First Personal Agent",
+      "heroTitle": "WhaleOS · XiaoJingYu Handbook",
       "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 84 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",
       "sideSearchPh": "Search features or tools…",
@@ -553,6 +553,38 @@ window.WHALE_HB_DATA = {
     }
   ],
   "gallery": [
+    {
+      "kind": "shot",
+      "src": "./assets/screenshots/v2-chat-standard.png",
+      "zh": "标准模式 · 与我对话 & 省流调控器",
+      "en": "Standard · Chat & Token Governor",
+      "descZh": "WhaleOS v2.0.0 主对话舞台、双端 0-Token 万能控制平面与省流调控器",
+      "descEn": "WhaleOS v2.0.0 main chat stage, dual-surface 0-token control plane, and Token-Saving Governor"
+    },
+    {
+      "kind": "shot",
+      "src": "./assets/screenshots/v2-brief-standard.png",
+      "zh": "标准模式 · 今日概览 & 跨源简报",
+      "en": "Standard · Today Brief",
+      "descZh": "聚合日程、邮件、待办与论文速递的跨源行动简报",
+      "descEn": "Cross-source daily brief covering agenda, mail, commitments, and paper digests"
+    },
+    {
+      "kind": "shot",
+      "src": "./assets/screenshots/v2-dream-standard.png",
+      "zh": "标准模式 · Claude Dream 四阶段梦境记忆",
+      "en": "Standard · Dream Memory Engine",
+      "descZh": "NREM 碎片重放聚类、规律蒸馏、提案制安全清理与 REM 跨源联想",
+      "descEn": "NREM replay/clustering, distillation, proposal-gated pruning, and REM cross-source association"
+    },
+    {
+      "kind": "shot",
+      "src": "./assets/screenshots/v2-apps-minimal.png",
+      "zh": "简约模式 · 应用中心 & 主动助手",
+      "en": "Minimal · App Center",
+      "descZh": "清爽纸面风格下的 4 项默认开启主动助手与 50 张全配置功能卡入口",
+      "descEn": "Crisp paper UI featuring default-ON proactive helpers and 50 configurable cards"
+    },
     {
       "kind": "shot",
       "src": "./assets/screenshots/dsh-workspace-chat.png",

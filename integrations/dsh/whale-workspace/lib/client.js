@@ -8921,7 +8921,7 @@ window.__ModuleLoader__.load({
         ['rem', '3 · REM 跨源联想', '发现论文、日程与待办间的隐性关联'],
         ['journal', '4 · 梦境日志', '沉淀摘要与待确认的记忆整理提案'],
       ];
-      const dreamTriggerLabels = { manual: '手动触发', scheduled: '夜间定时', nightly: '夜间定时', control: '对话指令', idle: '空闲整理', auto: '自动触发' };
+      const dreamTriggerLabels = { manual: '手动触发', schedule: '夜间定时', scheduled: '夜间定时', nightly: '夜间定时', control: '对话指令', idle: '空闲整理', auto: '自动触发' };
       const dreamProposalKinds = { merge: '合并重复', dedup: '合并重复', archive: '归档过期', supersede: '更新替代', update: '更新摘要', delete: '建议清理', stale: '过期整理' };
       const dreamProposalStatuses = { pending: '待审批', approved: '已批准', rejected: '已驳回' };
       const dreamRelationLabels = { overlap: '主题重叠', schedule: '日程关联', followup: '后续跟进', support: '相互印证', conflict: '潜在冲突', theme: '共同主题' };

@@ -6,9 +6,9 @@
 
 更早的开发没有单独整理，可以翻 [提交历史](https://github.com/Frostyume/xiaojingyu/commits/main)。
 
-## 2.0.0-alpha.1
+## 2.0.0
 
-**预发布工作版本（`main` 分支迭代中；正式 `2.0.0` 尚未打 tag / 发布，GitHub 上当前 Latest 为 `v1.8.0`）。** 本文件把此前的 2.x 预发布记录合并整理为这一份 2.0 预览说明，覆盖从 2.0.0 规划到本轮双外观模式的全部 2.0 能力；全部向后兼容 `1.8.x` 配置与数据格式。
+**正式里程碑版本（`WhaleOS · 小鲸鱼 v2.0.0`）。** 本版本将过往 2.x 预发布演进全面整合为正式版，确立 Local-First、全天候主动感知与自我进化的 Personal AI Agent OS 定位；全部配置与数据向后兼容 `1.8.x`。
 
 ### 新增与重磅升级
 
@@ -50,7 +50,7 @@
   - 任务中心新增「+ 新建委托」内联表单，直接调用 `POST /api/delegations/create`（1–200 字校验、`timeText` 或整数 `nextCheckAt`，显式 / 本项 / 桌面控制台授权创建主人承诺）。
   - 配置向导三张试检卡通过后一键「保存并启用」/「保存白名单规则」（`POST /api/onboarding/save`：试检先行，失败 400 不落盘；`pkm` 去重追加、`calendar` 开启 `simulation.lifeButler` 并刷新排程、`mail` 仅存白名单与每日上限，绝不开启 `mailSend.enabled`）。
   - 功能控制按真实状态显示 QQ / TTS / 生活管家就绪徽章与 QQ 离线一键「启动 SnowLuma」；今日概览未启用源胶囊可点击直达「运行中心 → 功能控制」；邮件中心 `denied` 给出未配对向导入口。
-- **手册与文档**：交互式功能手册升级至 **2.0.0-alpha.1**，`ws-standalone` 条目补充双外观模式（标准模式 DeepSeek 深海星图 / 简约模式）、DSH 模型对齐、两级模型切换器、原生 SnowLuma 子窗口与 5 页自动连接。
+- **手册与文档**：交互式功能手册升级至 **WhaleOS · 小鲸鱼 v2.0.0**，`ws-standalone` 条目补充双外观模式（标准模式 DeepSeek 深海星图 / 简约模式）、DSH 模型对齐、两级模型切换器、原生 SnowLuma 子窗口与 5 页自动连接。
 
 ### 安全与兼容性
 

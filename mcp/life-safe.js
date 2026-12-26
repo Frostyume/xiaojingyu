@@ -88,7 +88,7 @@ function freshOwnerConfig() {
   };
 }
 
-const server = new McpServer({ name: 'life-safe', version: '0.2.0-r4' });
+const server = new McpServer({ name: 'life-safe', version: '2.0.0' });
 const disabledTools = [];
 {
   const registerTool = server.tool.bind(server);

@@ -128,6 +128,10 @@ function arxivQuery(topics, keywords) {
 
 const STOP_TOKENS = new Set(['for', 'and', 'the', 'with', 'from', 'into', 'via', 'using', 'based', 'over', 'towards', 'model', 'models', 'learning', 'neural', 'deep', 'large', 'ai', 'ml']);
 
+function stripUrlsForMatch(text) {
+  return String(text ?? '').replace(/https?:\/\/\S+|www\.\S+/gi, ' ').toLowerCase();
+}
+
 function paperRelevanceScore(paper, topics, keywords) {
   const phrases = [];
   for (const raw of [...(Array.isArray(topics) ? topics : []), ...(Array.isArray(keywords) ? keywords : [])]) {
@@ -136,15 +140,15 @@ function paperRelevanceScore(paper, topics, keywords) {
     phrases.push(text.toLowerCase());
   }
   if (!phrases.length) return { hasFilter: false, score: 0 };
-  const titleLow = String(paper?.title ?? '').toLowerCase();
-  const absLow = String(paper?.abstract ?? '').toLowerCase();
+  const titleLow = stripUrlsForMatch(paper?.title);
+  const absLow = stripUrlsForMatch(paper?.abstract);
   let score = 0;
   for (const phrase of phrases) {
-    if (titleLow.includes(phrase)) score += 6;
-    if (absLow.includes(phrase)) score += 4;
+    if (includesKeyword(titleLow, phrase)) score += 6;
+    if (includesKeyword(absLow, phrase)) score += 4;
     const tokens = phrase.split(/[\s/,_-]+/).filter((t) => t.length >= 3 && !STOP_TOKENS.has(t));
     for (const tok of tokens) {
-      if (titleLow.includes(tok) || absLow.includes(tok)) score += 2;
+      if (includesKeyword(titleLow, tok) || includesKeyword(absLow, tok)) score += 2;
     }
   }
   return { hasFilter: true, score };
@@ -522,15 +526,15 @@ export default {
     const since = nowMs - windowDays * DAY;
     const seenMap = useSeenDedup ? parseSeenPaperCursor(cursor, nowMs) : new Map();
     const rawDeduped = dedupePapers(raw.filter((paper) => paper.published >= since));
-    // arXiv 本地相关性精排与过滤：有命中相关论文时剔除完全无关方向；OpenAlex 已由服务端 search 过滤，仅按相关性加权排序不误删。
+    // arXiv 本地相关性精排与过滤（仅非 selection 模式）：保留 paper-selection 契约的原始顺序与全部 projectMatch:false 条目。
     const scored = rawDeduped.map((paper) => ({
       paper,
       rel: paperRelevanceScore(paper, effectiveTopics, keywords),
     }));
     const hasFilter = scored.some((x) => x.rel.hasFilter);
     const hasPositive = scored.some((x) => x.rel.score > 0);
-    const deduped = (source === 'arxiv' && hasFilter && hasPositive ? scored.filter((x) => x.rel.score > 0) : scored)
-      .sort((a, b) => (hasPositive ? (b.rel.score - a.rel.score) : 0) || (b.paper.published - a.paper.published))
+    const deduped = (source === 'arxiv' && !selection && hasFilter && hasPositive ? scored.filter((x) => x.rel.score > 0) : scored)
+      .sort((a, b) => (!selection && hasPositive ? (b.rel.score - a.rel.score) : 0) || (b.paper.published - a.paper.published))
       .map((x) => x.paper);
     // 先过滤已见论文再调用 summarizer，避免对旧论文重复消耗 LLM Token。
     const freshPapers = [];

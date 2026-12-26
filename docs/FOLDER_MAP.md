@@ -3,7 +3,7 @@
 > 一句话说明每个顶层目录干什么、`tools/` 与 `tests/` 的命名约定是什么。
 > 本文**只描述现状**，不构成改动指令。文档索引见 [README.md](README.md)。
 >
-> 最后核对：2026-12-26（`v2.0.0-alpha.1` · Local-First Personal Agent：独立桌面壳 + DSH `whale-workspace` + QQ 双端）。
+> 最后核对：2026-12-26（`WhaleOS · 小鲸鱼 v2.0.0` · Local-First Personal Agent：独立桌面壳 + DSH `whale-workspace` + QQ 双端）。
 
 ---
 
