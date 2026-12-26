@@ -572,7 +572,7 @@ window.WHALE_HB_DATA = {
     {
       "kind": "shot",
       "src": "./assets/screenshots/v2-dream-standard.png",
-      "zh": "标准模式 · Claude Dream 四阶段梦境记忆",
+      "zh": "标准模式 · 四阶段梦境记忆引擎",
       "en": "Standard · Dream Memory Engine",
       "descZh": "NREM 碎片重放聚类、规律蒸馏、提案制安全清理与 REM 跨源联想",
       "descEn": "NREM replay/clustering, distillation, proposal-gated pruning, and REM cross-source association"
@@ -930,8 +930,8 @@ window.WHALE_HB_DATA = {
         "诊断中心",
         "LaTeX"
       ],
-      "sumZh": "在 DSH 左侧打开小鲸鱼后的默认主入口，提供与开发会话严格隔离的个人生活与工作对话空间；支持双端万能控制平面（0-Token 开关功能/调参数/调数据源/设必达 QQ 提醒）与 OpenAI Dot 主动认知追问，内置 LaTeX 公式渲染与执行路径诊断。",
-      "sumEn": "The default personal chat surface inside DSH, strictly isolated from coding sessions; supports the dual-surface 0-token control plane (toggle features, tune params, pull sources, schedule QQ-guaranteed reminders) and OpenAI Dot proactive follow-ups, with built-in LaTeX math and diagnostics.",
+      "sumZh": "在 DSH 左侧打开小鲸鱼后的默认主入口，提供与开发会话严格隔离的个人生活与工作对话空间；支持双端万能控制平面（0-Token 开关功能/调参数/调数据源/设必达 QQ 提醒）与持续认知追问，内置 LaTeX 公式渲染与执行路径诊断。",
+      "sumEn": "The default personal chat surface inside DSH, strictly isolated from coding sessions; supports the dual-surface 0-token control plane (toggle features, tune params, pull sources, schedule QQ-guaranteed reminders) and proactive curiosity follow-ups, with built-in LaTeX math and diagnostics.",
       "useZh": "想在不污染开发上下文的前提下，直接用电脑向小鲸鱼日常提问、理清思路、写草稿、查当前时间或检索公开资料时使用。它不需要先连接 QQ 即可开启普通文字对话，同时会在权限边界内把私人委托、QQ 历史和开发记录全部隔开，让你聊得放心、用得顺手。",
       "useEn": "Use Desktop Chat for everyday Q&A, brainstorming, drafting, clock checks, and public web lookups without polluting your coding workspace or needing QQ. It strictly separates personal commitments, QQ messages, and dev transcripts so conversations stay clean and predictable.",
       "sampleLabel": "桌面对话提问与公式预览",
@@ -3391,14 +3391,14 @@ window.WHALE_HB_DATA = {
         "梦境记忆",
         "NREM",
         "REM",
-        "Dot",
-        "主动认知追问",
+        "Curiosity Loop",
+        "持续认知追问",
         "重逢唤醒",
         "鱼的记忆",
         "心情漂移"
       ],
-      "sumZh": "7 个彼此独立、出厂全关的认知升级开关（记忆强度、事实失效、水层召回、睡眠巩固/Claude Dream 4 阶段梦境记忆引擎、重逢唤醒、鱼的记忆、心情漂移）；并配合 OpenAI Dot 主动认知追问处理邮件异常与模糊事项，删记忆强制人工审批。",
-      "sumEn": "Seven independent, default-off cognitive upgrade switches including sleepConsolidation (Claude Dream 4-stage memory engine: NREM replay/clustering, distillation, proposal-gated pruning, REM cross-source association), paired with OpenAI Dot proactive follow-ups; deletions always require owner approval.",
+      "sumZh": "7 个彼此独立、出厂全关的认知升级开关（记忆强度、事实失效、水层召回、睡眠巩固/四阶段梦境记忆引擎、重逢唤醒、鱼的记忆、心情漂移）；并配合持续认知追问处理邮件异常与模糊事项，删记忆强制人工审批。",
+      "sumEn": "Seven independent, default-off cognitive upgrade switches including sleepConsolidation (4-stage Dream memory engine: NREM replay/clustering, distillation, proposal-gated pruning, REM cross-source association), paired with proactive curiosity follow-ups; deletions always require owner approval.",
       "opts": [
         [
           "memoryStrength.minEffective",
@@ -3450,7 +3450,7 @@ window.WHALE_HB_DATA = {
           "Max hourly mood rise / fall velocity toward target valence."
         ]
       ],
-      "useZh": "想让小鲸鱼更像「有记忆厚度、懂分寸、心情有惯性」的长期伙伴，但又怕一次改太多搞崩体验？这 7 项认知升级就是按「单点灰度、零耦合、可随时回退」设计的。全关状态下数据库不建多余表或列，提示词逐字保持原样。推荐先开 `memoryStrength`（让重要经历更耐忘）和 `sleepConsolidation`——它对应 **Claude Dream 4 阶段梦境记忆引擎**：夜间空闲执行 **NREM 碎片重放聚类** → **规律蒸馏** → **提案制安全清理**（删除与合并永远需人工点确认）→ **REM 跨源联想**；再配合 **OpenAI Dot 主动认知追问**，遇到邮件异常或模糊事项会主动提问并在未获答复时后续再追问。",
+      "useZh": "想让小鲸鱼更像「有记忆厚度、懂分寸、心情有惯性」的长期伙伴，但又怕一次改太多搞崩体验？这 7 项认知升级就是按「单点灰度、零耦合、可随时回退」设计的。全关状态下数据库不建多余表或列，提示词逐字保持原样。推荐先开 `memoryStrength`（让重要经历更耐忘）和 `sleepConsolidation`——它对应 **四阶段梦境记忆引擎（Dream Engine）**：夜间空闲执行 **NREM 碎片重放聚类** → **规律蒸馏** → **提案制安全清理**（删除与合并永远需人工点确认）→ **REM 跨源联想**；再配合 **持续认知追问（Curiosity Loop）**，遇到邮件异常或模糊事项会主动提问并在未获答复时后续再追问。",
       "useEn": "Use these 7 cognitive switches to gradually give your companion realistic memory depth, smoother mood inertia, and playful recall—without risking an all-or-nothing overhaul. When all 7 are off, no extra tables or columns are created and prompts remain byte-identical. Start safely with `memoryStrength` (importance-based decay) and `sleepConsolidation` (overnight idle consolidation that never silently deletes), observe for 1–2 days, then enable others one by one.",
       "how": [
         [

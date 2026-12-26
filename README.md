@@ -45,7 +45,7 @@
 大多数 AI 助手停留在“打开对话框才思考、关掉窗口就遗忘、数据锁在云端”的形态。**WhaleOS · 小鲸鱼 v2.0.0** 把桌面工作台、移动聊天伴侣、增量生活感知与自我进化记忆整合进一套完全运行在你本机上的操作系统级 Personal Agent：
 
 ### ① All-in-One 原生桌面端 + 双视觉主题
-极薄 **Tauri 2** 原生 Windows 桌面壳（`Alt+Space` 全局呼出，冲突自动回退 `Ctrl+Alt+Space`；系统托盘常驻、无边框自绘深海顶栏、原生内嵌 **SnowLuma QQ 网关子窗口**）。开箱即用，自动直连本机已登录模型，也可自由切换 OpenAI 兼容 / DeepSeek / Ollama 本地推理；右上角一键在 **标准模式（DeepSeek 深海星图与成人鲸鱼娘动态舞台）** 与 **简约模式（零重绘清爽纸面）** 间切换，并同步支持 DSH 工作区插件与手机 `/mobile` PWA 副屏。
+极薄 **Tauri 2** 原生 Windows 桌面壳（`Alt+Space` 全局呼出，冲突自动回退 `Ctrl+Alt+Space`；系统托盘常驻、无边框自绘深海顶栏、原生内嵌 **SnowLuma QQ 网关子窗口**）。开箱即用，自动直连本机已登录模型，也可自由切换 DeepSeek / 通用兼容 API / Ollama 本地推理；右上角一键在 **标准模式（DeepSeek 深海星图与成人鲸鱼娘动态舞台）** 与 **简约模式（零重绘清爽纸面）** 间切换，并同步支持 DSH 工作区插件与手机 `/mobile` PWA 副屏。
 
 ### ② 桌面 ⇄ QQ 私聊 0-Token 万能控制平面
 无论在桌面端 **「与我对话」** 还是手机 **QQ 主人私聊**，自然语言一句话即可 **0-Token 确定性** 开关全部 **9 大板块 / 50 张全配置功能卡**、调整细粒度高级参数、即时调用任意数据源；所有提醒均 **必达主人私人 QQ**，无需手动翻改 `config.json`，也不为日常开关浪费一次模型调用。
@@ -56,9 +56,9 @@
 - **GitHub 仓库监控与兴趣发现**：可选内存态复用本机 `gh` CLI 登录（免填 Token、不落盘），持续盯住仓库更新与 CI 失败，并每日去重推荐高相关开源项目。
 - **个性化论文精排与中文速递**：按主题与关键词每日精选，批量生成 **`中文 TL;DR`** 与相关度精排，严格已推去重；辅以 **SQLite FTS5** 只读本地知识库索引。
 
-### ④ 自我进化记忆与主动认知（Claude Dream + OpenAI Dot 机制）
-- **Claude Dream 四阶段梦境巩固**：夜间空闲期自动执行 **`1. NREM 碎片重放聚类`** → **`2. 规律蒸馏`** → **`3. 提案制安全清理（置顶记忆硬保护，删改必审）`** → **`4. REM 跨源联想与梦境日志`**，让长期记忆越用越凝练。
-- **OpenAI Dot 式持续认知追问**：面对异常邮件、日程冲突或模糊待办时**主动向主人提问确认**；若暂时未获答复，会自己记住悬而未决的事项并在合适时机后续跟进。群聊与私人上下文严格物理隔离，零隐私穿透。
+### ④ 自我进化记忆与主动认知引擎
+- **四阶段梦境巩固（Dream Engine）**：夜间空闲期自动执行 **`1. NREM 碎片重放聚类`** → **`2. 规律蒸馏`** → **`3. 提案制安全清理（置顶记忆硬保护，删改必审）`** → **`4. REM 跨源联想与梦境日志`**，让长期记忆越用越凝练。
+- **持续认知追问（Curiosity Loop）**：面对异常邮件、日程冲突或模糊待办时**主动向主人提问确认**；若暂时未获答复，会自己记住悬而未决的事项并在合适时机后续跟进。群聊与私人上下文严格物理隔离，零隐私穿透。
 
 ### ⑤ 确定性省 Token 调控器（Token-Saving Governor）
 确定性本地程序优先处理规则筛选、增量去重与日常开关；后台空闲且无新事件时**自动短路无意义反思调用**，游标无变化零 LLM 消耗；界面内置省流统计与北京时间峰谷花费可视化，每一分 Token 都花在刀刃上。
@@ -73,8 +73,8 @@
 | 标准模式 · 与我对话 & 0-Token 省流调控器 | 标准模式 · 今日概览 & 跨源行动简报 |
 | :---: | :---: |
 | <img src="assets/screenshots/v2-chat-standard.png" alt="WhaleOS 标准模式：与我对话与 0-Token 省流调控器" width="100%"> | <img src="assets/screenshots/v2-brief-standard.png" alt="WhaleOS 标准模式：今日概览与跨源行动简报" width="100%"> |
-| **标准模式 · Claude Dream 四阶段梦境记忆引擎** | **简约模式 · 应用中心与默认主动助手** |
-| <img src="assets/screenshots/v2-dream-standard.png" alt="WhaleOS 标准模式：Claude Dream 四阶段梦境记忆引擎" width="100%"> | <img src="assets/screenshots/v2-apps-minimal.png" alt="WhaleOS 简约模式：应用中心与默认主动助手" width="100%"> |
+| **标准模式 · 四阶段梦境记忆引擎** | **简约模式 · 应用中心与默认主动助手** |
+| <img src="assets/screenshots/v2-dream-standard.png" alt="WhaleOS 标准模式：四阶段梦境记忆引擎" width="100%"> | <img src="assets/screenshots/v2-apps-minimal.png" alt="WhaleOS 简约模式：应用中心与默认主动助手" width="100%"> |
 
 ---
 
@@ -94,10 +94,10 @@ flowchart TB
     GOV["Token-Saving Governor<br/>确定性优先 · 空闲短路 · 省流统计"]
   end
 
-  subgraph Cognition["主动感知与 Dream / Dot 认知层"]
+  subgraph Cognition["主动感知与自我进化认知层"]
     Watch["全天候增量感知<br/>IMAPS · CalDAV · gh CLI · 论文中文速递"]
-    Dream["Claude Dream 4 阶段巩固<br/>NREM 聚类 → 蒸馏 → 提案清理 → REM 联想"]
-    Dot["OpenAI Dot 主动认知追问<br/>异常澄清 · 未决跟进 · 群私严格隔离"]
+    Dream["四阶段梦境巩固<br/>NREM 聚类 → 蒸馏 → 提案清理 → REM 联想"]
+    Curiosity["持续认知追问<br/>异常澄清 · 未决跟进 · 群私严格隔离"]
   end
 
   subgraph Sovereignty["本机主权与安全执行底座"]
@@ -151,7 +151,7 @@ node .\tools\whale-trial.mjs "<你的 DSH 运行时目录>"
 
 ### 路径 3：交给 Coding Agent 一键自动化部署
 
-把下面这段话直接发给 Codex / Claude Code / Qoder / DSH：
+把下面这段话直接发给任意 Coding Agent（如 DSH / Qoder / 本地代码助手）：
 
 > 请帮我在 Windows 上部署 <https://github.com/Frostyume/xiaojingyu>（国内加速可用 Gitee 镜像 <https://gitee.com/frostyume/xiaojingyu>）：先完整阅读 `docs/guides/AGENT_DEPLOY.md` 并照做，完成依赖安装、`config.json` 模板准备、`install-dsh`（含 `whale-workspace` 插件）与 `npm run doctor`。除 SnowLuma 扫码登录及由我提供主人 QQ 号、白名单和模型名外，其余自行完成；严禁打印或上传 `config.json` 与 `state/` 中的任何令牌、Cookie 或真实账号。
 
@@ -167,7 +167,7 @@ node .\tools\whale-trial.mjs "<你的 DSH 运行时目录>"
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | 桌面工作台、主人委托与加密副本指南 |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | Agent 一键部署与手动六步部署手册 |
 | [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) · [CONSOLE.md](docs/guides/CONSOLE.md) | 工具清单、13 视图运行中心与 `/live` 说明 |
-| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) · [TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md) | 内心生活、Dream/Dot 认知机制与省 Token 调控看板 |
+| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) · [TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md) | 内心生活、梦境记忆/主动追问与省 Token 调控看板 |
 | [docs/guides/CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md) · [SNOWLUMA_PROXY.md](docs/guides/SNOWLUMA_PROXY.md) | 私聊代码提案闭环与 SnowLuma 内嵌回环代理 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [RELIABILITY.md](docs/guides/RELIABILITY.md) · [EXTENDING.md](docs/guides/EXTENDING.md) | 架构取舍、SQLite/WAL 可靠性与二次开发 |
 | [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md) · [PRIVACY.md](docs/guides/PRIVACY.md) · [TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | 安全基线、隐私扫描门禁与排查指南 |

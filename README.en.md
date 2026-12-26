@@ -45,7 +45,7 @@
 Most AI assistants stay reactive, forgetful, and locked in someone else's cloud. **WhaleOS · XiaoJingYu v2.0.0** unifies a native desktop hub, an always-on IM companion, incremental life sensing, and self-evolving memory into a single Personal Agent OS running entirely on your machine:
 
 ### 1. All-in-One Native Desktop + Dual Visual Themes
-A razor-thin **Tauri 2** native Windows shell (`Alt+Space` global summon with automatic `Ctrl+Alt+Space` fallback, system tray, frameless deep-sea titlebar, and an embedded **SnowLuma QQ gateway window**). Works out of the box with your logged-in local model or any OpenAI-compatible, DeepSeek, or loopback Ollama provider. Switch instantly between **Standard Mode (DeepSeek star-chart stage & animated whale persona)** and **Minimal Mode (zero-repaint crisp paper UI)**, alongside full DSH workspace integration and a `/mobile` PWA sidecar.
+A razor-thin **Tauri 2** native Windows shell (`Alt+Space` global summon with automatic `Ctrl+Alt+Space` fallback, system tray, frameless deep-sea titlebar, and an embedded **SnowLuma QQ gateway window**). Works out of the box with your logged-in local model or DeepSeek, any standard Chat Completions API, or loopback Ollama. Switch instantly between **Standard Mode (DeepSeek star-chart stage & animated whale persona)** and **Minimal Mode (zero-repaint crisp paper UI)**, alongside full DSH workspace integration and a `/mobile` PWA sidecar.
 
 ### 2. Dual-Surface 0-Token Universal Control Plane
 Whether typing in desktop **Talk to Me** or messaging your **owner QQ DM**, a single sentence executes **0-token deterministic** toggles across all **9 boards / 50 configurable feature cards**, adjusts fine-grained parameters, or pulls any live source on demand. Every reminder is **guaranteed to reach your private QQ**—no hand-editing `config.json`, no wasted LLM calls.
@@ -56,9 +56,9 @@ Whether typing in desktop **Talk to Me** or messaging your **owner QQ DM**, a si
 - **GitHub Watch & Native Repo Discovery**: Optionally reuses local `gh` CLI auth strictly in memory (token-free, never written to disk) to track repo deltas and CI failures, plus daily deduped open-source recommendations.
 - **Personalized Paper Ranking & Chinese `TL;DR`**: Ranks daily papers by your research profile, generates batched **Chinese `TL;DR`** digests with strict push deduplication, and pairs with an optional read-only **SQLite FTS5** local knowledge index.
 
-### 4. Self-Evolving Memory & Proactive Cognition (Claude Dream + OpenAI Dot)
-- **Claude Dream 4-Stage Consolidation**: Nightly idle runs execute **`1. NREM Replay & Clustering`** → **`2. Pattern Distillation`** → **`3. Proposal-Gated Safe Pruning` (pinned memories hard-protected; deletes always await approval)** → **`4. REM Cross-Source Association & Dream Log`**.
-- **OpenAI Dot-Style Proactive Follow-Up**: When encountering mail anomalies, schedule conflicts, or ambiguous tasks, WhaleOS **proactively asks for clarification**—and remembers unanswered items to follow up later. Group chats stay strictly isolated with zero cross-boundary leaks.
+### 4. Self-Evolving Memory & Proactive Cognition
+- **4-Stage Dream Consolidation**: Nightly idle runs execute **`1. NREM Replay & Clustering`** → **`2. Pattern Distillation`** → **`3. Proposal-Gated Safe Pruning` (pinned memories hard-protected; deletes always await approval)** → **`4. REM Cross-Source Association & Dream Log`**.
+- **Persistent Curiosity Follow-Up**: When encountering mail anomalies, schedule conflicts, or ambiguous tasks, WhaleOS **proactively asks for clarification**—and remembers unanswered items to follow up later. Group chats stay strictly isolated with zero cross-boundary leaks.
 
 ### 5. Deterministic Token-Saving Governor
 Local deterministic routines handle filtering, deduplication, and everyday toggles first (**0 tokens**). When idle with no new events, background reflection **short-circuits automatically**, and unchanged cursors burn zero LLM tokens. Live savings and Beijing peak/off-peak cost analytics sit right inside the UI.
@@ -73,8 +73,8 @@ Every memory, commitment, action receipt, and cost ledger lives in loopback **SQ
 | Standard Mode · Talk to Me & Token-Saving Governor | Standard Mode · Today Brief & Cross-Source Actions |
 | :---: | :---: |
 | <img src="assets/screenshots/v2-chat-standard.png" alt="WhaleOS Standard Mode: Talk to Me and Token-Saving Governor" width="100%"> | <img src="assets/screenshots/v2-brief-standard.png" alt="WhaleOS Standard Mode: Today Brief and Cross-Source Actions" width="100%"> |
-| **Standard Mode · Claude Dream 4-Stage Memory Engine** | **Minimal Mode · App Center & Default Proactive Helpers** |
-| <img src="assets/screenshots/v2-dream-standard.png" alt="WhaleOS Standard Mode: Claude Dream 4-Stage Memory Engine" width="100%"> | <img src="assets/screenshots/v2-apps-minimal.png" alt="WhaleOS Minimal Mode: App Center and Default Proactive Helpers" width="100%"> |
+| **Standard Mode · 4-Stage Dream Memory Engine** | **Minimal Mode · App Center & Default Proactive Helpers** |
+| <img src="assets/screenshots/v2-dream-standard.png" alt="WhaleOS Standard Mode: 4-Stage Dream Memory Engine" width="100%"> | <img src="assets/screenshots/v2-apps-minimal.png" alt="WhaleOS Minimal Mode: App Center and Default Proactive Helpers" width="100%"> |
 
 ---
 
@@ -94,10 +94,10 @@ flowchart TB
     GOV["Token-Saving Governor<br/>Deterministic-First · Idle Short-Circuit"]
   end
 
-  subgraph Cognition["Incremental Sensing & Dream / Dot Cognition"]
+  subgraph Cognition["Incremental Sensing & Evolving Cognition"]
     Watch["All-Day Incremental Watchers<br/>IMAPS · CalDAV · gh CLI · Paper TL;DR"]
-    Dream["Claude Dream 4-Stage Cycle<br/>NREM → Distill → Proposal Prune → REM"]
-    Dot["OpenAI Dot Follow-Up Loop<br/>Clarify · Follow Up · Strict Isolation"]
+    Dream["4-Stage Dream Cycle<br/>NREM → Distill → Proposal Prune → REM"]
+    Curiosity["Curiosity Follow-Up Loop<br/>Clarify · Follow Up · Strict Isolation"]
   end
 
   subgraph Sovereignty["Local Sovereignty & Guarded Execution"]
@@ -151,7 +151,7 @@ Launches an isolated demo workspace in a temp directory without touching real ac
 
 ### Path 3: One-Prompt Coding-Agent Deployment
 
-Send this prompt to Codex, Claude Code, Qoder, or DSH:
+Send this prompt to any Coding Agent (e.g. DSH, Qoder, or your local coding assistant):
 
 > Deploy <https://github.com/Frostyume/xiaojingyu> for me on Windows (use <https://gitee.com/frostyume/xiaojingyu> if GitHub is slow). Read `docs/guides/AGENT_DEPLOY.md` first and follow it strictly: install dependencies, prepare `config.json`, run `install-dsh` (including `whale-workspace`) and `npm run doctor`. Ask me only for SnowLuma QR sign-in, my owner/allowed QQ IDs and model name. Never print or upload tokens, cookies or real IDs from `config.json` or `state/`.
 
@@ -167,7 +167,7 @@ Send this prompt to Codex, Claude Code, Qoder, or DSH:
 | [docs/guides/WHALE-WORKSPACE.md](docs/guides/WHALE-WORKSPACE.md) | Desktop workspace, owner commitments, and encrypted vaults |
 | [docs/guides/AGENT_DEPLOY.md](docs/guides/AGENT_DEPLOY.md) · [MANUAL_DEPLOY.md](docs/guides/MANUAL_DEPLOY.md) | One-prompt agent deploy & manual 6-step guide |
 | [docs/guides/CAPABILITIES.md](docs/guides/CAPABILITIES.md) · [CONSOLE.md](docs/guides/CONSOLE.md) | Tool inventory, 13-view Control Center & `/live` |
-| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) · [TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md) | Inner life, Dream/Dot cognition & Token-Saving Governor |
+| [docs/guides/INNER_LIFE.md](docs/guides/INNER_LIFE.md) · [TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md) | Inner life, Dream/Curiosity cognition & Token-Saving Governor |
 | [docs/guides/CODE_PROPOSAL.md](docs/guides/CODE_PROPOSAL.md) · [SNOWLUMA_PROXY.md](docs/guides/SNOWLUMA_PROXY.md) | DM code-proposal loop & SnowLuma loopback proxy |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [RELIABILITY.md](docs/guides/RELIABILITY.md) · [EXTENDING.md](docs/guides/EXTENDING.md) | Architecture, SQLite/WAL reliability & extensions |
 | [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md) · [PRIVACY.md](docs/guides/PRIVACY.md) · [TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) | Security baseline, privacy scanner & troubleshooting |
