@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="WhaleOS · 小鲸鱼" width="100%">
+  <img src="assets/banner.png" alt="XiaoJingYu (小鲸鱼)" width="100%">
 </p>
 
-<h1 align="center">WhaleOS · XiaoJingYu</h1>
+<h1 align="center">小鲸鱼 · XiaoJingYu</h1>
 
 <p align="center">
 
@@ -30,11 +30,11 @@ A personal AI companion that lives on your desktop and in QQ · **v2.0.0**
 
 ## About
 
-WhaleOS · XiaoJingYu (小鲸鱼) is a personal AI companion that runs on your own Windows machine. It sits somewhere between a desktop workspace and a QQ bot: summon it from the system tray with `Alt+Space` when you're at your desk, or message it privately on QQ when you're away.
+XiaoJingYu (小鲸鱼) is a personal AI companion that runs on your own Windows machine. It sits somewhere between a desktop workspace and a QQ bot: summon it from the system tray with `Alt+Space` when you're at your desk, or message it privately on QQ when you're away.
 
 In the background it keeps an eye on your mailbox, Feishu calendar, GitHub repos, and new papers, sorts through recent notes at night to write a dream log, and asks you when something looks ambiguous. Everything stays in a local SQLite database on your disk—nothing gets uploaded to a managed cloud, and there's no monthly fee.
 
-- **Use it from desktop or QQ**: Ships as a native Windows app (and also works as a DSH plugin or a mobile browser view), with both a deep-sea star-chart theme and a plain paper theme. Toggle features, change settings, check your schedule, or set reminders in one sentence from either side—everyday controls run locally without spending model tokens.
+- **Use it from desktop or QQ**: Ships as a native Windows app (and also works as a DSH plugin or a mobile browser view), with both a deep-sea star-chart theme and a soft pale-blue minimal theme. Toggle features, change settings, check your schedule, or set reminders in one sentence from either side—everyday controls run locally without spending model tokens.
 - **Keeps track of mail, calendar, repos, and papers**: Read-only QQ Mail polling (skips OTP codes and won't flood you with old mail), read-only Feishu calendar sync for upcoming events and changes, GitHub repo watching (can reuse your local `gh` login), and daily paper digests with Chinese summaries. It only pings you when something actually changed.
 - **Remembers things and tidies up its own notes**: Conversations turn into long-term memory. During quiet hours it groups recent fragments, distills patterns, and writes a dream log; if it wants to drop old memories, it waits for you to approve. When a mail looks odd or a task is vague, it asks you—and follows up later if you didn't have time to answer.
 - **Tries not to waste tokens**: Anything that can be handled by plain rules and incremental cursors skips the LLM completely. Idle reflection pauses when nothing new has happened, and the console shows how many tokens you saved alongside peak/off-peak cost estimates.
@@ -53,7 +53,7 @@ In the background it keeps an eye on your mailbox, Feishu calendar, GitHub repos
 
 ### Download the Windows installer
 
-Grab `WhaleOS-Xiaojingyu_2.0.0_x64-setup.exe` from the [latest release](https://github.com/Frostyume/xiaojingyu/releases/latest) to launch the desktop app directly. If GitHub is slow where you are, you can also clone the [Gitee mirror](https://gitee.com/frostyume/xiaojingyu).
+Grab `XiaoJingYu_2.0.0_x64-setup.exe` from the [latest release](https://github.com/Frostyume/xiaojingyu/releases/latest) to launch the desktop app directly. If GitHub is slow where you are, you can also clone the [Gitee mirror](https://gitee.com/frostyume/xiaojingyu).
 
 ### Run from source (desktop only, no QQ needed)
 

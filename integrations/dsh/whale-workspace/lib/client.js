@@ -865,7 +865,7 @@ window.__ModuleLoader__.load({
         appearanceMode = normalizeAppearance(mode);
         root.setAttribute('data-appearance', appearanceMode);
         const themeMeta = typeof doc.querySelector === 'function' ? doc.querySelector('meta[name="theme-color"]') : null;
-        if (themeMeta) themeMeta.setAttribute('content', appearanceMode === 'standard' ? '#07111f' : '#fafaf8');
+        if (themeMeta) themeMeta.setAttribute('content', appearanceMode === 'standard' ? '#07111f' : '#f2f7fd');
         dsStage?.setActive?.(appearanceMode === 'standard');
         notifyAppearance();
       }
@@ -17512,7 +17512,7 @@ window.__ModuleLoader__.load({
         panel.setAttribute('aria-label', '外观与主题');
         const head = element('div', '', 'wh-panel-head wh-appearance-head');
         head.append(element('h3', '外观与主题'));
-        const subtitle = element('p', '随时切换 DeepSeek 深海星图标准模式或清爽纸面简约模式，右上角亦可一键切换。', 'wh-note wh-appearance-subtitle');
+        const subtitle = element('p', '随时切换深海星图标准模式或淡蓝简约模式，右上角亦可一键切换。', 'wh-note wh-appearance-subtitle');
         const choices = element('div', '', 'wh-appearance-choices');
         const choice = (mode, title, desc) => {
           const btn = button('', () => { void setAppearanceMode(mode); });
@@ -17523,7 +17523,7 @@ window.__ModuleLoader__.load({
           return btn;
         };
         const standardChoice = choice('standard', '✦ 标准模式（DeepSeek 深海星图）', '深海星空动态画布、鲸鱼座星图、星盘光环与磨砂玻璃卡片，专属 DeepSeek 小鲸鱼视觉。');
-        const minimalChoice = choice('minimal', '✧ 简约模式（清爽纸面）', '保留原版轻量留白纸面布局，低干扰专注阅读，关闭背景星图动效。');
+        const minimalChoice = choice('minimal', '✧ 简约模式（淡蓝清爽）', '淡蓝色系轻盈留白界面，低干扰专注阅读，关闭背景星图动效。');
         choices.append(standardChoice, minimalChoice);
         const note = element('p', '', 'wh-appearance-note');
         note.setAttribute('role', 'status');
@@ -17534,7 +17534,7 @@ window.__ModuleLoader__.load({
           minimalChoice.setAttribute('aria-pressed', String(!standard));
           note.textContent = appearanceSaveNote || (standard
             ? '当前为标准模式（DeepSeek 深海星图），选择即时生效并保存到本机。'
-            : '当前为简约模式（清爽纸面），已关闭背景星图动效。');
+            : '当前为简约模式（淡蓝清爽），已关闭背景星图动效。');
         };
         paint();
         appearancePanelListener = paint;
@@ -26882,12 +26882,13 @@ window.__ModuleLoader__.load({
       '.wh-body .wh-history{color:inherit;background:#7996af18;margin-top:10px}@container (max-width:420px){.wh-workspace .wh-brand{font-size:17px}.wh-brand svg{height:23px;width:23px}.wh-workspace header button{padding-inline:8px}.wh-dialog .wh-dialog-intro,.wh-dialog .wh-compose{padding:10px 12px}.wh-dialog-message{max-width:100%;padding:9px 12px}.wh-dialog .wh-examples{gap:4px}}',
       `
       .wh-workspace{
-        --wh-fog:#fafaf8;--wh-paper:#fff;--wh-text:#25282b;--wh-muted:#64696e;--wh-accent:#395970;
-        --wh-soft:#eeefed;--wh-line:#dfdfda;--wh-hairline:#30302812;--wh-attention:#a34021;
-        --wh-shadow:0 3px 12px #24241d06,0 1px 2px #24241d05;--wh-float:0 10px 32px #1c1f2119,0 1px 5px #1c1f2108;
+        --wh-fog:#f2f7fd;--wh-paper:#fff;--wh-text:#1b2d42;--wh-muted:#58708c;--wh-accent:#2563a6;
+        --wh-soft:#e5effb;--wh-line:#cfe0f3;--wh-hairline:rgba(30,91,168,0.12);--wh-attention:#a34021;
+        --wh-shadow:0 3px 12px rgba(27,74,134,0.05),0 1px 2px rgba(27,74,134,0.04);--wh-float:0 10px 32px rgba(27,74,134,0.12),0 1px 5px rgba(27,74,134,0.06);
         --wh-gutter:clamp(14px,4%,46px);--wh-column:744px;--wh-radius:22px;
         --wh-fg:var(--wh-text);--wh-card:var(--dsw-alias-bg-layer-1,var(--wh-paper));
-        --wh-brand:#3f709a;--wh-action:#303a42;--wh-on-action:#fff;--wh-bubble:#efefeb;
+        --wh-brand:#2b72c2;--wh-action:#2f6fb8;--wh-action-hover:#255ca0;--wh-on-action:#fff;--wh-bubble:#ddebfb;
+        --wh-side:#e9f2fc;--wh-side-line:#d4e4f6;--wh-nav-active-bg:#fff;--wh-nav-active-fg:#1e5ba8;--wh-nav-active-line:#bfd8f4;
         font:400 var(--dsh-content-font-size,16px)/1.68 "Segoe UI Variable","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
         color:var(--wh-fg);background:var(--wh-fog);height:100%;min-height:0;display:flex;flex-direction:column;
         box-sizing:border-box;overflow:hidden;padding:0;isolation:isolate;letter-spacing:normal;
@@ -26895,14 +26896,18 @@ window.__ModuleLoader__.load({
       body[data-ds-dark-theme] .wh-workspace{
         --wh-fog:#1c1d1f;--wh-paper:#252729;--wh-text:#f1f0ec;--wh-muted:#b4b7bb;--wh-accent:#b1cbdc;
         --wh-soft:#303336;--wh-line:#404346;--wh-hairline:#f7f8fc13;--wh-attention:#ffb797;
-        --wh-brand:#92bce5;--wh-action:#e3e8eb;--wh-on-action:#20262b;--wh-bubble:#313436;
+        --wh-brand:#92bce5;--wh-action:#e3e8eb;--wh-action-hover:#b1cbdc;--wh-on-action:#20262b;--wh-bubble:#313436;
+        --wh-side:color-mix(in srgb,var(--wh-soft) 63%,var(--wh-fog));--wh-side-line:var(--wh-hairline);
+        --wh-nav-active-bg:var(--wh-paper);--wh-nav-active-fg:var(--wh-text);--wh-nav-active-line:transparent;
         --wh-shadow:0 3px 12px #0002;--wh-float:0 12px 32px #0004;color-scheme:dark;
       }
       @media(prefers-color-scheme:dark){
         html:not([data-ds-theme-source]) body:not([data-ds-dark-theme]) .wh-workspace{
           --wh-fog:#1c1d1f;--wh-paper:#252729;--wh-text:#f1f0ec;--wh-muted:#b4b7bb;--wh-accent:#b1cbdc;
           --wh-soft:#303336;--wh-line:#404346;--wh-hairline:#f7f8fc13;--wh-attention:#ffb797;
-          --wh-brand:#92bce5;--wh-action:#e3e8eb;--wh-on-action:#20262b;--wh-bubble:#313436;
+          --wh-brand:#92bce5;--wh-action:#e3e8eb;--wh-action-hover:#b1cbdc;--wh-on-action:#20262b;--wh-bubble:#313436;
+          --wh-side:color-mix(in srgb,var(--wh-soft) 63%,var(--wh-fog));--wh-side-line:var(--wh-hairline);
+          --wh-nav-active-bg:var(--wh-paper);--wh-nav-active-fg:var(--wh-text);--wh-nav-active-line:transparent;
           --wh-shadow:0 3px 12px #0002;--wh-float:0 12px 32px #0004;color-scheme:dark;
         }
       }
@@ -26922,7 +26927,7 @@ window.__ModuleLoader__.load({
         .wh-workspace[data-native-nav=wide] .wh-dev{width:auto;gap:6px;padding-inline:10px}
       }
       .wh-native-nav{
-        --nav-ink:var(--dsw-alias-label-primary,#282b2d);--nav-muted:#636a70;--nav-soft:#e8eaeb;--nav-blue:#304858;
+        --nav-ink:var(--dsw-alias-label-primary,#1b2d42);--nav-muted:#58708c;--nav-soft:#d9e9fb;--nav-blue:#1e5ba8;
         display:grid;width:100%;padding:5px 0 var(--wh-trial-gap,6px);box-sizing:border-box;
         font:inherit;color:var(--nav-ink);border-top:1px solid color-mix(in srgb,currentColor 11%,transparent)
       }
@@ -28104,8 +28109,8 @@ window.__ModuleLoader__.load({
       .wh-workspace .wh-character.wh-portrait{width:clamp(155px,29cqi,244px);height:clamp(112px,24dvh,222px)}
       @media(min-width:860px){
         .wh-workspace .wh-personal-side{
-          display:block;flex:0 0 clamp(222px,18.5vw,272px);min-width:0;background:color-mix(in srgb,var(--wh-soft) 63%,var(--wh-fog));
-          border-inline-end:1px solid var(--wh-hairline);padding-top:max(0px,calc(var(--dsh-frame-top-clearance,0px) - var(--dsh-frame-chrome-top,0px)))
+          display:block;flex:0 0 clamp(222px,18.5vw,272px);min-width:0;background:var(--wh-side);
+          border-inline-end:1px solid var(--wh-side-line);padding-top:max(0px,calc(var(--dsh-frame-top-clearance,0px) - var(--dsh-frame-chrome-top,0px)))
         }
         .wh-workspace .wh-personal-side .wh-native-nav{
           display:flex;align-items:stretch;flex-direction:column;flex-wrap:nowrap;gap:0;
@@ -28127,10 +28132,10 @@ window.__ModuleLoader__.load({
         .wh-workspace .wh-personal-side .wh-personal-actions{display:grid;gap:6px;padding-bottom:16px;margin-bottom:14px;border-bottom:1px solid var(--wh-line)}
         .wh-workspace .wh-personal-side .wh-personal-actions>button:first-child{background:var(--wh-action);color:var(--wh-on-action);font-weight:550}
         .wh-workspace .wh-personal-side .wh-personal-actions>button:first-child .wh-icon{color:inherit}
-        .wh-workspace .wh-personal-side .wh-personal-actions>button:first-child:hover:not(:disabled){background:var(--wh-accent)}
+        .wh-workspace .wh-personal-side .wh-personal-actions>button:first-child:hover:not(:disabled){background:var(--wh-action-hover)}
         .wh-workspace .wh-personal-side .wh-native-items:not([hidden]){grid-template-columns:1fr;gap:3px;max-height:none;flex:none;overflow:visible}
-        .wh-workspace .wh-personal-side .wh-native-items button[aria-current]{background:var(--wh-paper);color:var(--wh-text);font-weight:600;box-shadow:var(--wh-shadow)}
-        .wh-workspace .wh-personal-side .wh-native-items button[aria-current] .wh-icon{color:var(--wh-brand)}
+        .wh-workspace .wh-personal-side .wh-native-items button[aria-current]{background:var(--wh-nav-active-bg);color:var(--wh-nav-active-fg);font-weight:600;box-shadow:inset 0 0 0 1px var(--wh-nav-active-line),var(--wh-shadow)}
+        .wh-workspace .wh-personal-side .wh-native-items button[aria-current] .wh-icon{color:var(--wh-nav-active-fg)}
         .wh-workspace .wh-personal-side .wh-native-items .wh-icon{position:static}
         .wh-workspace .wh-personal-side[data-folded]{flex-basis:74px}
         .wh-workspace .wh-personal-side[data-folded] button :is(span,strong),.wh-workspace .wh-personal-side[data-folded] .wh-native-group .wh-icon{display:none}

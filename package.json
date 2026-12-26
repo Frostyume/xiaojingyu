@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "license": "MIT",
-  "description": "WhaleOS · 小鲸鱼 — Local-first, proactive & self-evolving Personal AI Agent for Desktop & QQ/IM (zero subscription, 100% local SQLite sovereignty)",
+  "description": "小鲸鱼 (XiaoJingYu) — Local-first personal AI companion for Windows desktop and QQ (proactive mail/calendar/GitHub/paper watch, local SQLite memory, 0-token local control)",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

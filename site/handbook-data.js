@@ -1,4 +1,4 @@
-// WhaleOS · 小鲸鱼功能手册数据源 (v2.0.0) — 中英双语、零遗漏、纯静态
+// 小鲸鱼 · XiaoJingYu功能手册数据源 (v2.0.0) — 中英双语、零遗漏、纯静态
 window.WHALE_HB_DATA = {
   "version": "2.0.0",
   "stats": [
@@ -38,15 +38,15 @@ window.WHALE_HB_DATA = {
   ],
   "ui": {
     "zh": {
-      "brand": "WhaleOS · 小鲸鱼功能手册",
-      "brandShort": "WhaleOS 手册",
+      "brand": "小鲸鱼 · XiaoJingYu功能手册",
+      "brandShort": "小鲸鱼手册",
       "navIndex": "功能索引",
       "navPaths": "上手路径",
       "navGallery": "架构图览",
       "navGlossary": "术语表",
       "downloadOffline": "下载离线手册 ↓",
       "heroBadge": "v2.0.0 · Local-First Personal Agent",
-      "heroTitle": "WhaleOS · 小鲸鱼功能手册",
+      "heroTitle": "小鲸鱼 · XiaoJingYu功能手册",
       "heroLead": "面向本地优先个人助理的完整功能指南：覆盖桌面工作台、数据主权与信任治理、生活管家、记忆认知、多端伴侣与 84 个 MCP 工具。",
       "searchPh": "搜索功能、工具名、指令或模块…",
       "sideSearchPh": "搜索功能、工具名…",
@@ -124,15 +124,15 @@ window.WHALE_HB_DATA = {
       "topSearchPh": "搜索功能、工具名…"
     },
     "en": {
-      "brand": "WhaleOS · XiaoJingYu Handbook",
-      "brandShort": "WhaleOS Docs",
+      "brand": "XiaoJingYu Handbook",
+      "brandShort": "XiaoJingYu Docs",
       "navIndex": "Index",
       "navPaths": "Paths",
       "navGallery": "Gallery",
       "navGlossary": "Glossary",
       "downloadOffline": "Download offline ↓",
       "heroBadge": "v2.0.0 · Local-First Personal Agent",
-      "heroTitle": "WhaleOS · XiaoJingYu Handbook",
+      "heroTitle": "XiaoJingYu Handbook",
       "heroLead": "Complete guide to XiaoJingYu: desktop workspace, data sovereignty & governance, life butler, memory cognition, multi-surface companions, and 84 MCP tools.",
       "searchPh": "Search features, tools, commands, or modules…",
       "sideSearchPh": "Search features or tools…",
@@ -558,8 +558,8 @@ window.WHALE_HB_DATA = {
       "src": "./assets/screenshots/v2-chat-standard.png",
       "zh": "标准模式 · 与我对话 & 省流调控器",
       "en": "Standard · Chat & Token Governor",
-      "descZh": "WhaleOS v2.0.0 主对话舞台、双端 0-Token 万能控制平面与省流调控器",
-      "descEn": "WhaleOS v2.0.0 main chat stage, dual-surface 0-token control plane, and Token-Saving Governor"
+      "descZh": "小鲸鱼 v2.0.0 主对话舞台、双端 0-Token 万能控制平面与省流调控器",
+      "descEn": "XiaoJingYu v2.0.0 main chat stage, dual-surface 0-token control plane, and Token-Saving Governor"
     },
     {
       "kind": "shot",

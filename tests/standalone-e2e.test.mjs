@@ -1648,7 +1648,7 @@ test('12. v20a 双外观模式与深海星图主题切图：standard 舞台/画�
   assert.equal(await panel.getAttribute('aria-label'), '外观与主题');
   const panelText = await panel.innerText();
   assert.ok(panelText.includes('外观与主题'), panelText.slice(0, 120));
-  assert.ok(panelText.includes('随时切换 DeepSeek 深海星图标准模式或清爽纸面简约模式'), panelText.slice(0, 200));
+  assert.ok(panelText.includes('随时切换深海星图标准模式或淡蓝简约模式'), panelText.slice(0, 200));
   const minimalChoice = panel.locator('[data-appearance-choice="minimal"]');
   const standardChoice = panel.locator('[data-appearance-choice="standard"]');
   assert.equal(await minimalChoice.count(), 1);
